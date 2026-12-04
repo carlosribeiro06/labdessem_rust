@@ -471,10 +471,11 @@ mod tests {
     use crate::error::SimulationError;
     use crate::results::OperationalLimitInfeasibilityRecord;
     use crate::workflow::IterationStage;
-    use labdessem_core::entities::MaxSwallowingBounds;
+    use labdessem_core::entities::{MaxSwallowingBounds, Reservoir};
     use labdessem_core::ids::{BranchId, BusId, ThermalPlantId};
     use labdessem_core::system::{
-        Branch, OperationalLimit, OperationalLimitTarget, OperationalLimitVariable, System,
+        Branch, FutureCostCut, OperationalLimit, OperationalLimitTarget, OperationalLimitVariable,
+        System,
     };
     use labdessem_core::test_support::{minimal_bus, minimal_system_with_hydro};
     use labdessem_model::indexing::Indexing;
@@ -752,5 +753,56 @@ mod tests {
 
         assert_eq!(network_records.len(), 2, "records: {network_records:?}");
         assert_term_1_floor_records(&limit_records);
+    }
+
+    /// Two cuts of different slopes on a run-of-river plant (`Vmin = Vmax = V0 = 150` hm³), so
+    /// the final volume is 150 hm³ whatever the dispatch. On the total volume, cut B
+    /// (230 − 0.5·150 = 155) is above cut A (300 − 1·150 = 150) and sets α. On the useful
+    /// volume (150 − Vmin = 0) cut A (300) would be active instead.
+    #[test]
+    fn future_cost_is_the_cut_envelope_at_the_total_final_volume() {
+        let mut system = minimal_system_with_hydro();
+        system.hydro_plants[0].reservoir = Reservoir {
+            min_volume_hm3: 150.0,
+            max_volume_hm3: 150.0,
+            initial_volume_hm3: 150.0,
+        };
+        system.future_cost_enabled = true;
+        system.future_cost_cuts = [(1, 300.0, -1.0), (2, 230.0, -0.5)]
+            .into_iter()
+            .map(|(cut_id, intercept, coefficient)| FutureCostCut {
+                stage_id: 1,
+                cut_id,
+                slot_index: 0,
+                iteration: 1,
+                forward_pass_index: 0,
+                intercept,
+                coefficients: vec![coefficient],
+                is_active: true,
+            })
+            .collect();
+        system.validate().expect("run-of-river fixture is valid");
+        let col_offsets =
+            Indexing::from_system(&system).compute_column_offsets(system.horizon.periods);
+        let mut solver = HighsSolver::new().expect("HiGHS instance");
+
+        let solution = solve_stage_without_network(
+            &system,
+            SolveMode::LinearProgramming,
+            None,
+            None,
+            IterationStage::LinearProgramming,
+            1,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut solver,
+        )
+        .expect("the run-of-river stage is feasible");
+
+        let future_cost = solution.primal[col_offsets.future_cost];
+        assert!(
+            (future_cost - 155.0).abs() <= 1e-6,
+            "future cost {future_cost}, expected 155 from cut B at V_T = 150 hm³"
+        );
     }
 }

@@ -1122,34 +1122,60 @@ fn adds_future_cost_variable_constraints_and_objective_when_enabled() {
         .expect("future cost must enter the objective");
     assert_eq!(future_cost_term.coefficient, 1.0);
 
-    let future_cost_constraint = model
+    let cut_names: Vec<&str> = model
         .constraints
         .future_cost()
         .into_iter()
-        .find(|constraint| constraint.name == "future_cost_cut[stage=2,cut=7]")
+        .map(|constraint| constraint.name.as_str())
+        .collect();
+    assert_eq!(cut_names, ["future_cost_cut[stage=2,cut=7]"]);
+}
+
+#[test]
+fn future_cost_cut_couples_total_final_volume() {
+    let mut system = build_system();
+    system.hydro_plants[0].reservoir.min_volume_hm3 = 4.0;
+    system.future_cost_enabled = true;
+    system.future_cost_cuts = vec![FutureCostCut {
+        stage_id: 1,
+        cut_id: 1,
+        slot_index: 0,
+        iteration: 1,
+        forward_pass_index: 0,
+        intercept: 100.0,
+        coefficients: vec![-3.0],
+        is_active: true,
+    }];
+
+    let model = Model::from_system(&system, SolveMode::LinearProgramming);
+
+    let final_volume = model
+        .variables
+        .hydro_volume
+        .iter()
+        .find(|variable| variable.name == "hydro_volume[p=UHE-1,t=2]")
+        .expect("final volume variable should exist");
+    assert_eq!(final_volume.lower_bound, 4.0);
+    assert_eq!(final_volume.upper_bound, Some(10.0));
+
+    let cut = model
+        .constraints
+        .future_cost()
+        .into_iter()
+        .find(|constraint| constraint.name == "future_cost_cut[stage=1,cut=1]")
         .expect("active future cost cut should exist");
-    assert_eq!(
-        future_cost_constraint.sense,
-        constraints::ConstraintSense::GreaterOrEqual
-    );
-    assert_eq!(future_cost_constraint.rhs, 13.0);
+    assert_eq!(cut.sense, constraints::ConstraintSense::GreaterOrEqual);
+    assert_eq!(cut.rhs, 100.0);
+    assert_eq!(cut.terms.len(), 2);
     assert!(
-        future_cost_constraint
-            .terms
+        cut.terms
             .iter()
             .any(|term| term.variable == "future_cost" && term.coefficient == 1.0)
     );
     assert!(
-        future_cost_constraint.terms.iter().any(|term| {
-            term.variable == "hydro_volume[p=UHE-1,t=2]" && term.coefficient == -2.0
-        })
-    );
-    assert!(
-        !model
-            .constraints
-            .future_cost()
-            .into_iter()
-            .any(|constraint| constraint.name == "future_cost_cut[stage=2,cut=8]")
+        cut.terms
+            .iter()
+            .any(|term| term.variable == final_volume.name && term.coefficient == 3.0)
     );
 }
 
