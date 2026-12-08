@@ -9,9 +9,7 @@ use labdessem_core::system::System;
 use labdessem_model::indexing::{ColumnOffsets, Indexing};
 use labdessem_model::{Model, SolveMode};
 use labdessem_network::{DcNetworkModel, FlowCutKey, detect_flow_violations};
-use labdessem_solver::{
-    HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
-};
+use labdessem_solver::{LpSolution, SolverError, SolverInterface, model_to_lp_template};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::MaxSwallowingState;
@@ -26,9 +24,9 @@ use super::helpers::{
     collect_operational_limit_infeasibilities, extend_cut_set,
 };
 
-/// Solve a model using the HiGHS solver, returning LpSolution directly.
-pub(crate) fn solve_model_direct(
-    solver: &mut HighsSolver,
+/// Solve a model with `solver`, returning LpSolution directly.
+pub(crate) fn solve_model_direct<S: SolverInterface>(
+    solver: &mut S,
     model: &Model,
 ) -> Result<LpSolution, SolverError> {
     let template = model_to_lp_template(model);
@@ -93,8 +91,8 @@ const MAX_SWALLOWING_EXCEED_TOL_HM3: f64 = 1e-6;
 /// Returns `SimulationError::MaxSwallowingInfeasible` when the max-swallowing-free model is feasible and
 /// some row is exceeded, and `SimulationError::Solver(error)` (the original error,
 /// unchanged) otherwise.
-fn diagnose_max_swallowing_infeasibility(
-    solver: &mut HighsSolver,
+fn diagnose_max_swallowing_infeasibility<S: SolverInterface>(
+    solver: &mut S,
     failing_model: &Model,
     max_swallowing_free_model: &Model,
     col_offsets: &ColumnOffsets,
@@ -142,7 +140,7 @@ fn diagnose_max_swallowing_infeasibility(
 }
 
 /// Run LP cut loop until no violations or stalled.
-pub(crate) fn run_lp_cut_loop(
+pub(crate) fn run_lp_cut_loop<S: SolverInterface>(
     system: &System,
     dc_network: &DcNetworkModel,
     accumulated_cuts: &mut BTreeSet<FlowCutKey>,
@@ -150,7 +148,7 @@ pub(crate) fn run_lp_cut_loop(
     steps: &mut Vec<IterationReport>,
     network_infeasibilities: &mut Vec<NetworkInfeasibilityRecord>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
-    solver: &mut HighsSolver,
+    solver: &mut S,
 ) -> Result<(), SimulationError> {
     let mut iteration = 1usize;
     loop {
@@ -191,7 +189,7 @@ pub(crate) fn run_lp_cut_loop(
 /// Solve one stage over the full horizon. `max_swallowing` is read to build the model (normal and
 /// relaxed) and then advanced, once, on the solution this function returns.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn solve_stage(
+pub(crate) fn solve_stage<S: SolverInterface>(
     system: &System,
     dc_network: &DcNetworkModel,
     solve_mode: SolveMode,
@@ -203,7 +201,7 @@ pub(crate) fn solve_stage(
     steps: &mut Vec<IterationReport>,
     network_infeasibilities: &mut Vec<NetworkInfeasibilityRecord>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
-    solver: &mut HighsSolver,
+    solver: &mut S,
 ) -> Result<(LpSolution, Vec<FlowViolation>, bool), SimulationError> {
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
     io::stdout().flush().ok();
@@ -335,7 +333,7 @@ pub(crate) fn solve_stage(
 /// Solve one stage over the full horizon without the network. `max_swallowing` is read to build the
 /// model (normal and relaxed) and then advanced, once, on the solution this function returns.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn solve_stage_without_network(
+pub(crate) fn solve_stage_without_network<S: SolverInterface>(
     system: &System,
     solve_mode: SolveMode,
     commitment_source: Option<&LpSolution>,
@@ -344,7 +342,7 @@ pub(crate) fn solve_stage_without_network(
     iteration: usize,
     steps: &mut Vec<IterationReport>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
-    solver: &mut HighsSolver,
+    solver: &mut S,
 ) -> Result<LpSolution, SimulationError> {
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
     io::stdout().flush().ok();
@@ -481,7 +479,7 @@ mod tests {
     use labdessem_model::indexing::Indexing;
     use labdessem_model::{ModelError, SolveMode};
     use labdessem_network::{DcNetworkModel, FlowCutKey};
-    use labdessem_solver::HighsSolver;
+    use labdessem_solver::ActiveSolver;
     use std::collections::BTreeSet;
 
     #[test]
@@ -641,7 +639,7 @@ mod tests {
             .push(term_1_generation_limit(Some(10_000.0), Some(20_000.0)));
         let mut steps = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        let mut solver = ActiveSolver::new().expect("solver instance");
 
         solve_stage_without_network(
             &system,
@@ -668,7 +666,7 @@ mod tests {
             .push(term_1_generation_limit(Some(10_000.0), None));
         let mut steps = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        let mut solver = ActiveSolver::new().expect("solver instance");
 
         solve_stage_without_network(
             &system,
@@ -693,7 +691,7 @@ mod tests {
         let mut steps = Vec::new();
         let mut network_records = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        let mut solver = ActiveSolver::new().expect("solver instance");
 
         solve_stage(
             &system,
@@ -733,7 +731,7 @@ mod tests {
         let mut steps = Vec::new();
         let mut network_records = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        let mut solver = ActiveSolver::new().expect("solver instance");
 
         solve_stage(
             &system,
@@ -784,7 +782,7 @@ mod tests {
         system.validate().expect("run-of-river fixture is valid");
         let col_offsets =
             Indexing::from_system(&system).compute_column_offsets(system.horizon.periods);
-        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        let mut solver = ActiveSolver::new().expect("solver instance");
 
         let solution = solve_stage_without_network(
             &system,

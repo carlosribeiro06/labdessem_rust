@@ -17,7 +17,7 @@ use labdessem_core::system::{
 };
 use labdessem_model::SolveMode;
 use labdessem_network::{DcNetworkModel, FlowCutKey};
-use labdessem_solver::{HighsSolver, SolverError, SolverInterface};
+use labdessem_solver::{ActiveSolver, SolverError, SolverInterface};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::{MaxSwallowingState, MaxSwallowingTraceEntry};
@@ -543,7 +543,7 @@ fn relaxed_solve_stage_recalculates_once_on_returned_solution() {
     let mut steps = Vec::new();
     let mut network_infeasibilities = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();
-    let mut solver = HighsSolver::new().expect("HiGHS instance");
+    let mut solver = ActiveSolver::new().expect("solver instance");
 
     let (solution, _violations, used_slacks) = solve_stage(
         &system,
@@ -585,7 +585,7 @@ fn relaxed_solve_stage_without_network_recalculates_once_on_returned_solution() 
     let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
     let mut steps = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();
-    let mut solver = HighsSolver::new().expect("HiGHS instance");
+    let mut solver = ActiveSolver::new().expect("solver instance");
 
     let solution = solve_stage_without_network(
         &system,
@@ -673,7 +673,7 @@ fn run_stage(system: &System, network: bool, max_swallowing: bool) -> StageRun {
     let mut steps = Vec::new();
     let mut network_infeasibilities = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();
-    let mut solver = HighsSolver::new().expect("HiGHS instance");
+    let mut solver = ActiveSolver::new().expect("solver instance");
     let max_swallowing = max_swallowing.then_some(&mut state);
 
     let result = if network {

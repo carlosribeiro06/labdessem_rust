@@ -10,8 +10,14 @@ repository.workspace = true
 labdessem-core = { path = "../labdessem-core" }
 labdessem-model = { path = "../labdessem-model" }
 labdessem-network = { path = "../labdessem-network" }
-labdessem-solver = { path = "../labdessem-solver" }
+labdessem-solver = { path = "../labdessem-solver", default-features = false }
 tracing = "0.1"
+
+[features]
+# The solver backend, forwarded to labdessem-solver: exactly one of `highs` and `cplex`.
+default = ["highs"]
+highs = ["labdessem-solver/highs"]
+cplex = ["labdessem-solver/cplex"]
 
 [dev-dependencies]
 labdessem-core = { path = "../labdessem-core", features = ["test-support"] }

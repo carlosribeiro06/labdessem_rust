@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use labdessem_core::system::System;
 use labdessem_model::SolveMode;
 use labdessem_network::{DcNetworkModel, FlowCutKey, all_flow_constraints, compute_line_flows};
-use labdessem_solver::{HighsProfile, HighsSolver, SolverInterface};
+use labdessem_solver::{ActiveProfile, ActiveSolver, SolverInterface};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::MaxSwallowingState;
@@ -26,7 +26,7 @@ pub fn run_simulation(
 }
 
 /// Run simulation with the specified execution option, optional max swallowing
-/// and an optional `HiGHS` thread count (`None` keeps the automatic default).
+/// and an optional solver thread count (`None` keeps the solver's automatic default).
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
@@ -53,12 +53,12 @@ pub(super) fn run_simulation_with_state(
     mut max_swallowing: Option<&mut MaxSwallowingState>,
     threads: Option<NonZeroU32>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
-    let mut solver = HighsSolver::new()
+    let mut solver = ActiveSolver::new()
         .map_err(|e| SimulationError::IterativeProcess(format!("Failed to create solver: {e}")))?;
     if let Some(threads) = threads {
-        solver.apply_profile(&HighsProfile {
+        solver.apply_profile(&ActiveProfile {
             threads: threads.get(),
-            ..HighsProfile::default()
+            ..ActiveProfile::default()
         });
     }
 
@@ -90,11 +90,11 @@ pub(super) fn run_simulation_with_state(
     Ok(result)
 }
 
-fn run_iterative_simulation_strategy(
+fn run_iterative_simulation_strategy<S: SolverInterface>(
     system: &System,
     network_enabled: bool,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
-    solver: &mut HighsSolver,
+    solver: &mut S,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     if !network_enabled {
         return run_simulation_without_network(system, max_swallowing, solver);
@@ -259,11 +259,11 @@ fn run_iterative_simulation_strategy(
     })
 }
 
-fn run_single_milp_simulation(
+fn run_single_milp_simulation<S: SolverInterface>(
     system: &System,
     network_enabled: bool,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
-    solver: &mut HighsSolver,
+    solver: &mut S,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut steps = Vec::new();
     let mut network_infeasibilities = Vec::new();
@@ -373,10 +373,10 @@ fn run_single_milp_simulation(
     })
 }
 
-fn run_simulation_without_network(
+fn run_simulation_without_network<S: SolverInterface>(
     system: &System,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
-    solver: &mut HighsSolver,
+    solver: &mut S,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut steps = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();

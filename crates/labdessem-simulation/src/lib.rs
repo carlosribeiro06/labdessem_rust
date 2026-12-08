@@ -12,6 +12,18 @@
 //!
 //! This crate does NOT perform file I/O. All input reading and output writing
 //! is handled by the `labdessem-io` crate.
+//!
+//! ## Solver
+//!
+//! Every solve goes through `labdessem_solver::ActiveSolver`, the backend the
+//! build selects: feature `highs` (the default) or `cplex`, forwarded to
+//! `labdessem-solver`. Exactly one of them must be enabled.
+
+#[cfg(not(any(feature = "highs", feature = "cplex")))]
+compile_error!(
+    "labdessem-simulation needs a solver backend: enable the `highs` feature (the default) or \
+     `cplex`."
+);
 
 mod error;
 mod flow_units;
@@ -50,15 +62,21 @@ pub fn run_simulation(
 }
 
 /// Run simulation with specified execution option, optional max swallowing and
-/// an optional `HiGHS` thread count.
+/// an optional thread count for the solver of this build
+/// ([`labdessem_solver::active_solver_name`]).
 ///
-/// `threads: None` keeps `HiGHS`'s automatic default (half the logical CPUs,
-/// rounded up) and never conflicts. `HiGHS` fixes its thread pool on the first
-/// solve of each OS thread, so a later run on that OS thread whose `Some(n)`
-/// differs from the size already fixed (the automatic one included) panics
-/// inside the `highs` crate. `HiGHS` takes the count as an `i32`: a `Some(n)`
-/// above `i32::MAX` panics there too, and a large one that the system cannot
-/// start `n - 1` threads for aborts the process.
+/// `threads: None` keeps the solver's automatic default. Both solvers take the
+/// count as a C `int`.
+///
+/// - `HiGHS`: the default is half the logical CPUs, rounded up, and never
+///   conflicts. `HiGHS` fixes its thread pool on the first solve of each OS
+///   thread, so a later run on that OS thread whose `Some(n)` differs from the
+///   size already fixed (the automatic one included) panics inside the `highs`
+///   crate. A `Some(n)` above `i32::MAX` panics there too, and a large one that
+///   the system cannot start `n - 1` threads for aborts the process.
+/// - CPLEX: the default lets CPLEX choose (`CPXPARAM_Threads` = 0); each run
+///   sets its own count. A `Some(n)` above `i32::MAX` fails the run with a
+///   solver error.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
@@ -313,6 +331,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "highs")]
     fn threads_reach_highs() {
         use super::{ExecutionOption, run_simulation_with_max_swallowing};
         use std::num::NonZeroU32;
