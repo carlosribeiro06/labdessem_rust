@@ -15,8 +15,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Only the solver uses threads; reading the case, fitting FPHA, building each LP/MILP and writing the results stay serial
   - What it changes: on `examples/24Barras` (14 logical CPUs) the HiGHS pool takes the requested size and every result is identical for 1, 2, 4 and 8 threads, but the run time does not change (median 1.37 s to 1.41 s, CPU time equal to wall time), because HiGHS keeps its serial dual simplex for LPs under its default `parallel` option. The option caps the CPUs a run takes; it does not speed this case up
 - `HighsProfile::threads` (0 = automatic, the default), the first `HighsProfile` field that `HighsSolver` passes to HiGHS; the other fields are still stored and not applied
+- CPLEX as a second solver, chosen when the binary is built: `cargo build -p labdessem-cli --no-default-features --features cplex` with `CPLEX_STUDIO_DIR` pointing at a CPLEX Studio installation (README, "Building with CPLEX")
+  - One solver per binary. `highs` stays the default, and a HiGHS binary gives the same results as before: every result file of `examples/24Barras` is byte-identical apart from `TempoResolucaoSeg`, with the shipped configuration and with option 1, without network, without UCT and with UCH
+  - The run header (`Solver:` line) and `labdessem --help` name the solver of the binary; for CPLEX the header adds the version of the CPLEX headers it was compiled against
+  - CPLEX is called through a thin C wrapper (`crates/labdessem-solver/csrc/`) compiled against the installed `cplex.h` and linked statically with `libcplex.a`; with `LABDESSEM_CPLEX_CHECK_ONLY=1` the build skips both, so the CPLEX code can be checked on a machine without CPLEX
+  - The backend sets every `CplexProfile` field explicitly before the first solve: CPLEX's own defaults for the tolerances (1e-6), the MIP gap (1e-4), presolve and the LP method, deterministic parallel mode and no screen output; `--threads N` sets `CPXPARAM_Threads`
+  - The CPLEX build is checked here without CPLEX only. Validate a build with the three steps of the README ("Validate a CPLEX build") before using its results
+- `labdessem-solver`: `CplexSolver`, `CplexProfile`, `CplexParallelMode` and `CplexLpMethod` (feature `cplex`); `ActiveSolver` and `ActiveProfile`, the solver and profile of the build; `active_solver_name()` and `active_solver_version()`
+- Features `highs` (default) and `cplex` on `labdessem-solver`, `labdessem-simulation` and `labdessem-cli`; the last two forward theirs to `labdessem-solver`. Enabling both, or none in `labdessem-simulation`, is a compile error that says so
+- `crates/labdessem-solver/tests/conformance.rs` checks the `SolverInterface` contract on the solver of the build. The tests HiGHS fails because of its known departures (a basis passed to `solve` is ignored, `get_basis` returns the slack basis, a ranged row keeps only its upper bound, a row with no finite bound is dropped, a binary column ignores its bounds, iteration counts and reduced costs are zero) are ignored under `highs`, each naming the departure
+- README states the minimum Rust version, 1.88, which the workspace already needed for its `let` chains
 
 ### Changed
+- **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
+  - Before: `labdessem-solver` always built HiGHS
+  - Now a dependent that sets `default-features = false` gets only the backend-independent types and `SolverInterface`; `labdessem-io` depends on it that way
+  - To migrate a dependency with `default-features = false`, add `features = ["highs"]`
+- **BREAKING**: `LpTemplate::validate` and `RowBatch::validate` reject `col_starts` / `row_starts` that do not begin at 0
+  - Before: starts that began elsewhere passed validation as long as they were monotone and ended at `num_nz`
+  - Now such a template is an error, because the CPLEX backend hands the arrays to CPLEX as they are. `model_to_lp_template` always started them at 0, so no run changes
+  - To migrate, start `col_starts` and `row_starts` at 0
+- `SolverInterface::solve` documents the sign of the duals: each row's dual is the dual of its `a·x <= b` form, so in a minimization a binding `<=` row has a dual <= 0 and a binding `>=` row is reported negated; this is what `HighsSolver` already returned, and `CplexSolver` returns the same
+- `labdessem-simulation` solves through `ActiveSolver`; its stage functions take any `SolverInterface`. Its public functions keep their signatures, and `run_simulation_with_max_swallowing` passes `threads` to the solver of the build
 - **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
   - Now: a fifth argument `threads: Option<NonZeroU32>`. `None` keeps HiGHS's automatic default and the previous behaviour; `Some(n)` makes every solve of the run use `n` threads. `run_simulation` and `run_iterative_simulation` keep their signatures and use `None`

@@ -35,3 +35,5 @@ examples/**/RESULTADOS/
 
 # Planning files
 plans/
+# Dependencies vendored with `cargo vendor` for an offline build (README, "Building with CPLEX")
+/vendor/

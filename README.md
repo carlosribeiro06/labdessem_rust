@@ -304,7 +304,7 @@ For an existing clone, run `git submodule update --init --recursive`.
 cargo install --path crates/labdessem-cli
 ```
 
-This installs the `labdessem` binary to `~/.cargo/bin/`.
+This installs the `labdessem` binary to `~/.cargo/bin/`. It solves with HiGHS; for a binary that solves with CPLEX, see [Building with CPLEX](#building-with-cplex).
 
 ### Run a study case
 
@@ -321,20 +321,21 @@ labdessem run
 
 ### Choose the solver threads
 
-`--threads N` sets how many threads HiGHS uses, like DESSEM's `UCTPAR` / `-c`. It can come before or after `CASE_DIR`, and `--threads=N` works too:
+`--threads N` sets how many threads the solver of the binary (HiGHS or CPLEX) uses, like DESSEM's `UCTPAR` / `-c`. It can come before or after `CASE_DIR`, and `--threads=N` works too:
 
 ```bash
 labdessem run examples/24Barras --threads 4
 labdessem run --threads=1          # current directory, one solver thread
 ```
 
-- Without the flag, HiGHS uses its automatic default: half the logical CPUs, rounded up (7 threads on a 14-CPU machine). The run and its output are the same as before the option existed.
+- Without the flag, the solver uses its automatic default. HiGHS takes half the logical CPUs, rounded up (7 threads on a 14-CPU machine); CPLEX chooses the count itself (`CPXPARAM_Threads` = 0). The run and its output are the same as before the option existed.
 - Only the solver uses threads. Reading the case, fitting FPHA, building each LP/MILP and writing the results stay serial.
 - The value holds for the whole process: every solve of the run uses the same thread pool. The run header shows it on a `Threads:` line, printed only when the flag is given.
-- `N` is a whole number from 1 to 2147483647, the largest value of the `i32` that HiGHS receives. A missing, zero, negative, non-numeric or too large value, a repeated `--threads`, an unknown option or a second `CASE_DIR` stops the run before it reads the case, with exit code 1, an `Error: ...` line and a hint to run `labdessem run --help`.
+- `N` is a whole number from 1 to 2147483647, the largest value of the C `int` that both solvers receive. A missing, zero, negative, non-numeric or too large value, a repeated `--threads`, an unknown option or a second `CASE_DIR` stops the run before it reads the case, with exit code 1, an `Error: ...` line and a hint to run `labdessem run --help`.
 - HiGHS starts `N - 1` worker threads on the first solve. A value the system cannot start that many threads for (2147483647, for example) makes the process abort there, instead of stopping with exit code 1.
+- CPLEX receives `N` as `CPXPARAM_Threads` and runs in deterministic parallel mode, so two runs with the same `N` give the same results. Runs with different `N` may differ, within the MIP gap.
 
-Measured on `examples/24Barras` (release build, 14 logical CPUs, 5 interleaved runs per setting):
+Measured with HiGHS on `examples/24Barras` (release build, 14 logical CPUs, 5 interleaved runs per setting):
 
 | Setting | Median wall time | CPU time / wall time | Process threads (peak) | Objective |
 |---|---|---|---|---|
@@ -381,9 +382,14 @@ cargo check
 
 ## Solver Requirements
 
-The workspace is configured around `good_lp` with the `HiGHS` backend.
+Each `labdessem` binary solves with one solver, chosen when it is built by a Cargo feature of `labdessem-cli`:
 
-On Windows, the current toolchain typically requires:
+- `highs` (the default): HiGHS, through `good_lp`. The `highs-sys` crate builds HiGHS from source, which needs CMake, a C++ compiler and `libclang`.
+- `cplex`: IBM ILOG CPLEX, through its C callable library. See [Building with CPLEX](#building-with-cplex).
+
+The two features cannot be enabled together. The `Solver:` line of the run header names the solver of the binary.
+
+On Windows, the HiGHS build typically requires:
 
 - CMake
 - Visual Studio C++ Build Tools
@@ -400,6 +406,135 @@ To persist it:
 ```powershell
 setx LIBCLANG_PATH "C:\Program Files\LLVM\bin"
 ```
+
+## Building with CPLEX
+
+A `labdessem` binary built with the `cplex` feature solves every LP and MILP with CPLEX instead of HiGHS. The case files, the options and the result files are the same. Validate a new build with the steps of [Validate a CPLEX build](#validate-a-cplex-build) before you use its results.
+
+### Prerequisites
+
+- Rust 1.88 or newer (`rustc --version`). The workspace uses `let` chains, stable since Rust 1.88.
+- A C compiler (`cc`: GCC or Clang). It compiles the vendored qhull and `crates/labdessem-solver/csrc/cplex_wrapper.c`, the thin C layer that calls CPLEX. The CPLEX build does not build HiGHS, so it needs neither CMake nor `libclang`.
+- The `qhull` submodule (see [Get the source](#get-the-source)).
+- A full installation of IBM ILOG CPLEX Optimization Studio for Linux x86-64, with the C header and the static library:
+  - `$CPLEX_STUDIO_DIR/cplex/include/ilcplex/cplex.h`
+  - `$CPLEX_STUDIO_DIR/cplex/lib/x86-64_linux/static_pic/libcplex.a`
+
+  The `cplex` interactive executable alone is not enough: the build compiles against the header and links the library.
+
+### Build
+
+```bash
+export CPLEX_STUDIO_DIR=/opt/ibm/ILOG/CPLEX_Studio2211   # your installation
+CARGO_TARGET_DIR=target-cplex cargo build --release -p labdessem-cli --no-default-features --features cplex
+```
+
+The binary is `target-cplex/release/labdessem`. Its own target directory keeps the HiGHS binary, `target/release/labdessem` from `cargo build --release -p labdessem-cli`, next to it; the validation below uses both. Building the HiGHS binary needs what [Solver Requirements](#solver-requirements) lists for HiGHS.
+
+- CPLEX is linked statically. At run time the binary needs neither `CPLEX_STUDIO_DIR` nor a CPLEX shared library, only the system's `libm`, `libpthread` and `libdl`. Since it contains CPLEX, copy it only where your CPLEX license allows.
+- Without `CPLEX_STUDIO_DIR`, or with a directory that lacks one of the two files, the build stops with a message that names what is missing.
+- `--features cplex` without `--no-default-features` stops the build with a message that the two solvers are mutually exclusive.
+
+To install it without replacing the HiGHS binary in `~/.cargo/bin`:
+
+```bash
+cargo install --path crates/labdessem-cli --no-default-features --features cplex --root ~/labdessem-cplex
+```
+
+This installs `~/labdessem-cplex/bin/labdessem`.
+
+### Confirm the solver
+
+The run header, printed on stderr, names the solver of the binary and, for CPLEX, the version of the CPLEX headers it was compiled against:
+
+```text
+Execution
+  Case:      examples/24Barras
+  Solver:    CPLEX 22.1.1.0
+```
+
+A HiGHS binary prints `Solver:    HiGHS`. `labdessem --help` names the solver too.
+
+### Check the code without CPLEX
+
+With `LABDESSEM_CPLEX_CHECK_ONLY=1` the build skips the C wrapper and the link to CPLEX, so `cargo check` and `cargo clippy` can check the CPLEX code on a machine without CPLEX:
+
+```bash
+LABDESSEM_CPLEX_CHECK_ONLY=1 cargo clippy --workspace --all-targets --no-default-features --features cplex
+```
+
+Such a build cannot run CPLEX: a binary or test that calls it fails to link.
+
+### Build on a cluster without internet access
+
+Cargo downloads the dependencies from crates.io. For a cluster that cannot reach it, vendor them on a machine that can, in a clone with the `qhull` submodule checked out:
+
+```bash
+mkdir -p .cargo
+cargo vendor --locked vendor > .cargo/config.toml
+```
+
+`cargo vendor` copies every dependency into `vendor/` and writes the source replacement that points Cargo at it. Copy the whole directory, `vendor/`, `.cargo/` and the submodule included, to the cluster and build there with `--offline`:
+
+```bash
+export CPLEX_STUDIO_DIR=/opt/ibm/ILOG/CPLEX_Studio2211   # your installation
+CARGO_TARGET_DIR=target-cplex cargo build --release --offline -p labdessem-cli --no-default-features --features cplex
+```
+
+Do not commit `vendor/` (`.gitignore` excludes it) or `.cargo/config.toml`. They belong to that one copy, and `cargo vendor` must run again after every change of `Cargo.lock`.
+
+### Validate a CPLEX build
+
+Run these three steps in order on the machine with CPLEX, after the first build and after a change of CPLEX version. Go to the next step only when the previous one passes.
+
+1. The solver tests. They include the CPLEX backend's own tests and `crates/labdessem-solver/tests/conformance.rs`, the contract every backend must meet: dual signs of `<=`, `>=` and `=` rows, infinite bounds, edits of the loaded model, MIP, infeasible and unbounded status, bit-identical results from fresh solver instances, and basis content.
+
+   ```bash
+   cargo test -p labdessem-solver --no-default-features --features cplex
+   ```
+
+2. The whole workspace. The tests of HiGHS-specific behavior are left out of this build.
+
+   ```bash
+   cargo test --workspace --no-default-features --features cplex
+   ```
+
+3. `examples/24Barras` with both binaries, from the repository root:
+
+   ```bash
+   W=$(mktemp -d)
+   for solver in highs cplex; do cp -r examples/24Barras "$W/$solver"; rm -rf "$W/$solver/RESULTADOS"; done
+   target/release/labdessem run "$W/highs"
+   target-cplex/release/labdessem run "$W/cplex"
+   H="$W/highs/RESULTADOS"; C="$W/cplex/RESULTADOS"
+   ```
+
+   Compare the objective of every stage (`resultado_processo_iter.csv`), the unit commitment the MILP fixed (`StatusOn` in `resultado_termicas.csv`) and the CMO (`resultado_cmosist.csv`):
+
+   ```bash
+   paste -d';' <(sed -n '/^Etapa;/,$p' "$H/resultado_processo_iter.csv") <(sed -n '/^Etapa;/,$p' "$C/resultado_processo_iter.csv") \
+     | awk -F';' 'NR > 1 { d = $12 - $5; if (d < 0) d = -d; s = ($5 < 0 ? -$5 : $5); if (s < 1) s = 1
+         printf "%-12s %3s  HiGHS %18s %-8s  CPLEX %18s %-8s  rel %.1e\n", $1, $2, $5, $6, $12, $13, d / s }'
+   paste -d';' <(sed -n '/^Usina;/,$p' "$H/resultado_termicas.csv") <(sed -n '/^Usina;/,$p' "$C/resultado_termicas.csv") \
+     | awk -F';' 'NR > 1 && $6 != $15 { k++ } END { printf "%d unit-periods with a different StatusOn\n", k }'
+   paste -d';' <(sed -n '/^Periodo;/,$p' "$H/resultado_cmosist.csv") <(sed -n '/^Periodo;/,$p' "$C/resultado_cmosist.csv") \
+     | awk -F';' 'NR > 1 { d = $8 - $4; if (d < 0) d = -d; n++; if (d > 0.01) { k++; print $1, $2, $4, $8 } }
+         END { printf "%d of %d period/submarket CMOs differ by more than 0.01 R$/MWh\n", k, n }'
+   ```
+
+   The objectives must agree within these relative tolerances (`rel` column):
+
+   | Name | Value | Applies to | Why |
+   |---|---|---|---|
+   | `TOL_LP` | 1e-6 | `LP`; `LP-FIXED` and `LP-CALC-CMO` when no unit-period has a different `StatusOn` | Both binaries solve the same LP, and two optimal solutions of one LP have the same objective. 1e-6 is the order of the solvers' feasibility and optimality tolerances (HiGHS 1e-7, CPLEX 1e-6); a larger difference is not explained by them. |
+   | `TOL_MIP` | 1e-4 | `MILP`; the stages after it when the commitment differs | Both solvers stop a MILP when the relative gap to the best bound is below 1e-4 (HiGHS `mip_rel_gap`, CPLEX `CPXPARAM_MIP_Tolerances_MIPGap`), so each MILP objective can be up to 1e-4 from the optimum, and each solver can stop at a different commitment. |
+
+#### What to expect
+
+- The result files of the two binaries need not be identical. A different simplex path, a MILP that stops at another solution within the gap, and LPs whose optimal duals are not unique all change results without either being wrong.
+- Every objective must agree within its tolerance. A larger difference is a defect: report it with both `resultado_processo_iter.csv` files.
+- When the commitment differs, the LPs after the MILP are different problems. Their objectives are then compared with `TOL_MIP`, and generation and CMO can differ.
+- A CMO that differs while the objectives agree and the commitment is the same needs investigation. The first hypothesis is degeneracy: the LP-CALC-CMO optimum has more than one set of duals, and each solver returns a different, equally optimal one (the CMO is the dual of the demand row). A difference of sign or scale in every period is not degeneracy: report it.
 
 ## Documentation
 
