@@ -103,7 +103,7 @@ pub fn convex_hull_3d(points: &[[f64; 3]]) -> Result<Vec<Hyperplane3d>, HullErro
     if n_facets > 0 {
         // SAFETY: buffer.ptr is non-NULL on OK status, layout is 4*n_facets f64s.
         let planes: &[c_double] = unsafe { std::slice::from_raw_parts(buffer.ptr, n_facets * 4) };
-        for q in planes.chunks_exact(4) {
+        for q in planes.as_chunks::<4>().0 {
             facets.push(Hyperplane3d {
                 normal: [q[0], q[1], q[2]],
                 offset: q[3],

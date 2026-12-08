@@ -750,9 +750,18 @@ fn does_not_build_channeling_constraints_in_pure_lp_mode() {
     let system = build_system();
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
 
-    assert!(model.constraints.channeling().is_empty());
-    assert!(model.constraints.thermal_min_up_down().is_empty());
-    assert!(model.constraints.thermal_ramps().is_empty());
+    assert_eq!(
+        model.constraints.channeling(),
+        [] as [&crate::constraints::LinearConstraint; 0]
+    );
+    assert_eq!(
+        model.constraints.thermal_min_up_down(),
+        [] as [&crate::constraints::LinearConstraint; 0]
+    );
+    assert_eq!(
+        model.constraints.thermal_ramps(),
+        [] as [&crate::constraints::LinearConstraint; 0]
+    );
 }
 
 #[test]
@@ -1343,7 +1352,10 @@ fn extend_with_max_swallowing_adds_plant_rows() {
     max_swallowing_bounds.set(0, 0, 15.0);
     max_swallowing_bounds.set(0, 1, 18.0);
 
-    assert!(model.constraints.max_swallowing().is_empty());
+    assert_eq!(
+        model.constraints.max_swallowing(),
+        [] as [&crate::constraints::LinearConstraint; 0]
+    );
 
     model
         .constraints
@@ -1395,7 +1407,10 @@ fn extend_with_max_swallowing_missing_bound_is_error() {
             period: 1,
         })
     );
-    assert!(model.constraints.max_swallowing().is_empty());
+    assert_eq!(
+        model.constraints.max_swallowing(),
+        [] as [&crate::constraints::LinearConstraint; 0]
+    );
 }
 
 #[test]

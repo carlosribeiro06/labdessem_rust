@@ -248,7 +248,10 @@ mod tests {
 
         assert_eq!(result.id, HydroPlantId(1));
         assert_eq!(result.name, "FURNAS");
-        assert!(!result.planes.is_empty());
+        assert_ne!(
+            result.planes,
+            [] as [crate::production::hull_fit::RawPlane; 0]
+        );
         assert!(result.alpha > 0.0);
     }
 
