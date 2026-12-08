@@ -1,5 +1,7 @@
 //! Integration tests for `HighsSolver`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use labdessem_solver::{
     Basis, HighsProfile, HighsSolver, LpTemplate, RowBatch, SolverInterface, VariableDomain,
 };

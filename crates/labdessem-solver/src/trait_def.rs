@@ -171,12 +171,8 @@ mod tests {
 
         fn get_basis(&mut self, out: &mut Basis) {
             out.resize(self.num_cols, self.num_rows);
-            for status in &mut out.col_status {
-                *status = BasisStatus::Lower;
-            }
-            for status in &mut out.row_status {
-                *status = BasisStatus::Basic;
-            }
+            out.col_status.fill(BasisStatus::Lower);
+            out.row_status.fill(BasisStatus::Basic);
         }
 
         fn statistics(&self) -> SolverStatistics {
@@ -195,9 +191,9 @@ mod tests {
     #[test]
     fn noop_solver_implements_trait() {
         fn assert_send<T: Send>() {}
-        assert_send::<NoopSolver>();
-
         fn accepts<S: SolverInterface>(_: &S) {}
+
+        assert_send::<NoopSolver>();
         let solver = NoopSolver::new();
         accepts(&solver);
     }

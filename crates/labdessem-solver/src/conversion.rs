@@ -90,14 +90,33 @@ pub fn model_to_lp_template(model: &Model) -> LpTemplate {
     for &(row, col, val) in &coo_entries {
         while current_col < col {
             current_col += 1;
-            col_starts[current_col] = row_indices.len() as i32;
+            // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC column start — payoff: checked conversion (E6, tickets 069-071)
+            #[allow(
+                clippy::cast_possible_wrap,
+                reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 non-zeros"
+            )]
+            {
+                col_starts[current_col] = row_indices.len() as i32;
+            }
         }
+        // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC row index — payoff: checked conversion (E6, tickets 069-071)
+        #[allow(
+            clippy::cast_possible_wrap,
+            reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 rows"
+        )]
         row_indices.push(row as i32);
         values.push(val);
     }
     while current_col < num_cols {
         current_col += 1;
-        col_starts[current_col] = row_indices.len() as i32;
+        // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC column start — payoff: checked conversion (E6, tickets 069-071)
+        #[allow(
+            clippy::cast_possible_wrap,
+            reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 non-zeros"
+        )]
+        {
+            col_starts[current_col] = row_indices.len() as i32;
+        }
     }
 
     LpTemplate {
@@ -139,6 +158,7 @@ fn collect_variables(model: &Model) -> Vec<&Variable> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use labdessem_io::read_study_from_path;

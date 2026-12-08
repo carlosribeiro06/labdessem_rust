@@ -211,16 +211,16 @@ impl HighsSolver {
                 self.last_objective = solution.eval(obj_expr);
 
                 // Extract dual values (only for LP, not MILP)
-                if !use_binary {
+                if use_binary {
+                    // No duals for MILP
+                    self.dual_buffer.fill(0.0);
+                } else {
                     let dual_values = solution.compute_dual();
                     for (i, constraint_ref) in self.constraints.iter().enumerate() {
                         if i < self.dual_buffer.len() {
                             self.dual_buffer[i] = dual_values.dual(constraint_ref.clone());
                         }
                     }
-                } else {
-                    // No duals for MILP
-                    self.dual_buffer.fill(0.0);
                 }
 
                 // Reduced costs not directly available from good_lp, fill with zeros
@@ -266,6 +266,11 @@ impl SolverInterface for HighsSolver {
     }
 
     fn load_model(&mut self, template: &LpTemplate) {
+        // DEBT(DEBT-001): expect on validate() result — payoff: typed Result from load_model (E6, tickets 069-071)
+        #[allow(
+            clippy::expect_used,
+            reason = "DEBT-001: validate() is the precondition check; invalid template is a caller bug, panic path kept until E6 typed errors"
+        )]
         template.validate().expect("invalid LpTemplate");
 
         self.num_cols = template.num_cols;
@@ -294,6 +299,11 @@ impl SolverInterface for HighsSolver {
 
     fn add_rows(&mut self, rows: &RowBatch) {
         // Validate batch against current model
+        // DEBT(DEBT-001): expect on validate() result — payoff: typed Result from add_rows (E6, tickets 069-071)
+        #[allow(
+            clippy::expect_used,
+            reason = "DEBT-001: validate() is the precondition check; invalid batch is a caller bug, panic path kept until E6 typed errors"
+        )]
         rows.validate(self.num_cols)
             .expect("invalid RowBatch for current model");
 
@@ -323,6 +333,11 @@ impl SolverInterface for HighsSolver {
                         cache.col_starts[c] += 1;
                     }
 
+                    // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC row index — payoff: checked conversion (E6, tickets 069-071)
+                    #[allow(
+                        clippy::cast_possible_wrap,
+                        reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 rows"
+                    )]
                     cache.row_indices.insert(insert_pos, row_global as i32);
                     cache.values.insert(insert_pos, value);
                 }
@@ -374,8 +389,7 @@ impl SolverInterface for HighsSolver {
         let has_binary = self
             .template_cache
             .as_ref()
-            .map(|c| c.col_domains.iter().any(|&d| d == VariableDomain::Binary))
-            .unwrap_or(false);
+            .is_some_and(|c| c.col_domains.contains(&VariableDomain::Binary));
 
         self.build_and_solve(has_binary)?;
 
@@ -394,12 +408,8 @@ impl SolverInterface for HighsSolver {
 
         // good_lp doesn't expose basis extraction
         // Fill with Lower status as placeholder
-        for status in &mut out.col_status {
-            *status = BasisStatus::Lower;
-        }
-        for status in &mut out.row_status {
-            *status = BasisStatus::Basic;
-        }
+        out.col_status.fill(BasisStatus::Lower);
+        out.row_status.fill(BasisStatus::Basic);
     }
 
     fn statistics(&self) -> SolverStatistics {
@@ -417,6 +427,7 @@ impl SolverInterface for HighsSolver {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
