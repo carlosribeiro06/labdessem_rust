@@ -56,7 +56,9 @@ pub fn run_simulation(
 /// rounded up) and never conflicts. `HiGHS` fixes its thread pool on the first
 /// solve of each OS thread, so a later run on that OS thread whose `Some(n)`
 /// differs from the size already fixed (the automatic one included) panics
-/// inside the `highs` crate.
+/// inside the `highs` crate. `HiGHS` takes the count as an `i32`: a `Some(n)`
+/// above `i32::MAX` panics there too, and a large one that the system cannot
+/// start `n - 1` threads for aborts the process.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
@@ -317,8 +319,8 @@ mod tests {
 
         // HiGHS fixes its thread pool on the first solve of an OS thread and the
         // `highs` crate panics when a later run on that thread asks for a different
-        // count, so the panic proves `threads` reaches the solver. The dedicated
-        // thread keeps the pool off the test-harness thread.
+        // count, so the panic proves `threads` reaches the solver. Running on a
+        // dedicated thread turns that panic into a value the test can check.
         let worker = std::thread::spawn(|| {
             let system = build_system();
             let run = |threads| {

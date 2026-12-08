@@ -248,8 +248,8 @@ fn profile_threads_reach_highs() {
     // HiGHS sizes its thread pool on the first solve of an OS thread and rejects a
     // later solve on that thread asking for a different non-zero `threads`; the
     // `highs` crate turns that rejection into a panic. Hitting it proves the value
-    // is forwarded. The dedicated thread keeps the pool off the test-harness thread,
-    // which is the main thread under `--test-threads=1`.
+    // is forwarded. Solving on a dedicated thread turns that panic into a value the
+    // test can check, after the expected successes.
     let worker = std::thread::spawn(|| {
         let mut solver = HighsSolver::new().expect("should create solver");
         solver.load_model(&simple_bounded_lp());
@@ -288,6 +288,22 @@ fn profile_threads_reach_highs() {
         message.contains("HiGHS error"),
         "expected the HiGHS thread-pool rejection, got: {message}"
     );
+}
+
+#[test]
+#[allow(clippy::expect_used)]
+#[should_panic(expected = "An error was encountered in HiGHS")]
+fn profile_threads_above_i32_max_panic() {
+    // `good_lp` passes `threads` to HiGHS as an `i32`, so 2^31 wraps to a negative
+    // value; HiGHS rejects it as out of range and the `highs` crate panics while
+    // setting the option, before HiGHS creates any thread.
+    let mut solver = HighsSolver::new().expect("should create solver");
+    solver.load_model(&simple_bounded_lp());
+    solver.apply_profile(&HighsProfile {
+        threads: 1 << 31,
+        ..HighsProfile::default()
+    });
+    let _ = solver.solve(None);
 }
 
 #[test]
