@@ -18,6 +18,13 @@ type ConstraintRef = good_lp::constraint::ConstraintReference;
 /// `HiGHS` solver implementation via `good_lp`.
 ///
 /// Maintains internal buffers for zero-copy solution access through `SolutionView`.
+///
+/// Known departures from the `SolverInterface` contract, kept as they are because changing them
+/// changes results: the model is rebuilt from a cached copy on every solve, so a basis passed to
+/// `solve` is ignored (yet counted in `basis_offered`) and `get_basis` returns the slack basis;
+/// a row with two different finite bounds keeps only its upper bound; a row with no finite bound
+/// is left out, which shifts the duals of the rows after it; a binary column ignores its bounds;
+/// iteration counts and reduced costs are reported as zero.
 pub struct HighsSolver {
     /// `good_lp` variables (rebuilt on `load_model`)
     variables: Vec<Variable>,
@@ -75,6 +82,14 @@ struct LpTemplateCache {
 }
 
 impl HighsSolver {
+    /// Backend name, as [`SolverInterface::name`] returns it.
+    pub const NAME: &'static str = "HiGHS";
+
+    /// `good_lp` does not expose the `HiGHS` version.
+    pub fn version() -> Option<String> {
+        None
+    }
+
     /// Creates a new `HiGHS` solver with default profile.
     ///
     /// # Errors
@@ -407,7 +422,7 @@ impl SolverInterface for HighsSolver {
     }
 
     fn name(&self) -> &'static str {
-        "HiGHS"
+        Self::NAME
     }
 
     fn solver_name_version(&self) -> String {

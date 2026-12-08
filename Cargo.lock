@@ -791,6 +791,7 @@ dependencies = [
 name = "labdessem-solver"
 version = "0.13.0"
 dependencies = [
+ "cc",
  "good_lp",
  "labdessem-io",
  "labdessem-model",

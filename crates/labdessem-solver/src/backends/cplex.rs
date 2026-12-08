@@ -1,0 +1,513 @@
+//! CPLEX solver backend through the C wrapper in `csrc/` (see `crate::cplex_ffi`).
+
+use std::time::Instant;
+
+use crate::cplex_ffi::{self, CplexHandle, FfiError, Optimized, Outcome, Setting};
+use crate::{
+    Basis, BasisStatus, CplexProfile, LpTemplate, RowBatch, SolutionView, SolverError,
+    SolverInterface, SolverStatistics,
+};
+
+/// CPLEX solver: one CPLEX environment and one resident problem per instance.
+///
+/// - **Resident model.** `load_model` copies the template into a fresh CPLEX problem once
+///   (`CPXcopylp`, plus `CPXcopyctype` when a column is binary). `add_rows`, `set_row_bounds` and
+///   `set_col_bounds` edit that problem in place, and `solve` rebuilds nothing.
+/// - **Cold start unless a basis is given.** `solve(None)` sets `CPXPARAM_Advance` to 0, so CPLEX
+///   ignores every basis earlier solves left. `solve(Some(basis))` installs the basis with
+///   `CPXcopybase` and sets `CPXPARAM_Advance` to 1.
+/// - **Profile.** Every [`CplexProfile`] field is set explicitly at the first solve; later solves
+///   set only the fields that changed since then.
+/// - **Status.** Every CPLEX solution status maps to a result. `INForUNBD` (presolve could not
+///   tell infeasible from unbounded) is solved once more with presolve off, counted in
+///   `retry_count`; if CPLEX still cannot tell, the solve returns `Infeasible`, as the `HiGHS`
+///   backend does. A status CPLEX did not document when this was written becomes
+///   `InternalError` carrying its code.
+/// - **MIP.** A MIP has no duals: after one, `dual` and `reduced_costs` are all zero.
+/// - **Statistics** are read from CPLEX (`CPXgetitcnt`, `CPXgetmipitcnt`) or measured around the
+///   optimize calls.
+/// - **Errors outside `solve`.** `load_model`, `add_rows`, `set_row_bounds` and `set_col_bounds`
+///   cannot return an error. When CPLEX rejects one (or a row's bounds admit no value), the
+///   resident model is no longer the caller's: every later `solve` returns that error, until a
+///   `load_model` succeeds.
+pub struct CplexSolver {
+    handle: CplexHandle,
+    num_cols: usize,
+    num_rows: usize,
+    is_mip: bool,
+    /// Why the resident model cannot be solved, when it cannot.
+    model_error: Option<SolverError>,
+    /// Profile requested through `apply_profile`, applied at the next solve.
+    profile: CplexProfile,
+    /// Profile CPLEX holds; `None` before the first solve and after a failed parameter change.
+    applied: Option<CplexProfile>,
+    /// `CPXPARAM_Advance` as last set; `None` when unknown.
+    advance: Option<bool>,
+    /// Whether the last solve ended optimal on an LP of the current structure, so that CPLEX
+    /// holds its basis.
+    basis_available: bool,
+    objective: f64,
+    primal: Vec<f64>,
+    dual: Vec<f64>,
+    reduced_costs: Vec<f64>,
+    last_iterations: u64,
+    last_solve_time: f64,
+    statistics: SolverStatistics,
+}
+
+fn internal(error: FfiError) -> SolverError {
+    SolverError::InternalError {
+        message: error.message,
+        error_code: error.code,
+    }
+}
+
+fn no_model() -> SolverError {
+    SolverError::InternalError {
+        message: "no model loaded".to_string(),
+        error_code: None,
+    }
+}
+
+/// Every parameter `profile` sets, in a fixed order. Destructuring makes a new field a compile
+/// error here until it is forwarded.
+fn settings(profile: &CplexProfile) -> [Setting; 8] {
+    let CplexProfile {
+        threads,
+        parallel_mode,
+        feasibility_tolerance,
+        optimality_tolerance,
+        mip_relative_gap,
+        presolve,
+        lp_method,
+        screen_output,
+    } = *profile;
+    [
+        Setting::Threads(threads),
+        Setting::ParallelMode(parallel_mode),
+        Setting::FeasibilityTolerance(feasibility_tolerance),
+        Setting::OptimalityTolerance(optimality_tolerance),
+        Setting::MipRelativeGap(mip_relative_gap),
+        Setting::Presolve(presolve),
+        Setting::LpMethod(lp_method),
+        Setting::ScreenOutput(screen_output),
+    ]
+}
+
+impl CplexSolver {
+    /// Backend name, as [`SolverInterface::name`] returns it.
+    pub const NAME: &'static str = "CPLEX";
+
+    /// Opens a CPLEX environment (checking out a license) with the default profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InternalError` with CPLEX's message and code when CPLEX cannot start, e.g.
+    /// without a valid license.
+    pub fn new() -> Result<Self, SolverError> {
+        Ok(Self {
+            handle: CplexHandle::open().map_err(internal)?,
+            num_cols: 0,
+            num_rows: 0,
+            is_mip: false,
+            model_error: Some(no_model()),
+            profile: CplexProfile::default(),
+            applied: None,
+            advance: None,
+            basis_available: false,
+            objective: 0.0,
+            primal: Vec::new(),
+            dual: Vec::new(),
+            reduced_costs: Vec::new(),
+            last_iterations: 0,
+            last_solve_time: 0.0,
+            statistics: SolverStatistics::default(),
+        })
+    }
+
+    /// Version of the CPLEX library this binary links, as `V.R.M.F`.
+    pub fn version() -> Option<String> {
+        Some(cplex_ffi::version())
+    }
+
+    /// Sets the fields of the requested profile that differ from the applied one (all of them
+    /// the first time).
+    fn sync_profile(&mut self) -> Result<(), FfiError> {
+        let wanted = settings(&self.profile);
+        let previous = self.applied.take().map(|p| settings(&p));
+        for (i, setting) in wanted.into_iter().enumerate() {
+            if previous.is_none_or(|p| p[i] != setting) {
+                self.handle.set(setting)?;
+            }
+        }
+        self.applied = Some(self.profile);
+        Ok(())
+    }
+
+    fn set_advance(&mut self, on: bool) -> Result<(), FfiError> {
+        if self.advance != Some(on) {
+            self.advance = None;
+            self.handle.set(Setting::Advance(on))?;
+            self.advance = Some(on);
+        }
+        Ok(())
+    }
+
+    /// Cold start for `None`; otherwise checks `basis` against the model and installs it.
+    fn install_basis(&mut self, basis: Option<&Basis>) -> Result<(), SolverError> {
+        let Some(basis) = basis else {
+            return self.set_advance(false).map_err(internal);
+        };
+        if basis.row_status.len() != self.num_rows {
+            self.statistics.basis_consistency_failures += 1;
+            return Err(SolverError::BasisRowCountMismatch {
+                expected: self.num_rows,
+                got: basis.row_status.len(),
+            });
+        }
+        if basis.col_status.len() != self.num_cols {
+            self.statistics.basis_consistency_failures += 1;
+            return Err(SolverError::BasisInconsistent);
+        }
+        self.handle
+            .copy_basis(&basis.col_status, &basis.row_status)
+            .map_err(internal)?;
+        self.set_advance(true).map_err(internal)?;
+        self.statistics.basis_offered += 1;
+        Ok(())
+    }
+
+    /// One optimize run, timed into `last_solve_time`.
+    fn optimize(&mut self) -> Result<Optimized, SolverError> {
+        let start = Instant::now();
+        let result = self.handle.optimize(self.is_mip);
+        self.last_solve_time += start.elapsed().as_secs_f64();
+        result.map_err(internal)
+    }
+
+    /// Re-solves with presolve off, then restores the profile's presolve.
+    fn optimize_without_presolve(&mut self) -> Result<Optimized, SolverError> {
+        self.applied = None;
+        self.handle
+            .set(Setting::Presolve(false))
+            .map_err(internal)?;
+        let run = self.optimize();
+        self.handle.set(Setting::Presolve(true)).map_err(internal)?;
+        self.applied = Some(self.profile);
+        run
+    }
+
+    /// Solves the resident model into the solution buffers.
+    fn solve_resident(&mut self, basis: Option<&Basis>) -> Result<(), SolverError> {
+        if let Some(error) = &self.model_error {
+            return Err(error.clone());
+        }
+        self.sync_profile().map_err(internal)?;
+        self.install_basis(basis)?;
+
+        let mut run = self.optimize()?;
+        let mut iterations = run.iterations;
+        let retried = run.outcome == Outcome::InfeasibleOrUnbounded && self.profile.presolve;
+        if retried {
+            self.statistics.retry_count += 1;
+            run = self.optimize_without_presolve()?;
+            iterations += run.iterations;
+        }
+        self.last_iterations = iterations;
+        self.statistics.total_iterations += iterations;
+
+        match run.outcome {
+            Outcome::Optimal => {}
+            Outcome::Infeasible | Outcome::InfeasibleOrUnbounded => {
+                return Err(SolverError::Infeasible);
+            }
+            Outcome::Unbounded => return Err(SolverError::Unbounded),
+            Outcome::Numerical => {
+                return Err(SolverError::NumericalDifficulty {
+                    message: format!("CPLEX status {}: {}", run.status, run.status_text),
+                });
+            }
+            Outcome::IterationLimit => return Err(SolverError::IterationLimit { iterations }),
+            Outcome::TimeLimit => {
+                return Err(SolverError::TimeLimitExceeded {
+                    elapsed_seconds: self.last_solve_time,
+                });
+            }
+            Outcome::NotSolved => {
+                return Err(SolverError::InternalError {
+                    message: format!("CPLEX stopped without a solution: {}", run.status_text),
+                    error_code: Some(run.status),
+                });
+            }
+            Outcome::Unknown => {
+                return Err(SolverError::InternalError {
+                    message: format!("unrecognized CPLEX status: {}", run.status_text),
+                    error_code: Some(run.status),
+                });
+            }
+        }
+
+        self.objective = self
+            .handle
+            .get_solution(
+                !self.is_mip,
+                &mut self.primal,
+                &mut self.dual,
+                &mut self.reduced_costs,
+            )
+            .map_err(internal)?;
+        if self.is_mip {
+            self.dual.fill(0.0);
+            self.reduced_costs.fill(0.0);
+        }
+        self.statistics.success_count += 1;
+        if !retried {
+            self.statistics.first_try_successes += 1;
+        }
+        self.basis_available = !self.is_mip;
+        Ok(())
+    }
+}
+
+impl SolverInterface for CplexSolver {
+    type Profile = CplexProfile;
+
+    /// Records `profile`; the next `solve` sets in CPLEX the fields that changed.
+    fn apply_profile(&mut self, profile: &Self::Profile) {
+        self.profile = *profile;
+    }
+
+    fn load_model(&mut self, template: &LpTemplate) {
+        self.basis_available = false;
+        self.num_cols = template.num_cols;
+        self.num_rows = template.num_rows;
+        match self.handle.copy_lp(template) {
+            Ok(is_mip) => {
+                self.is_mip = is_mip;
+                self.model_error = None;
+            }
+            Err(error) => self.model_error = Some(internal(error)),
+        }
+        self.handle.reserve(self.num_cols, self.num_rows);
+        self.primal.resize(self.num_cols, 0.0);
+        self.dual.resize(self.num_rows, 0.0);
+        self.reduced_costs.resize(self.num_cols, 0.0);
+    }
+
+    fn add_rows(&mut self, rows: &RowBatch) {
+        self.basis_available = false;
+        if self.model_error.is_none()
+            && let Err(error) = self.handle.add_rows(rows, self.num_cols)
+        {
+            self.model_error = Some(internal(error));
+        }
+        self.num_rows += rows.num_rows;
+        self.handle.reserve(self.num_cols, self.num_rows);
+        self.dual.resize(self.num_rows, 0.0);
+    }
+
+    fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
+        assert_eq!(indices.len(), lower.len());
+        assert_eq!(indices.len(), upper.len());
+        for &idx in indices {
+            assert!(idx < self.num_rows, "row index out of range");
+        }
+        if self.model_error.is_none()
+            && let Err(error) = self.handle.chg_row_bounds(indices, lower, upper)
+        {
+            self.model_error = Some(internal(error));
+        }
+    }
+
+    fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
+        assert_eq!(indices.len(), lower.len());
+        assert_eq!(indices.len(), upper.len());
+        for &idx in indices {
+            assert!(idx < self.num_cols, "column index out of range");
+        }
+        if self.model_error.is_none()
+            && let Err(error) = self.handle.chg_col_bounds(indices, lower, upper)
+        {
+            self.model_error = Some(internal(error));
+        }
+    }
+
+    fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
+        self.statistics.solve_count += 1;
+        self.basis_available = false;
+        self.last_iterations = 0;
+        self.last_solve_time = 0.0;
+        let result = self.solve_resident(basis);
+        self.statistics.total_solve_time_seconds += self.last_solve_time;
+        if let Err(error) = result {
+            self.statistics.failure_count += 1;
+            return Err(error);
+        }
+        Ok(SolutionView {
+            objective: self.objective,
+            primal: &self.primal,
+            dual: &self.dual,
+            reduced_costs: &self.reduced_costs,
+            iterations: self.last_iterations,
+            solve_time_seconds: self.last_solve_time,
+        })
+    }
+
+    /// Writes CPLEX's basis after an optimal LP solve. After a MIP, a failed solve, a structural
+    /// change (`load_model`, `add_rows`) or a CPLEX error, there is no basis to read, and `out`
+    /// gets the slack basis instead: every column `Lower`, every row `Basic`.
+    fn get_basis(&mut self, out: &mut Basis) {
+        out.resize(self.num_cols, self.num_rows);
+        if self.basis_available
+            && self
+                .handle
+                .get_basis(&mut out.col_status, &mut out.row_status)
+                .is_ok()
+        {
+            return;
+        }
+        out.col_status.fill(BasisStatus::Lower);
+        out.row_status.fill(BasisStatus::Basic);
+    }
+
+    fn statistics(&self) -> SolverStatistics {
+        self.statistics.clone()
+    }
+
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn solver_name_version(&self) -> String {
+        format!("{} {}", Self::NAME, cplex_ffi::version())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::CplexSolver;
+    use crate::{
+        CplexLpMethod, CplexParallelMode, CplexProfile, LpTemplate, SolverError, SolverInterface,
+        VariableDomain,
+    };
+
+    /// min x0 + x1 s.t. x0 + x1 >= 2, 0 <= x <= 10.
+    fn small_lp() -> LpTemplate {
+        LpTemplate {
+            num_cols: 2,
+            num_rows: 1,
+            num_nz: 2,
+            col_starts: vec![0, 1, 2],
+            row_indices: vec![0, 0],
+            values: vec![1.0, 1.0],
+            col_lower: vec![0.0; 2],
+            col_upper: vec![10.0; 2],
+            objective: vec![1.0, 1.0],
+            row_lower: vec![2.0],
+            row_upper: vec![f64::INFINITY],
+            col_domains: vec![VariableDomain::Continuous; 2],
+        }
+    }
+
+    #[test]
+    fn default_profile_is_set_explicitly() {
+        // CPLEX's own default parallel mode is Auto; reading back Deterministic proves the
+        // backend set the profile rather than inheriting CPLEX's defaults.
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&small_lp());
+        solver.solve(None).unwrap();
+        assert_eq!(
+            solver.handle.read_profile().unwrap(),
+            CplexProfile::default()
+        );
+    }
+
+    #[test]
+    fn every_profile_field_reaches_cplex() {
+        let profile = CplexProfile {
+            threads: 2,
+            parallel_mode: CplexParallelMode::Opportunistic,
+            feasibility_tolerance: 1e-7,
+            optimality_tolerance: 1e-8,
+            mip_relative_gap: 1e-3,
+            presolve: false,
+            lp_method: CplexLpMethod::Dual,
+            screen_output: true,
+        };
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&small_lp());
+        solver.apply_profile(&profile);
+        solver.solve(None).unwrap();
+        assert_eq!(solver.handle.read_profile().unwrap(), profile);
+
+        // A later change is applied by delta.
+        let changed = CplexProfile {
+            threads: 1,
+            ..profile
+        };
+        solver.apply_profile(&changed);
+        solver.solve(None).unwrap();
+        assert_eq!(solver.handle.read_profile().unwrap(), changed);
+    }
+
+    #[test]
+    fn threads_above_i32_max_is_an_error_not_a_panic() {
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&small_lp());
+        solver.apply_profile(&CplexProfile {
+            threads: 1 << 31,
+            ..CplexProfile::default()
+        });
+        assert!(matches!(
+            solver.solve(None),
+            Err(SolverError::InternalError { .. })
+        ));
+    }
+
+    #[test]
+    fn solve_without_basis_turns_advanced_start_off() {
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&small_lp());
+        solver.solve(None).unwrap();
+        assert!(!solver.handle.read_advance().unwrap());
+
+        let mut basis = crate::Basis::new(0, 0);
+        solver.get_basis(&mut basis);
+        solver.solve(Some(&basis)).unwrap();
+        assert!(solver.handle.read_advance().unwrap());
+        assert_eq!(solver.statistics().basis_offered, 1);
+
+        solver.solve(None).unwrap();
+        assert!(!solver.handle.read_advance().unwrap());
+    }
+
+    #[test]
+    fn presolve_is_restored_after_a_solve() {
+        // Infeasible: x0 + x1 >= 2 with both columns fixed at 0. Whether CPLEX's presolve says
+        // INForUNBD (and the backend retries) is CPLEX's choice; either way the answer is
+        // Infeasible and presolve is back on afterwards.
+        let mut template = small_lp();
+        template.col_upper = vec![0.0; 2];
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&template);
+        assert!(matches!(solver.solve(None), Err(SolverError::Infeasible)));
+        assert!(solver.statistics().retry_count <= 1);
+        assert!(solver.handle.read_profile().unwrap().presolve);
+    }
+
+    #[test]
+    fn rejected_row_bounds_make_every_later_solve_fail_until_reload() {
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&small_lp());
+        solver.set_row_bounds(&[0], &[5.0], &[1.0]);
+        assert!(matches!(
+            solver.solve(None),
+            Err(SolverError::InternalError { .. })
+        ));
+        assert!(solver.solve(None).is_err());
+        solver.load_model(&small_lp());
+        assert!(solver.solve(None).is_ok());
+    }
+}

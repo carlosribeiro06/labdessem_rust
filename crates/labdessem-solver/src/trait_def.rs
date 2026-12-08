@@ -48,16 +48,33 @@ pub trait SolverInterface: Send {
     /// - Any index >= current column count
     fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]);
 
-    /// Solve the LP, optionally warm-starting from a basis.
+    /// Solve the loaded model (minimization), cold or from a basis.
     ///
     /// Returns a view borrowing solver-internal buffers. The view is valid
     /// until the next `&mut self` call.
     ///
+    /// # Duals and reduced costs
+    ///
+    /// `dual[i]` is the dual of row `i` written as `a·x <= b`, that is, the rate of change of the
+    /// optimal objective with `b`:
+    /// - a row with only a finite upper bound (`a·x <= u`) and an equality row keep the solver's
+    ///   dual, so a binding `<=` row has a dual of at most 0;
+    /// - a row with only a finite lower bound (`a·x >= l`, i.e. `-a·x <= -l`) gets the solver's
+    ///   dual negated, so a binding `>=` row also has a dual of at most 0;
+    /// - a row with two different finite bounds gets the dual of its active side, as above.
+    ///
+    /// Row `i` of the model is entry `i` of `dual`, a row with no finite bound included (its
+    /// dual is 0). A MIP has no duals: after one, `dual` and `reduced_costs` are all zero.
+    /// `reduced_costs[j]` is the solver's reduced cost of column `j`, unchanged.
+    ///
     /// # Arguments
     ///
-    /// * `basis` - Optional warm-start basis. If provided and compatible,
-    ///   the solver uses it as a starting point. Incompatible bases are
-    ///   silently ignored (statistics track rejection count).
+    /// * `basis` - `None` solves cold: nothing from earlier solves is used as a start, which
+    ///   stages whose outputs derive from duals rely on. `Some(basis)` starts from `basis`; one
+    ///   whose dimensions differ from the model's is rejected with `BasisRowCountMismatch` (rows)
+    ///   or `BasisInconsistent` (columns) and counted in `basis_consistency_failures`.
+    ///   `basis_offered` counts the bases the backend installed. A backend that cannot install
+    ///   a basis says so in its type documentation.
     ///
     /// # Errors
     ///
@@ -67,13 +84,17 @@ pub trait SolverInterface: Send {
     /// - `NumericalDifficulty`: Solver encountered numerical issues
     /// - `TimeLimitExceeded`: Wall-clock time limit exceeded
     /// - `IterationLimit`: Simplex iteration limit exceeded
-    /// - `InternalError`: Unexpected solver error
+    /// - `InternalError`: Unexpected solver error, or a model the backend could not load or
+    ///   patch
+    /// - `BasisRowCountMismatch` / `BasisInconsistent`: see `basis` above
     fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError>;
 
     /// Extract current basis into caller-owned buffer.
     ///
     /// Resizes `out` if necessary to match current model dimensions.
-    /// Call after a successful `solve()` to capture the basis for warm-start.
+    /// Call after a successful `solve()` to capture the basis for warm-start. For a row, `Lower`
+    /// and `Upper` say which of its bounds the row activity `a·x` sits at. A backend that has no
+    /// basis to give says what it writes instead in its documentation.
     fn get_basis(&mut self, out: &mut Basis);
 
     /// Return accumulated solve statistics.

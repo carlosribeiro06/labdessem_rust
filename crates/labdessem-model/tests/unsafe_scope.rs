@@ -4,7 +4,9 @@
 //! override, so this crate carries its own lint tables at `deny`, forbids unsafe code on every
 //! module declared in `src/lib.rs` and allows it on the qhull FFI module `hull` only. The compiler
 //! cannot see two escapes: the copied clippy table drifting from the workspace one, and a second
-//! attribute that lowers `unsafe_code`. These text-only checks catch both.
+//! attribute that lowers `unsafe_code`. These text-only checks catch both. labdessem-solver has
+//! the same boundary for its CPLEX FFI module and checks it in its own `tests/unsafe_scope.rs`;
+//! every other member must inherit the workspace lints.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,6 +16,9 @@ const LINT: &str = "unsafe_code";
 const LOWERING_LEVELS: [&str; 3] = ["allow", "expect", "warn"];
 const HULL: &str = "hull";
 const HULL_VISIBILITY: &str = "pub(crate)";
+/// Members with their own lint tables and unsafe-code boundary, each checked by its own
+/// `tests/unsafe_scope.rs`.
+const OWN_BOUNDARY: [&str; 2] = ["crates/labdessem-model", "crates/labdessem-solver"];
 
 type CheckResult = Result<(), String>;
 
@@ -282,10 +287,12 @@ fn lint_tables_match_workspace() -> CheckResult {
 fn other_members_inherit_workspace_lints() -> CheckResult {
     let workspace = read(&workspace_root().join("Cargo.toml"))?;
     let list = members(&workspace);
-    if !list.iter().any(|m| m == "crates/labdessem-model") || list.len() < 2 {
+    if !OWN_BOUNDARY.iter().all(|own| list.iter().any(|m| m == own))
+        || list.len() <= OWN_BOUNDARY.len()
+    {
         return Err(format!("unexpected members list {list:?}"));
     }
-    for member in list.iter().filter(|m| *m != "crates/labdessem-model") {
+    for member in list.iter().filter(|m| !OWN_BOUNDARY.contains(&m.as_str())) {
         if member.contains(['*', '?', '[']) {
             return Err(format!(
                 "glob member {member} is not supported by this check"

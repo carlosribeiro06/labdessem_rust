@@ -17,8 +17,8 @@ pub enum VariableDomain {
 
 /// Pre-assembled LP in Compressed Sparse Column (CSC) format.
 ///
-/// This is the native format for `HiGHS`, eliminating conversion overhead
-/// when loading models. Built once by the model layer and reused across
+/// CSC is the native input format of both `HiGHS` and CPLEX (`CPXcopylp`), so loading a
+/// model needs no conversion. Built once by the model layer and reused across
 /// multiple solves.
 ///
 /// # CSC Format
@@ -81,6 +81,11 @@ impl LpTemplate {
                 self.col_starts.len(),
                 self.num_cols + 1
             ));
+        }
+
+        // col_starts first value: a CSC matrix starts at its first non-zero
+        if self.col_starts[0] != 0 {
+            return Err(format!("col_starts[0] ({}) != 0", self.col_starts[0]));
         }
 
         // col_starts terminal value
@@ -244,6 +249,11 @@ impl RowBatch {
             ));
         }
 
+        // row_starts first value: a CSR matrix starts at its first non-zero
+        if self.row_starts[0] != 0 {
+            return Err(format!("row_starts[0] ({}) != 0", self.row_starts[0]));
+        }
+
         // row_starts terminal value
         let num_nz = self.num_nz();
         if !self.row_starts.is_empty() {
@@ -321,7 +331,8 @@ pub struct SolutionView<'a> {
     /// Primal variable values (length: `num_cols`).
     pub primal: &'a [f64],
 
-    /// Dual multipliers (shadow prices) for constraints (length: `num_rows`).
+    /// Dual multipliers (shadow prices) for constraints (length: `num_rows`), each the dual of
+    /// its row written as `a·x <= b` (see `SolverInterface::solve`). All zero after a MIP.
     pub dual: &'a [f64],
 
     /// Reduced costs for variables (length: `num_cols`).
@@ -358,7 +369,8 @@ pub struct LpSolution {
     /// Primal variable values (length: `num_cols`).
     pub primal: Vec<f64>,
 
-    /// Dual multipliers (shadow prices) for constraints (length: `num_rows`).
+    /// Dual multipliers (shadow prices) for constraints (length: `num_rows`), each the dual of
+    /// its row written as `a·x <= b` (see `SolverInterface::solve`). All zero after a MIP.
     pub dual: Vec<f64>,
 
     /// Reduced costs for variables (length: `num_cols`).
@@ -535,7 +547,7 @@ mod tests {
             num_cols: 2,
             num_rows: 1,
             num_nz: 2,
-            col_starts: vec![1, 0, 2], // Not monotonic
+            col_starts: vec![0, 3, 2], // Not monotonic
             row_indices: vec![0, 0],
             values: vec![1.0, 1.0],
             col_lower: vec![0.0, 0.0],
@@ -547,6 +559,39 @@ mod tests {
         };
         let err = template.validate().unwrap_err();
         assert!(err.contains("not monotonic"));
+    }
+
+    #[test]
+    fn col_starts_not_starting_at_zero_fails() {
+        // Monotonic and ending at num_nz, but column 0 would start before the first non-zero.
+        let template = LpTemplate {
+            num_cols: 2,
+            num_rows: 1,
+            num_nz: 2,
+            col_starts: vec![-1, 1, 2],
+            row_indices: vec![0, 0],
+            values: vec![1.0, 1.0],
+            col_lower: vec![0.0, 0.0],
+            col_upper: vec![1.0, 1.0],
+            objective: vec![1.0, 2.0],
+            row_lower: vec![0.0],
+            row_upper: vec![1.0],
+            col_domains: vec![VariableDomain::Continuous; 2],
+        };
+        assert!(matches!(template.validate(), Err(e) if e.contains("col_starts[0]")));
+    }
+
+    #[test]
+    fn row_starts_not_starting_at_zero_fails() {
+        let batch = RowBatch {
+            num_rows: 1,
+            row_starts: vec![-1, 1],
+            col_indices: vec![0],
+            values: vec![1.0],
+            row_lower: vec![0.0],
+            row_upper: vec![1.0],
+        };
+        assert!(matches!(batch.validate(2), Err(e) if e.contains("row_starts[0]")));
     }
 
     #[test]

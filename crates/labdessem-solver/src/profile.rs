@@ -1,9 +1,10 @@
-//! Solver profile configuration.
+//! Solver profile configuration: one profile type per backend.
 
 /// Configuration profile for `HiGHS` solver options.
 ///
 /// Implements the bounds required by `SolverInterface::Profile`:
 /// `Copy + PartialEq + Default + Send`.
+#[cfg(feature = "highs")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HighsProfile {
     /// Primal feasibility tolerance (default: 1e-7).
@@ -42,6 +43,7 @@ pub struct HighsProfile {
     pub threads: u32,
 }
 
+#[cfg(feature = "highs")]
 impl Default for HighsProfile {
     fn default() -> Self {
         Self {
@@ -57,11 +59,106 @@ impl Default for HighsProfile {
     }
 }
 
+/// How CPLEX schedules its threads (`CPXPARAM_Parallel`).
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexParallelMode {
+    /// The same model, parameters and thread count give the same search path and result on
+    /// every run. labdessem's default.
+    #[default]
+    Deterministic,
+    /// Threads synchronize less: often faster, but results may vary between runs.
+    Opportunistic,
+    /// CPLEX chooses between the two (CPLEX's own default).
+    Auto,
+}
+
+/// Algorithm CPLEX uses for an LP and for the LP relaxations of a MIP (`CPXPARAM_LPMethod`).
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexLpMethod {
+    /// CPLEX chooses (its default).
+    #[default]
+    Automatic,
+    /// Primal simplex.
+    Primal,
+    /// Dual simplex.
+    Dual,
+    /// Network simplex.
+    Network,
+    /// Barrier.
+    Barrier,
+    /// Sifting.
+    Sifting,
+    /// Several algorithms at once; the first to finish wins.
+    Concurrent,
+}
+
+/// Configuration profile for CPLEX.
+///
+/// Every field is forwarded to CPLEX: the backend sets each one explicitly at the first solve
+/// and, afterwards, the fields that changed since the profile it last applied. Defaults are
+/// CPLEX's documented defaults, except [`parallel_mode`](Self::parallel_mode), which is
+/// deterministic so that two runs of the same case give the same result.
+///
+/// Implements the bounds required by `SolverInterface::Profile`:
+/// `Copy + PartialEq + Default + Send`.
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CplexProfile {
+    /// Threads CPLEX may use (`CPXPARAM_Threads`); 0 lets CPLEX choose (its default). A value
+    /// above `i32::MAX` is out of CPLEX's range: the next solve returns
+    /// `SolverError::InternalError`.
+    pub threads: u32,
+
+    /// Thread scheduling (`CPXPARAM_Parallel`). Default: deterministic.
+    pub parallel_mode: CplexParallelMode,
+
+    /// Primal feasibility tolerance of the simplex (`CPXPARAM_Simplex_Tolerances_Feasibility`).
+    /// Default 1e-6; CPLEX accepts 1e-9 to 1e-1.
+    pub feasibility_tolerance: f64,
+
+    /// Reduced-cost (optimality) tolerance of the simplex
+    /// (`CPXPARAM_Simplex_Tolerances_Optimality`). Default 1e-6; CPLEX accepts 1e-9 to 1e-1.
+    pub optimality_tolerance: f64,
+
+    /// Relative MIP gap at which a MIP solve stops (`CPXPARAM_MIP_Tolerances_MIPGap`).
+    /// Default 1e-4.
+    pub mip_relative_gap: f64,
+
+    /// Presolve (`CPXPARAM_Preprocessing_Presolve`). Default on.
+    pub presolve: bool,
+
+    /// LP algorithm (`CPXPARAM_LPMethod`). Default automatic.
+    pub lp_method: CplexLpMethod,
+
+    /// CPLEX's log on standard output (`CPXPARAM_ScreenOutput`). Default off.
+    pub screen_output: bool,
+}
+
+#[cfg(feature = "cplex")]
+impl Default for CplexProfile {
+    fn default() -> Self {
+        Self {
+            threads: 0,
+            parallel_mode: CplexParallelMode::Deterministic,
+            feasibility_tolerance: 1e-6,
+            optimality_tolerance: 1e-6,
+            mip_relative_gap: 1e-4,
+            presolve: true,
+            lp_method: CplexLpMethod::Automatic,
+            screen_output: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(feature = "highs")]
+    use super::HighsProfile;
 
     #[test]
+    #[cfg(feature = "highs")]
     fn profile_is_copy() {
         let p1 = HighsProfile::default();
         let p2 = p1; // Copy
@@ -69,12 +166,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "highs")]
     fn profile_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<HighsProfile>();
     }
 
     #[test]
+    #[cfg(feature = "highs")]
     fn profile_default_tolerances() {
         let p = HighsProfile::default();
         assert!(p.primal_feasibility_tolerance < 1e-6);
@@ -82,6 +181,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "highs")]
     fn profile_default_values() {
         let p = HighsProfile::default();
         assert_eq!(p.simplex_iteration_limit, 0);
@@ -92,8 +192,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "highs")]
     fn profile_default_threads_is_automatic() {
         // 0 is HiGHS's "automatic" and the only value the backend does not forward.
         assert_eq!(HighsProfile::default().threads, 0);
+    }
+
+    #[test]
+    #[cfg(feature = "cplex")]
+    fn cplex_profile_defaults_are_cplex_defaults_but_deterministic() {
+        use super::{CplexLpMethod, CplexParallelMode, CplexProfile};
+
+        let profile = CplexProfile::default();
+        assert_eq!(profile.threads, 0);
+        assert_eq!(profile.parallel_mode, CplexParallelMode::Deterministic);
+        assert_eq!(profile.feasibility_tolerance, 1e-6);
+        assert_eq!(profile.optimality_tolerance, 1e-6);
+        assert_eq!(profile.mip_relative_gap, 1e-4);
+        assert!(profile.presolve);
+        assert_eq!(profile.lp_method, CplexLpMethod::Automatic);
+        assert!(!profile.screen_output);
     }
 }

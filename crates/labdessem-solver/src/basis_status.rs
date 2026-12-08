@@ -2,20 +2,22 @@
 
 /// Status of a variable or constraint in a simplex basis.
 ///
-/// Maps directly to `HiGHS` constants from `HTypes.h`:
-/// - `kBasisStatusLower = 0`
-/// - `kBasisStatusBasic = 1`
-/// - `kBasisStatusUpper = 2`
-/// - `kBasisStatusZero = 3` (free variable)
-/// - `kBasisStatusNonbasic = 4`
+/// For a column the status describes the variable; for a row it describes the row activity
+/// `a·x`: [`Lower`](Self::Lower) means the activity sits at the row's lower bound,
+/// [`Upper`](Self::Upper) at its upper bound, whatever sense the backend stores the row with.
+///
+/// The discriminants equal the `HiGHS` constants from `HTypes.h`
+/// (`kBasisStatusLower = 0` … `kBasisStatusNonbasic = 4`, with `kBasisStatusZero = 3` for a
+/// free variable). The CPLEX backend uses the same values as its wrapper codes and translates
+/// them to and from CPLEX's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum BasisStatus {
-    /// Variable at its lower bound.
+    /// At its lower bound.
     Lower = 0,
     /// Variable in the basis (between bounds).
     Basic = 1,
-    /// Variable at its upper bound.
+    /// At its upper bound.
     Upper = 2,
     /// Free variable (no bounds).
     Free = 3,

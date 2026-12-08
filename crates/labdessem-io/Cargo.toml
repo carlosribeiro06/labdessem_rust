@@ -9,7 +9,9 @@ repository.workspace = true
 [dependencies]
 labdessem-core = { path = "../labdessem-core" }
 labdessem-model = { path = "../labdessem-model" }
-labdessem-solver = { path = "../labdessem-solver" }
+# Only the backend-agnostic types (`LpSolution`, `SolutionAccessor`): no solver backend, so this
+# crate never picks one for the binary that depends on it.
+labdessem-solver = { path = "../labdessem-solver", default-features = false }
 arrow = "60"
 chrono = "0.4"
 csv = "1.3"
