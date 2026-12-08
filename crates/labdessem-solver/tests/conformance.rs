@@ -26,6 +26,19 @@ fn solver() -> ActiveSolver {
     ActiveSolver::new().expect("the solver starts")
 }
 
+/// One thread and no presolve, so a solve runs the simplex from its start and the iteration
+/// count measures that run alone.
+fn simplex_only() -> ActiveProfile {
+    ActiveProfile {
+        threads: 1,
+        #[cfg(feature = "highs")]
+        presolve: 0,
+        #[cfg(not(feature = "highs"))]
+        presolve: false,
+        ..ActiveProfile::default()
+    }
+}
+
 fn assert_close(actual: f64, expected: f64, what: &str) {
     assert!(
         (actual - expected).abs() < TOL,
@@ -184,6 +197,38 @@ fn infinite_bounds_are_unbounded_sides() {
     let sol = s.solve(None).expect("should solve");
     assert_close(sol.objective, -3.0, "objective");
     assert_all_close(sol.primal, &[-3.0, 0.0], "x");
+}
+
+/// min x0 + x1, 0 <= x <= 10, with each matrix coefficient given as repeated entries:
+/// r0: x0 + x1 + x0 >= 4 (2 x0 + x1), r1: x0 + 3 x1 - 3 x1 <= 1.5 (x0 alone).
+/// Optimum x = (1.5, 1), objective 2.5, duals [-1, -1].
+fn repeated_entries_lp() -> LpTemplate {
+    LpTemplate {
+        num_cols: 2,
+        num_rows: 2,
+        num_nz: 6,
+        col_starts: vec![0, 3, 6],
+        row_indices: vec![0, 1, 0, 0, 1, 1],
+        values: vec![1.0, 1.0, 1.0, 1.0, 3.0, -3.0],
+        col_lower: vec![0.0; 2],
+        col_upper: vec![10.0; 2],
+        objective: vec![1.0, 1.0],
+        row_lower: vec![4.0, -INF],
+        row_upper: vec![INF, 1.5],
+        col_domains: vec![VariableDomain::Continuous; 2],
+    }
+}
+
+#[test]
+fn repeated_entries_of_a_column_add_up() {
+    // Keeping one entry of each pair instead gives x0 + x1 >= 4 (objective 4) or a non-zero x1
+    // coefficient in r1.
+    let mut s = solver();
+    s.load_model(&repeated_entries_lp());
+    let sol = s.solve(None).expect("should solve");
+    assert_close(sol.objective, 2.5, "objective");
+    assert_all_close(sol.primal, &[1.5, 1.0], "x");
+    assert_all_close(sol.dual, &[-1.0, -1.0], "dual");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -354,6 +399,75 @@ fn add_rows_appends_after_existing_rows() {
 }
 
 #[test]
+fn repeated_entries_of_an_appended_row_add_up() {
+    // r2: x1 + 2 x0 + x1 - 2 x0 >= 3, that is 2 x1 >= 3. With r0 (2 x0 + x1 >= 4) and r1
+    // (x0 <= 1.5) the optimum is x = (1.25, 1.5), objective 2.75; duals [-0.5, 0, -0.25].
+    let mut s = solver();
+    s.load_model(&repeated_entries_lp());
+    s.solve(None).expect("before");
+    s.add_rows(&RowBatch {
+        num_rows: 1,
+        row_starts: vec![0, 4],
+        col_indices: vec![1, 0, 1, 0],
+        values: vec![1.0, 2.0, 1.0, -2.0],
+        row_lower: vec![3.0],
+        row_upper: vec![INF],
+    });
+    let sol = s.solve(None).expect("after");
+    assert_close(sol.objective, 2.75, "objective");
+    assert_all_close(sol.primal, &[1.25, 1.5], "x");
+    assert_all_close(sol.dual, &[-0.5, 0.0, -0.25], "dual");
+}
+
+#[test]
+#[cfg_attr(
+    feature = "highs",
+    ignore = "pre-existing HiGHS backend defect: a ranged row keeps only its upper bound"
+)]
+fn ranged_rows_follow_their_bound_edits() {
+    // min x0 + 2 x1, 0 <= x <= 10. Each step changes how r0 or r1 is stored: >= to ranged,
+    // a new ranged row, ranged to <=, ranged to equality.
+    let mut s = solver();
+    s.load_model(&model(
+        &[1.0, 2.0],
+        &[(0.0, 10.0); 2],
+        &[(&[1.0, 1.0], 2.0, INF)],
+    ));
+    let sol = s.solve(None).expect("r0: x0 + x1 >= 2");
+    assert_close(sol.objective, 2.0, "objective, r0: x0 + x1 >= 2");
+    assert_all_close(sol.dual, &[-1.0], "dual, r0: x0 + x1 >= 2");
+
+    s.set_row_bounds(&[0], &[5.0], &[7.0]);
+    let sol = s.solve(None).expect("r0 in [5, 7]");
+    assert_close(sol.objective, 5.0, "objective, r0 in [5, 7]");
+    assert_all_close(sol.dual, &[-1.0], "dual, r0 in [5, 7]");
+
+    // r1: -3 <= x1 - x0 <= 8 binds at its lower side: x = (4, 1).
+    s.add_rows(&RowBatch {
+        num_rows: 1,
+        row_starts: vec![0, 2],
+        col_indices: vec![0, 1],
+        values: vec![-1.0, 1.0],
+        row_lower: vec![-3.0],
+        row_upper: vec![8.0],
+    });
+    let sol = s.solve(None).expect("r1 in [-3, 8]");
+    assert_close(sol.objective, 6.0, "objective, r1 in [-3, 8]");
+    assert_all_close(sol.primal, &[4.0, 1.0], "x, r1 in [-3, 8]");
+    assert_all_close(sol.dual, &[-1.5, -0.5], "dual, r1 in [-3, 8]");
+
+    s.set_row_bounds(&[1], &[-INF], &[8.0]);
+    let sol = s.solve(None).expect("r1: x1 - x0 <= 8");
+    assert_close(sol.objective, 5.0, "objective, r1: x1 - x0 <= 8");
+    assert_all_close(sol.dual, &[-1.0, 0.0], "dual, r1: x1 - x0 <= 8");
+
+    s.set_row_bounds(&[0], &[6.0], &[6.0]);
+    let sol = s.solve(None).expect("r0: x0 + x1 = 6");
+    assert_close(sol.objective, 6.0, "objective, r0: x0 + x1 = 6");
+    assert_all_close(sol.dual, &[1.0, 0.0], "dual, r0: x0 + x1 = 6");
+}
+
+#[test]
 fn set_col_bounds_changes_solution() {
     let mut s = solver();
     s.load_model(&model(&[1.0], &[(1.0, 10.0)], &[]));
@@ -518,6 +632,7 @@ fn statistics_accumulate_across_solves() {
 )]
 fn iterations_are_measured() {
     let mut s = solver();
+    s.apply_profile(&simplex_only());
     s.load_model(&mid_size_lp());
     let iterations = s.solve(None).expect("should solve").iterations;
     assert!(iterations > 0, "a 30 x 20 LP needs simplex iterations");
@@ -568,6 +683,52 @@ fn get_basis_reports_where_each_row_sits() {
     s.solve(None).expect("should solve");
     s.get_basis(&mut basis);
     assert_eq!(basis.row_status, vec![BasisStatus::Upper]);
+}
+
+#[test]
+#[cfg_attr(
+    feature = "highs",
+    ignore = "pre-existing HiGHS backend defects: a ranged row keeps only its upper bound, \
+              get_basis returns the slack basis and a basis passed to solve is ignored"
+)]
+fn a_ranged_row_basis_restarts_without_iterations() {
+    // min -x0 + x1 + x2, 0 <= x <= 10, r0: 1 <= x0 + x2 <= 4, r1: 2 <= x1 + x2 <= 6. The unique
+    // optimum x = (4, 2, 0) has x0, x1 basic, x2 at its lower bound, r0 at its upper side and
+    // r1 at its lower side.
+    let template = model(
+        &[-1.0, 1.0, 1.0],
+        &[(0.0, 10.0); 3],
+        &[(&[1.0, 0.0, 1.0], 1.0, 4.0), (&[0.0, 1.0, 1.0], 2.0, 6.0)],
+    );
+    let mut s = solver();
+    s.apply_profile(&simplex_only());
+    s.load_model(&template);
+    let sol = s.solve(None).expect("cold");
+    assert_close(sol.objective, -2.0, "objective");
+    assert_all_close(sol.primal, &[4.0, 2.0, 0.0], "x");
+    assert_all_close(sol.dual, &[-1.0, -1.0], "dual");
+    assert!(sol.iterations > 0, "a cold start needs iterations");
+    let mut basis = Basis::new(0, 0);
+    s.get_basis(&mut basis);
+    assert_eq!(
+        basis.col_status,
+        vec![BasisStatus::Basic, BasisStatus::Basic, BasisStatus::Lower]
+    );
+    assert_eq!(
+        basis.row_status,
+        vec![BasisStatus::Upper, BasisStatus::Lower]
+    );
+
+    let mut fresh = solver();
+    fresh.apply_profile(&simplex_only());
+    fresh.load_model(&template);
+    let sol = fresh.solve(Some(&basis)).expect("from the basis");
+    assert_close(sol.objective, -2.0, "objective from the basis");
+    assert_eq!(
+        sol.iterations, 0,
+        "the optimal basis needs no iteration; a ranged row's status reached the solver at the \
+         wrong side (see the row codes of the backend's copy-basis path)"
+    );
 }
 
 #[test]
