@@ -2,6 +2,8 @@
 /target
 **/target
 examples/target/
+# The CPLEX binary's target directory (README, "Building with CPLEX")
+/target-cplex/
 
 # Build artifacts
 *.rlib
