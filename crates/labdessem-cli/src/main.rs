@@ -152,6 +152,7 @@ fn run_and_print(case_path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> 
         network_enabled,
         execution_option,
         max_swallowing_enabled,
+        None,
     )?;
 
     let output_data = conversions::convert_to_output_data(&system, &result);
