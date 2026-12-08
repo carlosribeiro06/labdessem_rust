@@ -749,7 +749,6 @@ dependencies = [
  "csv",
  "labdessem-core",
  "labdessem-model",
- "labdessem-solver",
  "parquet",
  "schemars",
  "serde",
@@ -799,9 +798,6 @@ dependencies = [
 [[package]]
 name = "labdessem-uc"
 version = "0.13.0"
-dependencies = [
- "labdessem-core",
-]
 
 [[package]]
 name = "lazy_static"

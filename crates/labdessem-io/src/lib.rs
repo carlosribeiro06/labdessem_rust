@@ -25,6 +25,3 @@ pub use readers::read_fpha_config;
 pub use study::{
     FphaOption, StudyConfig, generate_study_config_schema, read_study_config, read_study_from_path,
 };
-
-#[cfg(test)]
-mod verify_imports_test;
