@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - One solver per binary. `highs` stays the default, and a HiGHS binary gives the same results as before: every result file of `examples/24Barras` is byte-identical apart from `TempoResolucaoSeg`, with the shipped configuration and with option 1, without network, without UCT and with UCH
   - The run header (`Solver:` line) and `labdessem --help` name the solver of the binary; for CPLEX the header adds the version of the CPLEX headers it was compiled against
   - CPLEX is called through a thin C wrapper (`crates/labdessem-solver/csrc/`) compiled against the installed `cplex.h` and linked statically with `libcplex.a`; with `LABDESSEM_CPLEX_CHECK_ONLY=1` the build skips both, so the CPLEX code can be checked on a machine without CPLEX
+  - The model can list a (row, column) entry more than once: every UC model of `examples/24Barras` repeats 2752 of them. HiGHS, through `good_lp`, sums them. CPLEX rejects them, so the CPLEX backend sums them before loading the model or appending rows. The HiGHS path does not change
   - The backend sets every `CplexProfile` field explicitly before the first solve: CPLEX's own defaults for the tolerances (1e-6), the MIP gap (1e-4), presolve and the LP method, deterministic parallel mode and no screen output; `--threads N` sets `CPXPARAM_Threads`
   - The CPLEX build is checked here without CPLEX only. Validate a build with the three steps of the README ("Validate a CPLEX build") before using its results
 - `labdessem-solver`: `CplexSolver`, `CplexProfile`, `CplexParallelMode` and `CplexLpMethod` (feature `cplex`); `ActiveSolver` and `ActiveProfile`, the solver and profile of the build; `active_solver_name()` and `active_solver_version()`
@@ -35,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before: starts that began elsewhere passed validation as long as they were monotone and ended at `num_nz`
   - Now such a template is an error, because the CPLEX backend hands the arrays to CPLEX as they are. `model_to_lp_template` always started them at 0, so no run changes
   - To migrate, start `col_starts` and `row_starts` at 0
+- `LpTemplate` and `RowBatch` document that a repeated (row, column) entry adds up, which is what HiGHS already did
 - `SolverInterface::solve` documents the sign of the duals: each row's dual is the dual of its `a·x <= b` form, so in a minimization a binding `<=` row has a dual <= 0 and a binding `>=` row is reported negated; this is what `HighsSolver` already returned, and `CplexSolver` returns the same
 - `labdessem-simulation` solves through `ActiveSolver`; its stage functions take any `SolverInterface`. Its public functions keep their signatures, and `run_simulation_with_max_swallowing` passes `threads` to the solver of the build
 - **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count

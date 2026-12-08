@@ -17,9 +17,8 @@ pub enum VariableDomain {
 
 /// Pre-assembled LP in Compressed Sparse Column (CSC) format.
 ///
-/// CSC is the native input format of both `HiGHS` and CPLEX (`CPXcopylp`), so loading a
-/// model needs no conversion. Built once by the model layer and reused across
-/// multiple solves.
+/// CSC is the native input format of both `HiGHS` and CPLEX (`CPXcopylp`). Built once by the
+/// model layer and reused across multiple solves.
 ///
 /// # CSC Format
 ///
@@ -28,6 +27,11 @@ pub enum VariableDomain {
 /// - `col_starts[num_cols]` equals `num_nz` (total non-zeros)
 /// - `row_indices[k]` is the row index of the k-th non-zero
 /// - `values[k]` is the value of the k-th non-zero
+///
+/// A row may appear more than once in a column: the coefficient of A is then the sum of those
+/// entries, in every backend. The model builds such matrices (a unit-commitment row can name a
+/// variable twice); the CPLEX backend, whose `CPXcopylp` rejects a repeated entry, sums them
+/// before loading.
 #[derive(Debug, Clone)]
 pub struct LpTemplate {
     /// Number of columns (decision variables).
@@ -201,7 +205,7 @@ impl LpTemplate {
 /// Batch of constraint rows for incremental addition, in CSR format.
 ///
 /// Used when adding network flow cuts iteratively without rebuilding
-/// the entire model.
+/// the entire model. As in [`LpTemplate`], a column repeated within a row adds up.
 #[derive(Debug, Clone)]
 pub struct RowBatch {
     /// Number of rows in this batch.

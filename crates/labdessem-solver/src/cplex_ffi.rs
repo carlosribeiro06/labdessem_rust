@@ -19,6 +19,7 @@ use std::ffi::{CStr, c_char, c_int, c_longlong};
 use std::ptr::{self, NonNull};
 
 use crate::profile::{CplexLpMethod, CplexParallelMode};
+use crate::sparse::MergeBuffers;
 use crate::{LpTemplate, RowBatch, VariableDomain};
 
 /// The wrapper's opaque `ldw_cplex`.
@@ -268,6 +269,8 @@ struct Scratch {
     chars: [Vec<c_char>; 2],
     doubles: [Vec<f64>; 4],
     flags: Vec<u8>,
+    /// The matrix of a model or row batch with repeated entries summed, which CPLEX requires.
+    merge: MergeBuffers,
 }
 
 /// The first `len` entries of `buffer`, growing it if needed (it never shrinks).
@@ -500,7 +503,8 @@ impl CplexHandle {
     }
 
     /// Replaces the problem with `template` (minimized). Returns whether it is a MIP, which it is
-    /// when a column is binary.
+    /// when a column is binary. A row repeated within a column is loaded as the sum of its
+    /// entries, which `CPXcopylp` would otherwise reject.
     pub(crate) fn copy_lp(&mut self, template: &LpTemplate) -> Result<bool, FfiError> {
         template
             .validate()
@@ -508,6 +512,16 @@ impl CplexHandle {
         let num_cols = c_count(template.num_cols, "columns")?;
         let num_rows = c_count(template.num_rows, "rows")?;
         let (cols, rows) = (template.num_cols, template.num_rows);
+        let (col_starts, row_indices, values) = self
+            .scratch
+            .merge
+            .merge(
+                &template.col_starts,
+                &template.row_indices,
+                &template.values,
+                rows,
+            )
+            .map_err(|e| FfiError::new(format!("invalid LpTemplate: {e}")))?;
 
         let is_mip = template.col_domains.contains(&VariableDomain::Binary);
         let flags = grown(&mut self.scratch.flags, cols);
@@ -520,9 +534,10 @@ impl CplexHandle {
         let [ctype, sense] = &mut self.scratch.chars;
         let [lb, ub, rhs, rngval] = &mut self.scratch.doubles;
         let mut bad_row: c_int = 0;
-        // SAFETY: the handle is live and exclusively borrowed. `validate` passed, so every input
-        // array has the length the counts imply and the CSC starts are monotone from 0 to
-        // `row_indices.len()` with row indices below `num_rows`. Each scratch slice holds the
+        // SAFETY: the handle is live and exclusively borrowed. `validate` passed, so every bound
+        // and objective array has the length the counts imply; `merge` succeeded, so `col_starts`
+        // holds `num_cols + 1` starts monotone from 0 to `row_indices.len() == values.len()`, with
+        // row indices below `num_rows`, each at most once per column. Each scratch slice holds the
         // `num_cols` or `num_rows` entries the wrapper writes; `binary` is NULL or `num_cols`
         // flags.
         let rc = unsafe {
@@ -531,9 +546,9 @@ impl CplexHandle {
                 num_cols,
                 num_rows,
                 template.objective.as_ptr(),
-                template.col_starts.as_ptr(),
-                template.row_indices.as_ptr(),
-                template.values.as_ptr(),
+                col_starts.as_ptr(),
+                row_indices.as_ptr(),
+                values.as_ptr(),
                 template.col_lower.as_ptr(),
                 template.col_upper.as_ptr(),
                 template.row_lower.as_ptr(),
@@ -561,29 +576,35 @@ impl CplexHandle {
         Ok(is_mip)
     }
 
-    /// Appends `rows`; `num_cols` is the column count of the resident problem.
+    /// Appends `rows`; `num_cols` is the column count of the resident problem. A column repeated
+    /// within a row is added as the sum of its entries, which `CPXaddrows` would otherwise reject.
     pub(crate) fn add_rows(&mut self, rows: &RowBatch, num_cols: usize) -> Result<(), FfiError> {
         rows.validate(num_cols)
             .map_err(|e| FfiError::new(format!("invalid RowBatch: {e}")))?;
         let count = c_count(rows.num_rows, "rows")?;
         let n = rows.num_rows;
+        let (row_starts, col_indices, values) = self
+            .scratch
+            .merge
+            .merge(&rows.row_starts, &rows.col_indices, &rows.values, num_cols)
+            .map_err(|e| FfiError::new(format!("invalid RowBatch: {e}")))?;
 
         let [_, range_rows] = &mut self.scratch.ints;
         let [sense, _] = &mut self.scratch.chars;
         let [_, _, rhs, rngval] = &mut self.scratch.doubles;
         let mut bad_row: c_int = 0;
-        // SAFETY: live, exclusively borrowed handle. `validate` passed, so `row_starts` holds
-        // `n + 1` monotone starts from 0 to `col_indices.len() == values.len()`, column indices
-        // are below `num_cols`, and the bound arrays hold `n` entries. Each scratch slice holds
-        // the `n` entries the wrapper writes. CPLEX also rejects a column index outside the
-        // problem.
+        // SAFETY: live, exclusively borrowed handle. `validate` passed, so the bound arrays hold
+        // `n` entries; `merge` succeeded, so `row_starts` holds `n + 1` starts monotone from 0 to
+        // `col_indices.len() == values.len()`, with column indices below `num_cols`, each at most
+        // once per row. Each scratch slice holds the `n` entries the wrapper writes. CPLEX also
+        // rejects a column index outside the problem.
         let rc = unsafe {
             ldw_cplex_add_rows(
                 self.raw.as_ptr(),
                 count,
-                rows.row_starts.as_ptr(),
-                rows.col_indices.as_ptr(),
-                rows.values.as_ptr(),
+                row_starts.as_ptr(),
+                col_indices.as_ptr(),
+                values.as_ptr(),
                 rows.row_lower.as_ptr(),
                 rows.row_upper.as_ptr(),
                 grown(sense, n).as_mut_ptr(),

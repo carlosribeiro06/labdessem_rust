@@ -27,6 +27,9 @@ pub(crate) mod cplex_ffi;
 pub mod error;
 #[forbid(unsafe_code)]
 pub mod profile;
+#[cfg(any(feature = "cplex", test))]
+#[forbid(unsafe_code)]
+pub(crate) mod sparse;
 #[forbid(unsafe_code)]
 pub mod statistics;
 #[forbid(unsafe_code)]
