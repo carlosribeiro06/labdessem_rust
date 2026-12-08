@@ -110,6 +110,6 @@ mod tests {
     fn empty_vars_returns_empty() {
         let units = sample_units();
         let constraints = build_startup_shutdown_exclusive_constraints(&units, &[], &[], 3);
-        assert!(constraints.is_empty());
+        assert_eq!(constraints, [] as [UcConstraint; 0]);
     }
 }

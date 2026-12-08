@@ -65,7 +65,7 @@ mod tests {
     fn inactive_domain_returns_empty() {
         let units = sample_units();
         let vars = build_thermal_startup_variables(&units, 3, CommitmentDomain::Inactive);
-        assert!(vars.is_empty());
+        assert_eq!(vars, [] as [UcVariable; 0]);
     }
 
     #[test]

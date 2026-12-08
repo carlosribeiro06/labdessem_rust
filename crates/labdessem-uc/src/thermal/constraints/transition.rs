@@ -144,6 +144,6 @@ mod tests {
     fn empty_vars_returns_empty() {
         let units = vec![sample_unit()];
         let constraints = build_thermal_transition_constraints(&units, &[], &[], &[], 3);
-        assert!(constraints.is_empty());
+        assert_eq!(constraints, [] as [UcConstraint; 0]);
     }
 }

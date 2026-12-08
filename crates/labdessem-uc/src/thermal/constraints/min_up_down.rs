@@ -254,8 +254,17 @@ mod tests {
     #[test]
     fn empty_vars_returns_empty() {
         let units = vec![sample_unit(false, 0)];
-        assert!(build_initial_state_fixing_constraints(&units, &[], 5).is_empty());
-        assert!(build_min_up_time_constraints(&units, &[], 5).is_empty());
-        assert!(build_min_down_time_constraints(&units, &[], 5).is_empty());
+        assert_eq!(
+            build_initial_state_fixing_constraints(&units, &[], 5),
+            [] as [UcConstraint; 0]
+        );
+        assert_eq!(
+            build_min_up_time_constraints(&units, &[], 5),
+            [] as [UcConstraint; 0]
+        );
+        assert_eq!(
+            build_min_down_time_constraints(&units, &[], 5),
+            [] as [UcConstraint; 0]
+        );
     }
 }

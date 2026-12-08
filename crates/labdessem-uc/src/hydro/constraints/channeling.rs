@@ -149,6 +149,6 @@ mod tests {
 
         let constraints = build_hydro_channeling_constraints(&units, &gen_names, &[], 3);
 
-        assert!(constraints.is_empty());
+        assert_eq!(constraints, [] as [UcConstraint; 0]);
     }
 }
