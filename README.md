@@ -333,7 +333,8 @@ labdessem run --threads=1          # current directory, one solver thread
 - The value holds for the whole process: every solve of the run uses the same thread pool. The run header shows it on a `Threads:` line, printed only when the flag is given.
 - `N` is a whole number from 1 to 2147483647, the largest value of the C `int` that both solvers receive. A missing, zero, negative, non-numeric or too large value, a repeated `--threads`, an unknown option or a second `CASE_DIR` stops the run before it reads the case, with exit code 1, an `Error: ...` line and a hint to run `labdessem run --help`.
 - HiGHS starts `N - 1` worker threads on the first solve. A value the system cannot start that many threads for (2147483647, for example) makes the process abort there, instead of stopping with exit code 1.
-- CPLEX receives `N` as `CPXPARAM_Threads` and runs in deterministic parallel mode, so two runs with the same `N` give the same results. Runs with different `N` may differ, within the MIP gap.
+- CPLEX receives `N` as `CPXPARAM_Threads` and runs in deterministic parallel mode, in which CPLEX repeats its results for the same `N` on the same machine. Runs with different `N` may differ, within the MIP gap.
+- On a shared node or under Slurm, give a CPLEX binary `--threads` with the cores the job was given, for example `--threads "$SLURM_CPUS_PER_TASK"`. Without the flag CPLEX sizes its threads from the cores it detects, which can be more than the job's share of the node.
 
 Measured with HiGHS on `examples/24Barras` (release build, 14 logical CPUs, 5 interleaved runs per setting):
 
@@ -487,7 +488,7 @@ Do not commit `vendor/` (`.gitignore` excludes it) or `.cargo/config.toml`. They
 
 Run these three steps in order on the machine with CPLEX, after the first build and after a change of CPLEX version. Go to the next step only when the previous one passes.
 
-1. The solver tests. They include the CPLEX backend's own tests and `crates/labdessem-solver/tests/conformance.rs`, the contract every backend must meet: dual signs of `<=`, `>=` and `=` rows, infinite bounds, edits of the loaded model, MIP, infeasible and unbounded status, bit-identical results from fresh solver instances, and basis content.
+1. The solver tests. They include the CPLEX backend's own tests and `crates/labdessem-solver/tests/conformance.rs`, the contract every backend must meet: dual signs of `<=`, `>=`, `=` and ranged rows, infinite bounds, repeated matrix entries, edits of the loaded model (appended rows, bound changes that change a row's sense), MIP, infeasible and unbounded status, bit-identical results from fresh solver instances, basis content and a restart from a basis.
 
    ```bash
    cargo test -p labdessem-solver --no-default-features --features cplex
