@@ -293,6 +293,11 @@ dependencies are left out).
      a panic. The CLI solves on its main thread with one value per process,
      so it cannot hit this; library callers keep one `threads` per OS thread,
      and tests that set it run on a dedicated thread or in a subprocess.
+   - **Upper bound `i32::MAX`**: HiGHS takes the count as an `i32`, so the
+     CLI rejects larger values; one that reaches `HighsProfile::threads`
+     from a library caller makes the `highs` crate panic. HiGHS starts
+     `N - 1` worker threads on the first solve, so a value the system cannot
+     start that many threads for aborts the process there.
 
 ## Data Flow
 
@@ -379,7 +384,9 @@ integration tests live in `labdessem-model` (`tests/production_regression.rs`
 and `tests/production_integration.rs`), and `tests/unsafe_scope.rs` checks
 the unsafe boundary of `hull`. The FPHA end-to-end cases live in
 `labdessem-cli` (`tests/fpha_e2e.rs`), and the end-to-end cases of the
-`labdessem run` arguments, `--threads` included, in `tests/run_args_e2e.rs`.
+`labdessem run` arguments, `--threads` included, in `tests/run_args_e2e.rs`;
+a unit test in `src/main.rs` checks in-process that `run` passes the
+thread count to the simulation.
 
 ## Building
 
