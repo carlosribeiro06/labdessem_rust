@@ -7,7 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `labdessem run --threads N` sets how many threads HiGHS uses, like DESSEM's `UCTPAR` / `-c`; it can come before or after `CASE_DIR`, and `--threads=N` works too
+  - Without the flag HiGHS keeps its automatic default, half the logical CPUs rounded up, and the run and its output do not change; with it the run header adds a `Threads:` line
+  - `N` goes from 1 to 2147483647 (HiGHS takes an `i32`). A missing, zero, negative, non-numeric or too large value, or a repeated `--threads`, stops the run before it reads the case, with exit code 1, an `Error: ...` line and a hint to run `labdessem run --help`
+  - HiGHS starts `N - 1` worker threads on the first solve. A value the system cannot start that many threads for (2147483647, for example) makes the process abort there, instead of stopping with exit code 1
+  - Only the solver uses threads; reading the case, fitting FPHA, building each LP/MILP and writing the results stay serial
+  - What it changes: on `examples/24Barras` (14 logical CPUs) the HiGHS pool takes the requested size and every result is identical for 1, 2, 4 and 8 threads, but the run time does not change (median 1.37 s to 1.41 s, CPU time equal to wall time), because HiGHS keeps its serial dual simplex for LPs under its default `parallel` option. The option caps the CPUs a run takes; it does not speed this case up
+- `HighsProfile::threads` (0 = automatic, the default), the first `HighsProfile` field that `HighsSolver` passes to HiGHS; the other fields are still stored and not applied
+
 ### Changed
+- **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count
+  - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
+  - Now: a fifth argument `threads: Option<NonZeroU32>`. `None` keeps HiGHS's automatic default and the previous behaviour; `Some(n)` makes every solve of the run use `n` threads. `run_simulation` and `run_iterative_simulation` keep their signatures and use `None`
+  - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose `Some(n)` differs from that size (the automatic size included) panics inside the `highs` crate instead of returning an error; `None` never conflicts. A `Some(n)` above `i32::MAX` panics there too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
+  - To migrate, pass `None` as the new last argument
+- **BREAKING**: `HighsProfile` has a new public field, `threads: u32`
+  - Before: seven fields, so a struct literal that named all of them compiled
+  - Now such a literal fails to compile for the missing `threads`
+  - To migrate, add `threads: 0` (automatic) or end the literal with `..HighsProfile::default()`
+- **BREAKING**: `labdessem run` reads every argument
+  - Before: only the first argument after `run` was read. `labdessem run a b` ran `a` and ignored `b`, `labdessem run a --help` ran `a`, and an option such as `--foo` was taken as the case directory
+  - Now `-h`/`--help` prints the `run` help in any position, and an unknown option or a second `CASE_DIR` stops with exit code 1 before reading the case
+  - To migrate, give at most one `CASE_DIR` and no argument besides it other than `--threads N`, and write a case directory whose name starts with `-` as `./-name`
 - **BREAKING**: With `FCF=1`, the cuts of `OPER_FCF.bin` are applied to the total final volume of each hydro plant, the convention of the model that writes the file (audit NU-R02, decision D4)
   - Before: each cut was shifted by `−Σ πᵢ × Vminᵢ` on its right-hand side, so it acted on the useful volume: `α ≥ π₀ + Σ πᵢ × (V_T,i − Vminᵢ)`
   - Now: `α ≥ π₀ + Σ πᵢ × V_T,i`, with `V_T` the total stored volume at the end of the horizon (dead storage included) and the intercept `π₀` used as read

@@ -26,6 +26,20 @@ pub struct HighsProfile {
 
     /// Output log to console (0 = off, 1 = on).
     pub output_flag: bool,
+
+    /// Number of threads `HiGHS` uses (0 = automatic: half the logical CPUs,
+    /// rounded up).
+    ///
+    /// `HiGHS` sizes its thread pool on the first solve of each OS thread and
+    /// keeps it: a later solve on the same OS thread whose non-zero value
+    /// differs from that size (the automatic one included) makes `HiGHS` fail,
+    /// which the `highs` crate turns into a panic. 0 never conflicts.
+    ///
+    /// `HiGHS` takes the value as an `i32`: one above `i32::MAX` is out of
+    /// range, and the `highs` crate panics while setting it. A large value
+    /// that the system cannot start `threads - 1` worker threads for aborts
+    /// the process on the first solve.
+    pub threads: u32,
 }
 
 impl Default for HighsProfile {
@@ -38,6 +52,7 @@ impl Default for HighsProfile {
             time_limit: 0.0,           // unlimited
             presolve: 2,               // let HiGHS choose
             output_flag: false,        // suppress solver output
+            threads: 0,                // automatic
         }
     }
 }
@@ -74,5 +89,11 @@ mod tests {
         assert!((p.time_limit - 0.0).abs() < f64::EPSILON);
         assert_eq!(p.presolve, 2);
         assert!(!p.output_flag);
+    }
+
+    #[test]
+    fn profile_default_threads_is_automatic() {
+        // 0 is HiGHS's "automatic" and the only value the backend does not forward.
+        assert_eq!(HighsProfile::default().threads, 0);
     }
 }

@@ -28,6 +28,8 @@ pub use results::{
 };
 pub use workflow::{ExecutionOption, IterationStage};
 
+use std::num::NonZeroU32;
+
 use labdessem_core::system::System;
 
 /// Run iterative simulation with optional network constraints.
@@ -47,18 +49,29 @@ pub fn run_simulation(
     stages::run_simulation(system, network_enabled, execution_option)
 }
 
-/// Run simulation with specified execution option and optional max swallowing.
+/// Run simulation with specified execution option, optional max swallowing and
+/// an optional `HiGHS` thread count.
+///
+/// `threads: None` keeps `HiGHS`'s automatic default (half the logical CPUs,
+/// rounded up) and never conflicts. `HiGHS` fixes its thread pool on the first
+/// solve of each OS thread, so a later run on that OS thread whose `Some(n)`
+/// differs from the size already fixed (the automatic one included) panics
+/// inside the `highs` crate. `HiGHS` takes the count as an `i32`: a `Some(n)`
+/// above `i32::MAX` panics there too, and a large one that the system cannot
+/// start `n - 1` threads for aborts the process.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
     execution_option: ExecutionOption,
     max_swallowing_enabled: bool,
+    threads: Option<NonZeroU32>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     stages::run_simulation_with_max_swallowing(
         system,
         network_enabled,
         execution_option,
         max_swallowing_enabled,
+        threads,
     )
 }
 
@@ -300,6 +313,44 @@ mod tests {
     }
 
     #[test]
+    fn threads_reach_highs() {
+        use super::{ExecutionOption, run_simulation_with_max_swallowing};
+        use std::num::NonZeroU32;
+
+        // HiGHS fixes its thread pool on the first solve of an OS thread and the
+        // `highs` crate panics when a later run on that thread asks for a different
+        // count, so the panic proves `threads` reaches the solver. Running on a
+        // dedicated thread turns that panic into a value the test can check.
+        let worker = std::thread::spawn(|| {
+            let system = build_system();
+            let run = |threads| {
+                run_simulation_with_max_swallowing(
+                    &system,
+                    true,
+                    ExecutionOption::Iterative,
+                    false,
+                    NonZeroU32::new(threads),
+                )
+            };
+            run(2).expect("a run with 2 threads should succeed");
+            let _ = run(3);
+        });
+
+        let payload = worker
+            .join()
+            .expect_err("a different thread count on the same OS thread must be rejected");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("HiGHS error"),
+            "expected the HiGHS thread-pool rejection, got: {message}"
+        );
+    }
+
+    #[test]
     fn mode1_and_mode2_both_produce_lp_calc_cmo_without_network() {
         use super::{ExecutionOption, IterationStage, run_simulation};
 
@@ -403,9 +454,14 @@ mod tests {
         use super::{ExecutionOption, run_simulation_with_max_swallowing};
 
         let system = build_system();
-        let result =
-            run_simulation_with_max_swallowing(&system, false, ExecutionOption::Iterative, true)
-                .expect("Simulation with max swallowing enabled should succeed");
+        let result = run_simulation_with_max_swallowing(
+            &system,
+            false,
+            ExecutionOption::Iterative,
+            true,
+            None,
+        )
+        .expect("Simulation with max swallowing enabled should succeed");
 
         assert!(
             !result.steps.is_empty(),
@@ -430,9 +486,14 @@ mod tests {
         let result_regular = run_simulation(&system, false, ExecutionOption::Iterative)
             .expect("Regular simulation should succeed");
 
-        let result_max_swallowing_off =
-            run_simulation_with_max_swallowing(&system, false, ExecutionOption::Iterative, false)
-                .expect("Simulation with max swallowing disabled should succeed");
+        let result_max_swallowing_off = run_simulation_with_max_swallowing(
+            &system,
+            false,
+            ExecutionOption::Iterative,
+            false,
+            None,
+        )
+        .expect("Simulation with max swallowing disabled should succeed");
 
         assert!(
             result_regular.max_swallowing.is_none(),

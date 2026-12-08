@@ -136,6 +136,10 @@ impl HighsSolver {
             .sum();
 
         let mut problem = problem_vars.minimise(objective).using(default_solver);
+        // 0 is left unset so HiGHS keeps its automatic default.
+        if self.profile.threads != 0 {
+            problem = problem.set_threads(self.profile.threads);
+        }
 
         // Build constraints from CSC format
         self.constraints.clear();
@@ -254,8 +258,11 @@ impl SolverInterface for HighsSolver {
 
     fn apply_profile(&mut self, profile: &Self::Profile) {
         self.profile = *profile;
-        // Note: good_lp doesn't expose direct HiGHS option setting
-        // Profile is stored for documentation/future use
+        // Only `threads` reaches HiGHS (in `build_and_solve`, when non-zero). The
+        // other fields are stored but not applied: forwarding them would change
+        // results, and some do not match HiGHS's options (`presolve` is a string
+        // option in HiGHS, and its `simplex_scale_strategy` codes differ from the
+        // ones documented on `HighsProfile`).
     }
 
     fn load_model(&mut self, template: &LpTemplate) {

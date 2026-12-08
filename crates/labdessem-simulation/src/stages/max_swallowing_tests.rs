@@ -310,9 +310,14 @@ fn cut_loop_feeds_each_lp_the_previous_lp_bounds() {
     let system = max_swallowing_network_fixture(LineLimit::Binding);
     let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
 
-    let result =
-        run_simulation_with_state(&system, true, ExecutionOption::Iterative, Some(&mut state))
-            .expect("fixture simulation solves");
+    let result = run_simulation_with_state(
+        &system,
+        true,
+        ExecutionOption::Iterative,
+        Some(&mut state),
+        None,
+    )
+    .expect("fixture simulation solves");
     let trace = state.trace();
 
     let lp_indices: Vec<usize> = result
@@ -386,7 +391,7 @@ fn max_swallowing_trace_is_consistent_on_every_path() {
         let case = format!("{option:?} network={network}");
         let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
 
-        let result = run_simulation_with_state(&system, network, option, Some(&mut state))
+        let result = run_simulation_with_state(&system, network, option, Some(&mut state), None)
             .map_err(|error| format!("{case}: {error}"))
             .expect("fixture simulation solves");
 
@@ -411,7 +416,7 @@ fn max_swallowing_outcome_matches_final_trace_entry() {
         let case = format!("{option:?} network={network}");
         let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
 
-        let result = run_simulation_with_state(&system, network, option, Some(&mut state))
+        let result = run_simulation_with_state(&system, network, option, Some(&mut state), None)
             .map_err(|error| format!("{case}: {error}"))
             .expect("fixture simulation solves");
 
@@ -456,6 +461,7 @@ fn max_swallowing_bounds_match_between_network_and_no_network_paths() {
         true,
         ExecutionOption::Iterative,
         Some(&mut state_net),
+        None,
     )
     .expect("network path solves");
     let plain = run_simulation_with_state(
@@ -463,6 +469,7 @@ fn max_swallowing_bounds_match_between_network_and_no_network_paths() {
         false,
         ExecutionOption::Iterative,
         Some(&mut state_plain),
+        None,
     )
     .expect("no-network path solves");
 

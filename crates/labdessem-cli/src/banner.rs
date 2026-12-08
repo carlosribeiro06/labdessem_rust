@@ -1,6 +1,7 @@
 //! Terminal banner and display utilities for the labdessem CLI.
 
 use std::io::{IsTerminal, stderr};
+use std::num::NonZeroU32;
 
 use labdessem_io::FphaOption;
 
@@ -43,6 +44,8 @@ pub struct ExecutionInfo<'a> {
     pub fcf_enabled: bool,
     pub ton_residual_enabled: bool,
     pub max_swallowing_enabled: bool,
+    /// `--threads N`; `None` is the automatic default and prints no line.
+    pub threads: Option<NonZeroU32>,
 }
 
 /// Print execution configuration to stderr.
@@ -76,29 +79,40 @@ fn render_execution_info(info: &ExecutionInfo, use_color: bool) -> String {
 
     let flags_str = flags.join(", ");
 
+    // Only an explicit `--threads` is shown; the automatic default adds no line.
     if use_color {
+        let threads_line = info.threads.map_or_else(String::new, |threads| {
+            format!("  \x1b[38;5;245mThreads:\x1b[0m   {threads}\n")
+        });
         format!(
             "\x1b[1mExecution\x1b[0m\n  \
              \x1b[38;5;245mCase:\x1b[0m      {}\n  \
-             \x1b[38;5;245mSolver:\x1b[0m    HiGHS\n  \
+             \x1b[38;5;245mSolver:\x1b[0m    HiGHS\n\
+             {}  \
              \x1b[38;5;245mMode:\x1b[0m      {}\n  \
              \x1b[38;5;245mFlags:\x1b[0m     {}\n\n",
-            info.case_path, info.execution_mode, flags_str
+            info.case_path, threads_line, info.execution_mode, flags_str
         )
     } else {
+        let threads_line = info
+            .threads
+            .map_or_else(String::new, |threads| format!("  Threads:   {threads}\n"));
         format!(
             "Execution\n  \
              Case:      {}\n  \
-             Solver:    HiGHS\n  \
+             Solver:    HiGHS\n\
+             {}  \
              Mode:      {}\n  \
              Flags:     {}\n\n",
-            info.case_path, info.execution_mode, flags_str
+            info.case_path, threads_line, info.execution_mode, flags_str
         )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use super::{ExecutionInfo, render_banner, render_execution_info};
     use labdessem_io::FphaOption;
 
@@ -140,6 +154,7 @@ mod tests {
             fcf_enabled: true,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            threads: None,
         };
         let output = render_execution_info(&info, false);
         assert!(output.contains("UCT"));
@@ -161,6 +176,7 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            threads: None,
         };
         let output = render_execution_info(&info, false);
         assert!(output.contains("FPHA=computed"));
@@ -178,6 +194,7 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            threads: None,
         };
         let output = render_execution_info(&info, false);
         assert!(output.contains("FPHA=precomputed"));
@@ -195,6 +212,7 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            threads: None,
         };
         let output = render_execution_info(&info, true);
         assert!(output.contains("\x1b[1m"));
@@ -213,10 +231,48 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            threads: None,
         };
         let output = render_execution_info(&info, false);
         assert!(output.contains("/my/case"));
         assert!(output.contains("LP iterativo"));
         assert!(output.contains("HiGHS"));
+    }
+
+    fn info_with_threads(threads: Option<NonZeroU32>) -> ExecutionInfo<'static> {
+        ExecutionInfo {
+            case_path: "/my/case",
+            execution_mode: "LP iterativo",
+            network_enabled: false,
+            uct_enabled: false,
+            uch_enabled: false,
+            fpha_mode: FphaOption::ConstantProductivity,
+            fcf_enabled: false,
+            ton_residual_enabled: false,
+            max_swallowing_enabled: false,
+            threads,
+        }
+    }
+
+    #[test]
+    fn render_execution_info_shows_threads_aligned_below_solver() {
+        let info = info_with_threads(NonZeroU32::new(4));
+        assert!(
+            render_execution_info(&info, false)
+                .contains("\n  Solver:    HiGHS\n  Threads:   4\n  Mode:      ")
+        );
+        assert!(render_execution_info(&info, true).contains(
+            "\x1b[38;5;245mSolver:\x1b[0m    HiGHS\n  \x1b[38;5;245mThreads:\x1b[0m   4\n  \x1b[38;5;245mMode:"
+        ));
+    }
+
+    #[test]
+    fn render_execution_info_omits_threads_when_automatic() {
+        let info = info_with_threads(None);
+        for use_color in [false, true] {
+            let output = render_execution_info(&info, use_color);
+            assert!(!output.contains("Threads"), "{output:?}");
+            assert!(output.contains("HiGHS\n  "), "{output:?}");
+        }
     }
 }

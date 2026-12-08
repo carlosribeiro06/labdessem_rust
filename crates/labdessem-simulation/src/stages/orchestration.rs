@@ -1,11 +1,12 @@
 //! Simulation orchestration and strategy execution.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 
 use labdessem_core::system::System;
 use labdessem_model::SolveMode;
 use labdessem_network::{DcNetworkModel, FlowCutKey, all_flow_constraints, compute_line_flows};
-use labdessem_solver::HighsSolver;
+use labdessem_solver::{HighsProfile, HighsSolver, SolverInterface};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::MaxSwallowingState;
@@ -21,15 +22,17 @@ pub fn run_simulation(
     network_enabled: bool,
     execution_option: ExecutionOption,
 ) -> Result<IterativeSimulationResult, SimulationError> {
-    run_simulation_with_max_swallowing(system, network_enabled, execution_option, false)
+    run_simulation_with_max_swallowing(system, network_enabled, execution_option, false, None)
 }
 
-/// Run simulation with the specified execution option and optional max swallowing.
+/// Run simulation with the specified execution option, optional max swallowing
+/// and an optional `HiGHS` thread count (`None` keeps the automatic default).
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
     execution_option: ExecutionOption,
     max_swallowing_enabled: bool,
+    threads: Option<NonZeroU32>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut max_swallowing_state = max_swallowing_enabled
         .then(|| MaxSwallowingState::new(system))
@@ -39,6 +42,7 @@ pub fn run_simulation_with_max_swallowing(
         network_enabled,
         execution_option,
         max_swallowing_state.as_mut(),
+        threads,
     )
 }
 
@@ -47,9 +51,16 @@ pub(super) fn run_simulation_with_state(
     network_enabled: bool,
     execution_option: ExecutionOption,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
+    threads: Option<NonZeroU32>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut solver = HighsSolver::new()
         .map_err(|e| SimulationError::IterativeProcess(format!("Failed to create solver: {e}")))?;
+    if let Some(threads) = threads {
+        solver.apply_profile(&HighsProfile {
+            threads: threads.get(),
+            ..HighsProfile::default()
+        });
+    }
 
     let mut result = match execution_option {
         ExecutionOption::Iterative => run_iterative_simulation_strategy(

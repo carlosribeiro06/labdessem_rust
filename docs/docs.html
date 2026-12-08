@@ -85,9 +85,13 @@ labdessem run examples/24Barras
 cd examples/24Barras
 labdessem run
 
+# Choose how many threads the HiGHS solver uses
+labdessem run examples/24Barras --threads 4
+
 # Show help
 labdessem --help
 labdessem run --help</code></pre>
+        <p><code>--threads N</code> (or <code>--threads=N</code>, before or after the case directory) sets the HiGHS solver threads, like DESSEM's <code>UCTPAR</code>. Without it HiGHS uses half the logical CPUs, rounded up. Only the solver uses threads. On <code>examples/24Barras</code> the results are identical for 1, 2, 4 and 8 threads and the run time does not change, because HiGHS solves LPs with a serial simplex by default: the option caps the CPUs a run takes, it does not speed the run up. An invalid value, a repeated flag, an unknown option or a second case directory stops the run with exit code 1.</p>
 
         <h2 id="workspace-structure">Workspace Structure</h2>
         <pre><code>labdessem_rust/

@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf, process::ExitCode};
+use std::{env, fs, num::NonZeroU32, path::PathBuf, process::ExitCode};
 
 use labdessem_io::{
     output::{write_all_results, write_fpha_computed},
@@ -8,11 +8,14 @@ use labdessem_simulation::{
     ExecutionOption, MaxSwallowingDiagnostic, run_simulation_with_max_swallowing,
 };
 
+mod args;
 mod banner;
 mod conversions;
 mod fpha_integration;
 mod logging;
 mod output_prep;
+
+use crate::args::{RunArgs, parse_run_args};
 
 fn main() -> ExitCode {
     if let Err(error) = logging::init() {
@@ -22,28 +25,30 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
 
     match args.get(1).map(std::string::String::as_str) {
-        Some("run") => {
-            if matches!(
-                args.get(2).map(std::string::String::as_str),
-                Some("--help" | "-h")
-            ) {
+        Some("run") => match parse_run_args(&args[2..]) {
+            Ok(RunArgs::Help) => {
                 print_run_help();
-                return ExitCode::SUCCESS;
+                ExitCode::SUCCESS
             }
+            Ok(RunArgs::Run { case_dir, threads }) => {
+                let case_path = case_dir
+                    .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-            let case_path = args.get(2).map_or_else(
-                || env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-                PathBuf::from,
-            );
-
-            match run_and_print(&case_path) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("Error: {error}");
-                    ExitCode::FAILURE
+                match run_and_print(&case_path, threads) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("Error: {error}");
+                        ExitCode::FAILURE
+                    }
                 }
             }
-        }
+            Err(error) => {
+                eprintln!("Error: {error}");
+                eprintln!();
+                eprintln!("Run 'labdessem run --help' for usage.");
+                ExitCode::FAILURE
+            }
+        },
         Some("--help" | "-h") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -68,8 +73,11 @@ fn print_help() {
     println!("    labdessem <COMMAND>");
     println!();
     println!("COMMANDS:");
-    println!("    run [CASE_DIR]    Run simulation for a study case");
+    println!("    run [CASE_DIR] [--threads N]");
+    println!("                      Run simulation for a study case");
     println!("                      If CASE_DIR is omitted, uses current directory");
+    println!("                      --threads N sets the HiGHS solver threads");
+    println!("                      See 'labdessem run --help'");
     println!();
     println!("OPTIONS:");
     println!("    -h, --help        Print help information");
@@ -78,22 +86,39 @@ fn print_help() {
     println!("EXAMPLES:");
     println!("    labdessem run /path/to/case");
     println!("    labdessem run                   # uses current directory");
+    println!("    labdessem run /path/to/case --threads 4");
 }
 
 fn print_run_help() {
     println!("Run simulation for a study case");
     println!();
     println!("USAGE:");
-    println!("    labdessem run [CASE_DIR]");
+    println!("    labdessem run [CASE_DIR] [--threads N]");
     println!();
     println!("ARGS:");
-    println!("    [CASE_DIR]    Path to study case directory");
-    println!("                  Defaults to current directory if not specified");
+    println!("    [CASE_DIR]     Path to study case directory");
+    println!("                   Defaults to current directory if not specified");
+    println!();
+    println!("OPTIONS:");
+    println!("    --threads N    Number of threads the HiGHS solver uses (N >= 1;");
+    println!("                   also --threads=N). Default: HiGHS automatic,");
+    println!("                   half the logical CPUs rounded up. Only the solver");
+    println!("                   is multi-threaded: reading the case, fitting FPHA");
+    println!("                   and writing results stay serial");
+    println!("    -h, --help     Print help information");
+    println!();
+    println!("EXAMPLES:");
+    println!("    labdessem run /path/to/case");
+    println!("    labdessem run /path/to/case --threads 4");
+    println!("    labdessem run --threads=2       # uses current directory");
     println!();
     println!("The case directory must contain a study_config.json file.");
 }
 
-fn run_and_print(case_path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+fn run_and_print(
+    case_path: &PathBuf,
+    threads: Option<NonZeroU32>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let config_path = case_path.join("study_config.json");
 
     if !config_path.exists() {
@@ -121,6 +146,7 @@ fn run_and_print(case_path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> 
         fcf_enabled: config.fcf != 0,
         ton_residual_enabled: config.ton_residual != 0,
         max_swallowing_enabled: config.max_swallowing != 0,
+        threads,
     });
 
     eprintln!("Reading input data...");
@@ -152,6 +178,7 @@ fn run_and_print(case_path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> 
         network_enabled,
         execution_option,
         max_swallowing_enabled,
+        threads,
     )?;
 
     let output_data = conversions::convert_to_output_data(&system, &result);
@@ -227,9 +254,42 @@ fn render_max_swallowing_summary(diagnostic: &MaxSwallowingDiagnostic) -> Vec<St
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use labdessem_simulation::MaxSwallowingDiagnostic;
 
-    use super::render_max_swallowing_summary;
+    use super::{render_max_swallowing_summary, run_and_print};
+    use crate::fpha_integration::probe::DerivedCase;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn run_and_print_forwards_threads_to_highs() {
+        // HiGHS fixes its thread pool on the first solve of an OS thread and the `highs` crate
+        // panics when a later solve on that thread asks for a different count, so the panic proves
+        // `run_and_print` hands `threads` to the simulation, not only to the banner. Running on a
+        // dedicated thread turns that panic into a value the test can check.
+        let case =
+            DerivedCase::new("constant_productivity").expect("derived case from examples/24Barras");
+        let case_path = case.path().to_path_buf();
+        let worker = std::thread::spawn(move || {
+            run_and_print(&case_path, NonZeroU32::new(2))
+                .expect("a run with 2 threads should succeed");
+            let _ = run_and_print(&case_path, NonZeroU32::new(3));
+        });
+
+        let payload = worker
+            .join()
+            .expect_err("a different thread count on the same OS thread must be rejected");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("HiGHS error"),
+            "expected the HiGHS thread-pool rejection, got: {message}"
+        );
+    }
 
     #[test]
     fn render_max_swallowing_summary_lists_worst_item() {

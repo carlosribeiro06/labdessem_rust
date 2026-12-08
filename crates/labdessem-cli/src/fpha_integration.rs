@@ -241,7 +241,7 @@ pub fn finalize_fpha_injection(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp)]
-mod probe;
+pub(crate) mod probe;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp)]
