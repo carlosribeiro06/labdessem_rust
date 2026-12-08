@@ -262,7 +262,7 @@ pub(crate) fn collect_network_infeasibilities(
     debug_assert_eq!(slacks.len(), 2 * cut_keys.len());
 
     let mut records = Vec::new();
-    for (cut_key, pair) in cut_keys.iter().zip(slacks.chunks_exact(2)) {
+    for (cut_key, pair) in cut_keys.iter().zip(slacks.as_chunks::<2>().0) {
         let violation_mw: f64 = pair.iter().sum();
 
         if violation_mw > 1e-8 {

@@ -67,6 +67,7 @@ fn parse_date32(raw: i32) -> Result<NaiveDate, IoError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -75,7 +76,10 @@ mod tests {
     fn returns_empty_when_file_absent() {
         let result = read_inflow_history(Path::new("/nonexistent/path"));
         assert!(result.is_ok());
-        assert!(result.unwrap().is_empty());
+        assert_eq!(
+            result.unwrap(),
+            [] as [labdessem_core::entities::InflowHistoryRow; 0]
+        );
     }
 
     #[test]
@@ -89,7 +93,7 @@ mod tests {
         assert!(result.is_ok());
 
         let rows = result.unwrap();
-        assert!(!rows.is_empty());
+        assert_ne!(rows, [] as [labdessem_core::entities::InflowHistoryRow; 0]);
 
         // Verify sorting: each subsequent row has >= hydro_id, and within same hydro_id, >= start_date
         for window in rows.windows(2) {

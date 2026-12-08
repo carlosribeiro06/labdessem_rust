@@ -272,7 +272,7 @@ mod tests {
         let system = read_study_from_path(&case_path).expect("24Barras should be readable");
         assert_eq!(system.submarkets.len(), 2);
         assert_eq!(system.buses.len(), 24);
-        assert!(!system.branches.is_empty());
+        assert_ne!(system.branches, [] as [labdessem_core::entities::Branch; 0]);
         assert_eq!(system.thermal_plants.len(), 3);
         assert_eq!(system.hydro_plants.len(), 4);
         assert!(!system.hydro_unit_commitment_enabled);

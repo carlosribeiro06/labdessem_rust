@@ -127,15 +127,13 @@ fn convert_cmb_record(system: &System, record: &CmbRecord) -> CmbRecordDto {
         .buses
         .iter()
         .find(|b| b.id == record.bus_id)
-        .map(|b| b.name.clone())
-        .unwrap_or_default();
+        .map_or_default(|b| b.name.clone());
 
     let submarket_name = system
         .submarkets
         .iter()
         .find(|s| s.id == record.submarket_id)
-        .map(|s| s.name.clone())
-        .unwrap_or_default();
+        .map_or_default(|s| s.name.clone());
 
     CmbRecordDto {
         original_period: record.period,

@@ -79,6 +79,7 @@ pub fn write_operational_limit_infeasibility_csv(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::output::{IterationStageLabel, OperationalLimitInfeasibilityDto};

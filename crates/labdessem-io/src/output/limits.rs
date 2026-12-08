@@ -42,12 +42,10 @@ pub fn write_operational_limits_csv(system: &System, output_dir: &Path) -> Resul
         for period in original_periods {
             let lower_bound = limit
                 .lower_bound
-                .map(|value| format!("{value:.6}"))
-                .unwrap_or_default();
+                .map_or_default(|value| format!("{value:.6}"));
             let upper_bound = limit
                 .upper_bound
-                .map(|value| format!("{value:.6}"))
-                .unwrap_or_default();
+                .map_or_default(|value| format!("{value:.6}"));
 
             csv.push_str(&format!(
                 "{};{};{};{};{};{};{}\n",
