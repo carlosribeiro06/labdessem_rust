@@ -45,6 +45,7 @@ pub fn compute_ptdf(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use labdessem_core::{
@@ -99,7 +100,7 @@ mod tests {
         let positions: HashMap<BusId, usize> = HashMap::new();
         let system = minimal_system(vec![]);
         let result = compute_ptdf(&system, &positions).unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [Vec<f64>; 0]);
     }
 
     #[test]

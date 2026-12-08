@@ -100,7 +100,7 @@ mod tests {
         let positions: HashMap<BusId, usize> = HashMap::new();
         let system = minimal_system(vec![]);
         let result = build_reduced_susceptance(&system, &positions);
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [Vec<f64>; 0]);
     }
 
     #[test]

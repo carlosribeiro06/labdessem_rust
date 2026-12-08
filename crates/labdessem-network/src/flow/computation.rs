@@ -59,9 +59,9 @@ pub(crate) fn injections_by_period(
         let bus_pos = dc_network.non_slack_bus_positions.get(&plant.bus_id);
         for _unit in &plant.units {
             if let Some(&bus_pos) = bus_pos {
-                for period in 0..horizon {
+                for (period, period_injections) in injections.iter_mut().enumerate() {
                     let idx = col_offsets.thermal_generation + thermal_unit_idx * horizon + period;
-                    injections[period][bus_pos] += primal_values[idx];
+                    period_injections[bus_pos] += primal_values[idx];
                 }
             }
             thermal_unit_idx += 1;
@@ -75,9 +75,9 @@ pub(crate) fn injections_by_period(
         for group in &plant.groups {
             for _unit in &group.units {
                 if let Some(&bus_pos) = bus_pos {
-                    for period in 0..horizon {
+                    for (period, period_injections) in injections.iter_mut().enumerate() {
                         let idx = col_offsets.hydro_generation + hydro_unit_idx * horizon + period;
-                        injections[period][bus_pos] += primal_values[idx];
+                        period_injections[bus_pos] += primal_values[idx];
                     }
                 }
                 hydro_unit_idx += 1;
@@ -90,9 +90,9 @@ pub(crate) fn injections_by_period(
         let Some(&bus_pos) = dc_network.non_slack_bus_positions.get(&plant.bus_id) else {
             continue;
         };
-        for period in 0..horizon {
+        for (period, period_injections) in injections.iter_mut().enumerate() {
             let idx = col_offsets.renewable_generation + plant_idx * horizon + period;
-            injections[period][bus_pos] += primal_values[idx];
+            period_injections[bus_pos] += primal_values[idx];
         }
     }
 
@@ -102,12 +102,12 @@ pub(crate) fn injections_by_period(
         let Some(&bus_pos) = dc_network.non_slack_bus_positions.get(&plant.bus_id) else {
             continue;
         };
-        for period in 0..horizon {
+        for (period, period_injections) in injections.iter_mut().enumerate() {
             let idx = col_offsets.pumping + plant_idx * horizon + period;
             let pumping_hm3 = primal_values[idx];
             let consumption_mw =
                 pumping_hm3 * plant.specific_consumption_mw_per_m3s / flow_conversion;
-            injections[period][bus_pos] -= consumption_mw;
+            period_injections[bus_pos] -= consumption_mw;
         }
     }
 

@@ -45,6 +45,6 @@ mod tests {
 
     #[test]
     fn test_round_to_digits_zero_digits() {
-        assert!((round_to_digits(3.14159, 0) - 3.0).abs() < 1e-9);
+        assert!((round_to_digits(std::f64::consts::PI, 0) - 3.0).abs() < 1e-9);
     }
 }

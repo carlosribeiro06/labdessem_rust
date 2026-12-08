@@ -28,36 +28,36 @@ pub fn build_flow_cut_terms(
 
     // Thermal generation (positive injection)
     for entry in &input.thermal_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = ptdf_row[bus_pos];
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
+        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
+            && bus_pos < ptdf_row.len()
+        {
+            let coefficient = ptdf_row[bus_pos];
+            if coefficient.abs() > 1e-12 {
+                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
             }
         }
     }
 
     // Hydro generation (positive injection)
     for entry in &input.hydro_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = ptdf_row[bus_pos];
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
+        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
+            && bus_pos < ptdf_row.len()
+        {
+            let coefficient = ptdf_row[bus_pos];
+            if coefficient.abs() > 1e-12 {
+                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
             }
         }
     }
 
     // Renewable generation (positive injection)
     for entry in &input.renewable_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = ptdf_row[bus_pos];
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
+        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
+            && bus_pos < ptdf_row.len()
+        {
+            let coefficient = ptdf_row[bus_pos];
+            if coefficient.abs() > 1e-12 {
+                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
             }
         }
     }
@@ -66,13 +66,13 @@ pub fn build_flow_cut_terms(
     // Coefficient is negated because pumping consumes power (negative injection)
     // and scaled by specific_consumption_mw_per_m3s / flow_conversion
     for entry in &input.pumping_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = -ptdf_row[bus_pos] * entry.specific_consumption_mw_per_m3s
-                    / input.flow_conversion;
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
+        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
+            && bus_pos < ptdf_row.len()
+        {
+            let coefficient =
+                -ptdf_row[bus_pos] * entry.specific_consumption_mw_per_m3s / input.flow_conversion;
+            if coefficient.abs() > 1e-12 {
+                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
             }
         }
     }
@@ -81,6 +81,7 @@ pub fn build_flow_cut_terms(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::constraints::{GeneratorEntry, PumpingEntry};
@@ -151,7 +152,7 @@ mod tests {
         let input = FlowCutInput::new(0.0036);
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert!(terms.is_empty());
+        assert_eq!(terms, [] as [NetworkTerm; 0]);
     }
 
     #[test]
@@ -179,7 +180,7 @@ mod tests {
         input.add_thermal(GeneratorEntry::new(BusId(0), "gt_slack"));
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert!(terms.is_empty()); // Skipped because bus is slack
+        assert_eq!(terms, [] as [NetworkTerm; 0]); // Skipped because bus is slack
     }
 
     #[test]
@@ -214,6 +215,6 @@ mod tests {
         input.add_thermal(GeneratorEntry::new(BusId(99), "gt_unknown"));
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert!(terms.is_empty());
+        assert_eq!(terms, [] as [NetworkTerm; 0]);
     }
 }

@@ -33,6 +33,7 @@ pub fn invert_matrix(matrix: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, NetworkError>
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -68,6 +69,6 @@ mod tests {
     fn test_invert_empty_matrix() {
         let empty: Vec<Vec<f64>> = vec![];
         let result = invert_matrix(&empty).expect("empty inversion should succeed");
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [Vec<f64>; 0]);
     }
 }

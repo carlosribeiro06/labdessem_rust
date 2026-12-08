@@ -52,6 +52,7 @@ pub fn multiply_matrices(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -82,6 +83,6 @@ mod tests {
     fn test_multiply_empty() {
         let empty: Vec<Vec<f64>> = vec![];
         let result = multiply_matrices(&empty, &empty).unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [Vec<f64>; 0]);
     }
 }

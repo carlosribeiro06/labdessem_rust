@@ -74,7 +74,7 @@ mod tests {
     fn test_susceptance_diag_empty() {
         let system = minimal_system(vec![]);
         let result = build_branch_susceptance_diag(&system);
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [Vec<f64>; 0]);
     }
 
     #[test]

@@ -73,6 +73,7 @@ pub fn solve_linear_system(matrix: Vec<Vec<f64>>, rhs: Vec<f64>) -> Result<Vec<f
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -98,6 +99,6 @@ mod tests {
         let matrix: Vec<Vec<f64>> = vec![];
         let rhs: Vec<f64> = vec![];
         let result = solve_linear_system(matrix, rhs).expect("empty should succeed");
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [f64; 0]);
     }
 }
