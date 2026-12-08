@@ -4,6 +4,7 @@ use std::io::{IsTerminal, stderr};
 use std::num::NonZeroU32;
 
 use labdessem_io::FphaOption;
+use labdessem_solver::{active_solver_name, active_solver_version};
 
 /// Check if colored output should be used.
 /// Returns true when stderr is connected to a TTY.
@@ -48,6 +49,14 @@ pub struct ExecutionInfo<'a> {
     pub threads: Option<NonZeroU32>,
 }
 
+/// The solver of this build, with its version when the backend reports one.
+fn solver_label() -> String {
+    match active_solver_version() {
+        Some(version) => format!("{} {version}", active_solver_name()),
+        None => active_solver_name().to_string(),
+    }
+}
+
 /// Print execution configuration to stderr.
 pub fn print_execution_info(info: &ExecutionInfo) {
     let colored = use_colors();
@@ -78,6 +87,7 @@ fn render_execution_info(info: &ExecutionInfo, use_color: bool) -> String {
     }
 
     let flags_str = flags.join(", ");
+    let solver = solver_label();
 
     // Only an explicit `--threads` is shown; the automatic default adds no line.
     if use_color {
@@ -87,11 +97,11 @@ fn render_execution_info(info: &ExecutionInfo, use_color: bool) -> String {
         format!(
             "\x1b[1mExecution\x1b[0m\n  \
              \x1b[38;5;245mCase:\x1b[0m      {}\n  \
-             \x1b[38;5;245mSolver:\x1b[0m    HiGHS\n\
+             \x1b[38;5;245mSolver:\x1b[0m    {}\n\
              {}  \
              \x1b[38;5;245mMode:\x1b[0m      {}\n  \
              \x1b[38;5;245mFlags:\x1b[0m     {}\n\n",
-            info.case_path, threads_line, info.execution_mode, flags_str
+            info.case_path, solver, threads_line, info.execution_mode, flags_str
         )
     } else {
         let threads_line = info
@@ -100,11 +110,11 @@ fn render_execution_info(info: &ExecutionInfo, use_color: bool) -> String {
         format!(
             "Execution\n  \
              Case:      {}\n  \
-             Solver:    HiGHS\n\
+             Solver:    {}\n\
              {}  \
              Mode:      {}\n  \
              Flags:     {}\n\n",
-            info.case_path, threads_line, info.execution_mode, flags_str
+            info.case_path, solver, threads_line, info.execution_mode, flags_str
         )
     }
 }
@@ -113,8 +123,9 @@ fn render_execution_info(info: &ExecutionInfo, use_color: bool) -> String {
 mod tests {
     use std::num::NonZeroU32;
 
-    use super::{ExecutionInfo, render_banner, render_execution_info};
+    use super::{ExecutionInfo, render_banner, render_execution_info, solver_label};
     use labdessem_io::FphaOption;
+    use labdessem_solver::active_solver_name;
 
     #[test]
     fn render_banner_plain_contains_version() {
@@ -236,7 +247,7 @@ mod tests {
         let output = render_execution_info(&info, false);
         assert!(output.contains("/my/case"));
         assert!(output.contains("LP iterativo"));
-        assert!(output.contains("HiGHS"));
+        assert!(output.contains(&format!("Solver:    {}\n", solver_label())));
     }
 
     fn info_with_threads(threads: Option<NonZeroU32>) -> ExecutionInfo<'static> {
@@ -257,13 +268,13 @@ mod tests {
     #[test]
     fn render_execution_info_shows_threads_aligned_below_solver() {
         let info = info_with_threads(NonZeroU32::new(4));
-        assert!(
-            render_execution_info(&info, false)
-                .contains("\n  Solver:    HiGHS\n  Threads:   4\n  Mode:      ")
-        );
-        assert!(render_execution_info(&info, true).contains(
-            "\x1b[38;5;245mSolver:\x1b[0m    HiGHS\n  \x1b[38;5;245mThreads:\x1b[0m   4\n  \x1b[38;5;245mMode:"
-        ));
+        let solver = solver_label();
+        assert!(render_execution_info(&info, false).contains(&format!(
+            "\n  Solver:    {solver}\n  Threads:   4\n  Mode:      "
+        )));
+        assert!(render_execution_info(&info, true).contains(&format!(
+            "\x1b[38;5;245mSolver:\x1b[0m    {solver}\n  \x1b[38;5;245mThreads:\x1b[0m   4\n  \x1b[38;5;245mMode:"
+        )));
     }
 
     #[test]
@@ -272,7 +283,21 @@ mod tests {
         for use_color in [false, true] {
             let output = render_execution_info(&info, use_color);
             assert!(!output.contains("Threads"), "{output:?}");
-            assert!(output.contains("HiGHS\n  "), "{output:?}");
+            assert!(
+                output.contains(&format!("{}\n  ", solver_label())),
+                "{output:?}"
+            );
         }
+    }
+
+    #[test]
+    fn solver_label_names_the_solver_of_the_build() {
+        let expected = if cfg!(feature = "highs") {
+            "HiGHS"
+        } else {
+            "CPLEX"
+        };
+        assert_eq!(active_solver_name(), expected);
+        assert!(solver_label().starts_with(expected), "{}", solver_label());
     }
 }

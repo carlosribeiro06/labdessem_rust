@@ -7,6 +7,7 @@ use labdessem_io::{
 use labdessem_simulation::{
     ExecutionOption, MaxSwallowingDiagnostic, run_simulation_with_max_swallowing,
 };
+use labdessem_solver::active_solver_name;
 
 mod args;
 mod banner;
@@ -66,7 +67,15 @@ fn main() -> ExitCode {
     }
 }
 
+/// What the solver of this build does with its threads when `--threads` is absent.
+#[cfg(feature = "highs")]
+const AUTOMATIC_THREADS: &str = "half the logical CPUs rounded up";
+/// What the solver of this build does with its threads when `--threads` is absent.
+#[cfg(all(feature = "cplex", not(feature = "highs")))]
+const AUTOMATIC_THREADS: &str = "CPLEX chooses the count";
+
 fn print_help() {
+    let solver = active_solver_name();
     println!("labdessem - Hydrothermal dispatch optimization");
     println!();
     println!("USAGE:");
@@ -76,7 +85,7 @@ fn print_help() {
     println!("    run [CASE_DIR] [--threads N]");
     println!("                      Run simulation for a study case");
     println!("                      If CASE_DIR is omitted, uses current directory");
-    println!("                      --threads N sets the HiGHS solver threads");
+    println!("                      --threads N sets the {solver} solver threads");
     println!("                      See 'labdessem run --help'");
     println!();
     println!("OPTIONS:");
@@ -90,6 +99,7 @@ fn print_help() {
 }
 
 fn print_run_help() {
+    let solver = active_solver_name();
     println!("Run simulation for a study case");
     println!();
     println!("USAGE:");
@@ -100,9 +110,9 @@ fn print_run_help() {
     println!("                   Defaults to current directory if not specified");
     println!();
     println!("OPTIONS:");
-    println!("    --threads N    Number of threads the HiGHS solver uses (N >= 1;");
-    println!("                   also --threads=N). Default: HiGHS automatic,");
-    println!("                   half the logical CPUs rounded up. Only the solver");
+    println!("    --threads N    Number of threads the {solver} solver uses (N >= 1;");
+    println!("                   also --threads=N). Default: {solver} automatic,");
+    println!("                   {AUTOMATIC_THREADS}. Only the solver");
     println!("                   is multi-threaded: reading the case, fitting FPHA");
     println!("                   and writing results stay serial");
     println!("    -h, --help     Print help information");
@@ -254,16 +264,19 @@ fn render_max_swallowing_summary(diagnostic: &MaxSwallowingDiagnostic) -> Vec<St
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use labdessem_simulation::MaxSwallowingDiagnostic;
 
-    use super::{render_max_swallowing_summary, run_and_print};
-    use crate::fpha_integration::probe::DerivedCase;
+    use super::render_max_swallowing_summary;
 
     #[test]
+    #[cfg(feature = "highs")]
     #[allow(clippy::expect_used)]
     fn run_and_print_forwards_threads_to_highs() {
+        use std::num::NonZeroU32;
+
+        use super::run_and_print;
+        use crate::fpha_integration::probe::DerivedCase;
+
         // HiGHS fixes its thread pool on the first solve of an OS thread and the `highs` crate
         // panics when a later solve on that thread asks for a different count, so the panic proves
         // `run_and_print` hands `threads` to the simulation, not only to the banner. Running on a

@@ -15,9 +15,16 @@ labdessem-core = { path = "../labdessem-core" }
 labdessem-io = { path = "../labdessem-io" }
 labdessem-model = { path = "../labdessem-model" }
 labdessem-network = { path = "../labdessem-network" }
-labdessem-simulation = { path = "../labdessem-simulation" }
-labdessem-solver = { path = "../labdessem-solver" }
+labdessem-simulation = { path = "../labdessem-simulation", default-features = false }
+labdessem-solver = { path = "../labdessem-solver", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "tracing-log"] }
+
+[features]
+# The solver of the binary: exactly one of `highs` (the default) and `cplex`. Build the CPLEX
+# binary with `--no-default-features --features cplex` (README, "Building with CPLEX").
+default = ["highs"]
+highs = ["labdessem-simulation/highs", "labdessem-solver/highs"]
+cplex = ["labdessem-simulation/cplex", "labdessem-solver/cplex"]
 
 [dev-dependencies]
 tempfile = "3"

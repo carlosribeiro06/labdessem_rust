@@ -4,7 +4,8 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-/// Largest accepted `--threads`: `good_lp` hands the count to `HiGHS` as an `i32`.
+/// Largest accepted `--threads`: both solvers take the count as a C `int` (`good_lp` hands it to
+/// `HiGHS` as an `i32`; CPLEX's `CPXPARAM_Threads` is an `int`).
 const MAX_THREADS: u32 = i32::MAX.unsigned_abs();
 
 /// What `labdessem run` was asked to do.
@@ -13,7 +14,7 @@ pub enum RunArgs {
     /// `-h` or `--help` appeared in any position.
     Help,
     /// Run the case in `case_dir` (the current directory when `None`) with
-    /// `threads` `HiGHS` threads (automatic when `None`).
+    /// `threads` solver threads (the solver's automatic default when `None`).
     Run {
         case_dir: Option<PathBuf>,
         threads: Option<NonZeroU32>,
