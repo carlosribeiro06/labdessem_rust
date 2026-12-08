@@ -154,6 +154,8 @@ Current keys:
   - `1`: read `OPER_FCF.bin` and add Benders cuts to the model
   - `0`: ignore future cost (default)
 
+  The cuts are applied to the total final volume of each plant (hm³, dead storage included), not to the useful volume `V − Vmin`, and the intercept is used as read. Convention and conversion of useful-volume cuts: [docs/design/future-cost-function.md](docs/design/future-cost-function.md#volume-convention).
+
 - `EngMax`
   Enables or disables dynamic maximum swallowing constraint:
   - `1`: calculate head-dependent turbining limits and add one max swallowing row per hydro plant and period, recalculated after every solve

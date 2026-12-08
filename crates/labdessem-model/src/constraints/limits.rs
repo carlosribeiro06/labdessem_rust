@@ -11,6 +11,11 @@ use crate::variables::Variables;
 use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term};
 
 /// Build future cost (Benders cut) constraints.
+///
+/// Each cut reads `future_cost >= intercept + Σ coefficient[i] · V_T[i]`, where
+/// `V_T[i]` is the total stored volume (hm³, `min_volume_hm3` included) of plant
+/// `i` at the end of the horizon: the convention of the model that writes
+/// `OPER_FCF.bin`.
 pub fn build_future_cost_constraints(
     system: &System,
     indexing: &Indexing,
@@ -27,10 +32,8 @@ pub fn build_future_cost_constraints(
         .filter(|cut| cut.is_active)
         .map(|cut| {
             let mut terms = vec![term(future_cost, 1.0)];
-            let mut rhs = cut.intercept;
 
-            for (plant_entry_idx, entry) in indexing.hydro_plant_entries.iter().enumerate() {
-                let plant = &system.hydro_plants[entry.plant_idx];
+            for plant_entry_idx in 0..indexing.hydro_plant_entries.len() {
                 let coefficient = cut.coefficients[plant_entry_idx];
                 if coefficient.abs() <= 1e-12 {
                     continue;
@@ -39,14 +42,13 @@ pub fn build_future_cost_constraints(
                 let final_volume =
                     &variables.hydro_volume[plant_entry_idx * (horizon + 1) + horizon];
                 terms.push(term(final_volume, -coefficient));
-                rhs -= coefficient * plant.reservoir.min_volume_hm3;
             }
 
             LinearConstraint {
                 name: format!("future_cost_cut[stage={},cut={}]", cut.stage_id, cut.cut_id),
                 terms,
                 sense: ConstraintSense::GreaterOrEqual,
-                rhs,
+                rhs: cut.intercept,
             }
         })
         .collect()

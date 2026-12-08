@@ -182,7 +182,9 @@ h_net = forebay(V) − tailrace(Q + S) − loss</code></pre>
           <li><code>α</code> — future cost variable (added to objective)</li>
           <li><code>π₀</code> — cut intercept</li>
           <li><code>πᵢ</code> — coefficient for final volume of hydro plant i</li>
+          <li><code>Vfinal[i]</code> — <strong>total</strong> stored volume (hm³) of hydro plant i at the end of the horizon, dead storage included, between <code>Vmin</code> and <code>Vmax</code></li>
         </ul>
+        <p>The cuts use total volume, the convention of the model that writes them, and the intercept <code>π₀</code> is used as read. A cut written over useful volume (<code>V − Vmin</code>) must be converted first: <code>π₀ = π₀,useful − Σ πᵢ × Vmin[i]</code>.</p>
         <p>Cuts are read from binary file <code>OPER_FCF.bin</code> when <code>FCF=1</code>.</p>
 
         <h2 id="dc-network">DC Network Flow</h2>

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING**: With `FCF=1`, the cuts of `OPER_FCF.bin` are applied to the total final volume of each hydro plant, the convention of the model that writes the file (audit NU-R02, decision D4)
+  - Before: each cut was shifted by `−Σ πᵢ × Vminᵢ` on its right-hand side, so it acted on the useful volume: `α ≥ π₀ + Σ πᵢ × (V_T,i − Vminᵢ)`
+  - Now: `α ≥ π₀ + Σ πᵢ × V_T,i`, with `V_T` the total stored volume at the end of the horizon (dead storage included) and the intercept `π₀` used as read
+  - A run changes when `FCF=1` and some plant with a nonzero coefficient in an active cut has `Vmin > 0`. With cuts of equal coefficients only the objective moves, by `Σ πᵢ × Vminᵢ`. With cuts of different coefficients the active cut can change, and with it the water value and the dispatch
+  - `examples/24Barras`: the objective goes from 4,497,640.3859 to 4,497,678.4970 (+38.1111). Every other result file is identical, because its 20 cuts have the same coefficients
+  - To migrate a file whose cuts were written over useful volume, convert each intercept with `π₀,total = π₀,useful − Σ πᵢ × Vminᵢ` before writing it. The coefficients do not change
+- `docs/design/future-cost-function.md` no longer says that `OPER_FCF.bin` is compatible with DECOMP/DESSEM cut files (audit NU-R04): it is a FlatBuffers layout of its own
+
 ## [0.13.0] - 2026-11-27
 
 ### Added
