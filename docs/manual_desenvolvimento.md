@@ -97,6 +97,7 @@ Responsabilidades:
 - transformar a estrutura do `Model` em variáveis do solver;
 - converter restrições e objetivo para expressões lineares;
 - resolver LP ou MILP;
+- aplicar o número de threads do HiGHS (`HighsProfile::threads`, que vem de `labdessem run --threads N`; 0 = automático). Os demais campos do `HighsProfile` são guardados, mas não são aplicados;
 - coletar valores primais;
 - coletar duais em problemas LP.
 

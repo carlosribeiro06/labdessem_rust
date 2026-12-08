@@ -45,9 +45,15 @@ labdessem-core/src/
 
 ### Infrastructure
 
-**labdessem-solver** — Solver abstraction via `good_lp` with HiGHS backend.
-Provides `solve_lp_from_path()` and `solve_milp_from_path()` for LP and
-MILP problems.
+**labdessem-solver** — Solver abstraction over `good_lp` with the HiGHS
+backend. `model_to_lp_template` turns a `labdessem-model` `Model` into an
+`LpTemplate`; `SolverInterface` is the trait the simulation solves through
+(`load_model`, `add_rows`, `set_row_bounds`, `set_col_bounds`, `solve`);
+`HighsSolver` implements it by rebuilding a `good_lp` problem from the cached
+template on every solve; `HighsProfile` holds its options. Of the profile only
+`threads` (0 = HiGHS automatic, the default) reaches HiGHS. `apply_profile`
+stores the tolerances, the iteration and time limits, the scaling, presolve
+and output fields but does not apply them (Design Principle 7).
 
 ### I/O
 
@@ -166,11 +172,12 @@ labdessem-model/
 workflow (LP → MILP → LP-FIXED → LP-CALC-CMO), network cut iterations
 (using `labdessem-network`), dual extraction, and the max swallowing
 bounds, recalculated after every solve with the `swallowing` formula of
-`labdessem-model`. Result files are written by `labdessem-io`.
+`labdessem-model`. Each run creates one `HighsSolver` and applies the
+optional thread count to it. Result files are written by `labdessem-io`.
 
 ```
 labdessem-simulation/src/
-├── lib.rs             # Public API (run_simulation, run_simulation_with_max_swallowing)
+├── lib.rs             # Public API (run_iterative_simulation, run_simulation, run_simulation_with_max_swallowing(.., threads))
 ├── stages/
 │   ├── mod.rs
 │   ├── orchestration.rs # run_simulation and the per-option workflows
@@ -188,8 +195,9 @@ labdessem-simulation/src/
 ### Entry Point
 
 **labdessem-cli** — Command-line interface producing the `labdessem` binary.
-Provides `labdessem run <case_dir>` subcommand with banner display and
-TTY-aware colored output. Installs one `tracing` subscriber on stderr: WARN
+Provides the `labdessem run [CASE_DIR] [--threads N]` subcommand with banner
+display and TTY-aware colored output; `args.rs` parses its arguments without a
+parsing dependency and rejects unknown options before the case is read. Installs one `tracing` subscriber on stderr: WARN
 by default, `RUST_LOG` overrides the level. Prints the banner and the run
 summary, including the max swallowing consistency line, on stderr.
 
@@ -265,6 +273,26 @@ dependencies are left out).
      while the serialized names (the `EngMax` key of `study_config.json`, the
      `engmax[` LP rows and the `EngMaxHM3` and `EngMaxM3s` columns) keep their
      spelling, so existing cases and outputs stay valid.
+
+7. **Solver threads (`--threads N`)**: `HighsSolver` forwards only
+   `HighsProfile::threads` to HiGHS, and only when it is not 0, so a run
+   without the flag sets no HiGHS option and stays as before:
+   - **Only `threads`**: the other profile fields are not forwarded, because
+     forwarding them would change results and some do not match HiGHS's
+     options (`presolve` is a string option in HiGHS, and HiGHS's
+     `simplex_scale_strategy` codes differ from the ones on `HighsProfile`).
+   - **`parallel` left at the HiGHS default**: HiGHS keeps its serial dual
+     simplex for LPs, so `--threads` sizes the pool without changing the
+     simplex path. On `examples/24Barras` the results are identical for 1, 2,
+     4 and 8 threads and the run time does not change (README, "Choose the
+     solver threads"). Turning `parallel` on would enable HiGHS's parallel dual
+     simplex and could change the solution path.
+   - **One value per OS thread**: HiGHS fixes its thread pool on the first
+     solve of each OS thread, and a later solve on that thread that asks for a
+     different non-zero count fails; the `highs` crate turns that failure into
+     a panic. The CLI solves on its main thread with one value per process,
+     so it cannot hit this; library callers keep one `threads` per OS thread,
+     and tests that set it run on a dedicated thread or in a subprocess.
 
 ## Data Flow
 
@@ -350,7 +378,8 @@ and `stages/max_swallowing_tests.rs`). The FPHA fit regression and
 integration tests live in `labdessem-model` (`tests/production_regression.rs`
 and `tests/production_integration.rs`), and `tests/unsafe_scope.rs` checks
 the unsafe boundary of `hull`. The FPHA end-to-end cases live in
-`labdessem-cli` (`tests/fpha_e2e.rs`).
+`labdessem-cli` (`tests/fpha_e2e.rs`), and the end-to-end cases of the
+`labdessem run` arguments, `--threads` included, in `tests/run_args_e2e.rs`.
 
 ## Building
 
@@ -388,7 +417,7 @@ requirement and decision ids of the relocation plan, which is not tracked.
 - The `RESULTADOS/` directory is created in three places: `write_fpha_computed`
   at `crates/labdessem-io/src/output/fpha_computed.rs:23`, `write_all_results`
   at `crates/labdessem-io/src/output/orchestrator.rs:44` and the cli at
-  `crates/labdessem-cli/src/main.rs:160`.
+  `crates/labdessem-cli/src/main.rs:187`.
 - `docs/mapa_conexoes_codigo.md` describes an older layout. It cites paths that
   no longer exist, for example `crates/labdessem-core/src/system.rs` and
   `crates/labdessem-model/src/constraints.rs`, and it does not name the

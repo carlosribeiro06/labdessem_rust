@@ -78,7 +78,7 @@ No `main.rs`, o fluxo é:
 1. `read_study_config(config_path)`
 2. `ExecutionOption::from_config_value(...)`
 3. `read_study_from_config(config_path)`
-4. `run_simulation(&system, network_enabled, execution_option)`
+4. `run_simulation_with_max_swallowing(&system, network_enabled, execution_option, max_swallowing_enabled, threads)`, com `threads` vindo de `--threads N` (`None` = automático do HiGHS)
 5. `write_results_csvs(&system, &result, &output_dir, network_enabled)`
 
 Então, a conexão principal do CLI é:
