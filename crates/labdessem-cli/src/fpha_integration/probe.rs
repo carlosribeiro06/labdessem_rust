@@ -81,13 +81,13 @@ fn split_terminator(line: &str) -> (&str, &str) {
 /// Dropping the value deletes the copy. Every edit helper resolves its `relative` path below the
 /// copy and rejects absolute paths and `..`, so nothing can reach the source case.
 #[derive(Debug)]
-pub(super) struct DerivedCase {
+pub(crate) struct DerivedCase {
     dir: TempDir,
 }
 
 impl DerivedCase {
     /// Copies `CAD` and `OPER` and writes the fast configuration with `"FPHA": <fpha_mode>`.
-    pub(super) fn new(fpha_mode: &str) -> io::Result<Self> {
+    pub(crate) fn new(fpha_mode: &str) -> io::Result<Self> {
         let dir = TempDir::new()?;
         let source = Path::new(SOURCE_CASE);
         for subdir in ["CAD", "OPER"] {
@@ -100,7 +100,7 @@ impl DerivedCase {
         Ok(Self { dir })
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.dir.path()
     }
 

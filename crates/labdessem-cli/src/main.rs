@@ -254,9 +254,42 @@ fn render_max_swallowing_summary(diagnostic: &MaxSwallowingDiagnostic) -> Vec<St
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use labdessem_simulation::MaxSwallowingDiagnostic;
 
-    use super::render_max_swallowing_summary;
+    use super::{render_max_swallowing_summary, run_and_print};
+    use crate::fpha_integration::probe::DerivedCase;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn run_and_print_forwards_threads_to_highs() {
+        // HiGHS fixes its thread pool on the first solve of an OS thread and the `highs` crate
+        // panics when a later solve on that thread asks for a different count, so the panic proves
+        // `run_and_print` hands `threads` to the simulation, not only to the banner. Running on a
+        // dedicated thread turns that panic into a value the test can check.
+        let case =
+            DerivedCase::new("constant_productivity").expect("derived case from examples/24Barras");
+        let case_path = case.path().to_path_buf();
+        let worker = std::thread::spawn(move || {
+            run_and_print(&case_path, NonZeroU32::new(2))
+                .expect("a run with 2 threads should succeed");
+            let _ = run_and_print(&case_path, NonZeroU32::new(3));
+        });
+
+        let payload = worker
+            .join()
+            .expect_err("a different thread count on the same OS thread must be rejected");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("HiGHS error"),
+            "expected the HiGHS thread-pool rejection, got: {message}"
+        );
+    }
 
     #[test]
     fn render_max_swallowing_summary_lists_worst_item() {
