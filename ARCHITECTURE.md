@@ -424,7 +424,7 @@ requirement and decision ids of the relocation plan, which is not tracked.
 - The `RESULTADOS/` directory is created in three places: `write_fpha_computed`
   at `crates/labdessem-io/src/output/fpha_computed.rs:23`, `write_all_results`
   at `crates/labdessem-io/src/output/orchestrator.rs:44` and the cli at
-  `crates/labdessem-cli/src/main.rs:187`.
+  `crates/labdessem-cli/src/main.rs:206`.
 - `docs/mapa_conexoes_codigo.md` describes an older layout. It cites paths that
   no longer exist, for example `crates/labdessem-core/src/system.rs` and
   `crates/labdessem-model/src/constraints.rs`, and it does not name the
@@ -432,22 +432,12 @@ requirement and decision ids of the relocation plan, which is not tracked.
 - The `engmax[` row prefix is written in three places (R9, RD-11):
   `crates/labdessem-model/src/constraints/hydro.rs:466`,
   `crates/labdessem-model/src/constraints/constraint_set.rs:233` and
-  `crates/labdessem-simulation/src/stages/solve.rs:529`. The tests
+  `crates/labdessem-simulation/src/stages/solve.rs:562`. The tests
   `extend_with_max_swallowing_adds_plant_rows`,
   `extend_with_max_swallowing_sums_every_unit_of_the_plant`,
   `max_swallowing_infeasible_display_lists_rows` and
   `max_swallowing_infeasibility_names_exceeded_rows` pin the prefix, so a single
   definition removes a duplicated literal and closes no coverage gap.
-- Schema drift (RD-24): `schemas/study_config.schema.json` is maintained by
-  hand and already differs from the output of `generate_study_config_schema()`
-  at `crates/labdessem-io/src/study.rs:251`, which the example
-  `crates/labdessem-io/examples/generate_schema.rs` writes to that file. The
-  file gives `EngMax` as `"enum": [0, 1]` and `FPHA` as a string enum; the
-  generator gives `EngMax` `format: uint8` and `minimum: 0.0`, and gives `FPHA`
-  an `allOf` `$ref` to `definitions.FphaOption`. No test compares the generated
-  schema with the file: `generates_valid_json_schema` at
-  `crates/labdessem-io/src/study.rs:344` only checks that the output is valid
-  JSON with `$schema` and `properties`.
 - The FPHA long-term mean inflow (MLT) is the mean of the incremental inflow,
   not DESSEM's total natural inflow per posto (`mlt.dat`); see
   `build_long_term_mean_inflow_table` at
