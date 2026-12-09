@@ -85,7 +85,27 @@ enum {
     LDW_PARAM_SCREEN_OUTPUT = 7,    /* int: CPXPARAM_ScreenOutput, 0 = off, 1 = on */
     LDW_PARAM_ADVANCE = 8,          /* int: CPXPARAM_Advance, 0 = ignore starting info, 1 = use it */
     LDW_PARAM_SOLUTION_TYPE = 9,    /* int: CPXPARAM_SolutionType, an LDW_SOLUTION_TYPE_* code */
+    LDW_PARAM_BARRIER_CONVERGE_TOL = 10, /* double: CPXPARAM_Barrier_ConvergeTol */
+    LDW_PARAM_SCALING = 11,         /* int: CPXPARAM_Read_Scale, -1 none, 0 equilibration, 1 more */
+    LDW_PARAM_NUMERICAL_EMPHASIS = 12, /* int: CPXPARAM_Emphasis_Numerical, 0 = off, 1 = on */
+    LDW_PARAM_DUAL_PRESOLVE = 13,   /* int: CPXPARAM_Preprocessing_Dual, -1 off, 0 auto, 1 on */
+    LDW_PARAM_AGGREGATOR = 14,      /* int: CPXPARAM_Preprocessing_Aggregator, -1 auto, n >= 0 */
+    LDW_PARAM_MIP_EMPHASIS = 15,    /* int: CPXPARAM_Emphasis_MIP, an LDW_MIP_EMPHASIS_* code */
+    LDW_PARAM_MIP_START_ALGORITHM = 16, /* int: CPXPARAM_MIP_Strategy_StartAlgorithm, an
+                                         * LDW_LP_METHOD_* code */
+    LDW_PARAM_MIP_NODE_ALGORITHM = 17, /* int: CPXPARAM_MIP_Strategy_SubAlgorithm, an
+                                        * LDW_LP_METHOD_* code other than CONCURRENT */
+    LDW_PARAM_PROBING = 18,         /* int: CPXPARAM_MIP_Strategy_Probe, -1 off, 0 auto, 1 to 3 */
+    LDW_PARAM_INTEGRALITY_TOL = 19, /* double: CPXPARAM_MIP_Tolerances_Integrality */
+    LDW_PARAM_MIP_ABS_GAP = 20,     /* double: CPXPARAM_MIP_Tolerances_AbsMIPGap */
+    LDW_PARAM_DET_TIME_LIMIT = 21,  /* double: CPXPARAM_DetTimeLimit, in ticks */
+    LDW_PARAM_TREE_MEMORY_LIMIT = 22, /* double: CPXPARAM_MIP_Limits_TreeMemory, in megabytes */
+    LDW_PARAM_WORK_MEMORY = 23,     /* double: CPXPARAM_WorkMem, in megabytes */
 };
+/*
+ * SCALING, DUAL_PRESOLVE, AGGREGATOR and PROBING take the numbers IBM documents for them, which
+ * cplex.h does not name; the wrapper checks their range.
+ */
 
 enum {
     LDW_PARALLEL_DETERMINISTIC = 0,
@@ -101,6 +121,15 @@ enum {
     LDW_LP_METHOD_BARRIER = 4,
     LDW_LP_METHOD_SIFTING = 5,
     LDW_LP_METHOD_CONCURRENT = 6,
+};
+
+enum {
+    LDW_MIP_EMPHASIS_BALANCED = 0,
+    LDW_MIP_EMPHASIS_FEASIBILITY = 1,
+    LDW_MIP_EMPHASIS_OPTIMALITY = 2,
+    LDW_MIP_EMPHASIS_BEST_BOUND = 3,
+    LDW_MIP_EMPHASIS_HIDDEN_FEASIBILITY = 4,
+    LDW_MIP_EMPHASIS_HEURISTIC = 5,
 };
 
 enum {

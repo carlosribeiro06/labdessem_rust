@@ -19,7 +19,10 @@ use std::ffi::{CStr, CString, c_char, c_int, c_longlong};
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
-use crate::profile::{CplexLpMethod, CplexParallelMode, CplexSolutionType};
+use crate::profile::{
+    CPLEX_NO_LIMIT, CplexAggregator, CplexDualPresolve, CplexLpMethod, CplexMipEmphasis,
+    CplexNodeAlgorithm, CplexParallelMode, CplexProbing, CplexScaling, CplexSolutionType,
+};
 use crate::sparse::MergeBuffers;
 use crate::{LpTemplate, RowBatch, VariableDomain};
 
@@ -64,6 +67,20 @@ mod code {
     pub(super) const PARAM_SCREEN_OUTPUT: c_int = 7;
     pub(super) const PARAM_ADVANCE: c_int = 8;
     pub(super) const PARAM_SOLUTION_TYPE: c_int = 9;
+    pub(super) const PARAM_BARRIER_CONVERGE_TOL: c_int = 10;
+    pub(super) const PARAM_SCALING: c_int = 11;
+    pub(super) const PARAM_NUMERICAL_EMPHASIS: c_int = 12;
+    pub(super) const PARAM_DUAL_PRESOLVE: c_int = 13;
+    pub(super) const PARAM_AGGREGATOR: c_int = 14;
+    pub(super) const PARAM_MIP_EMPHASIS: c_int = 15;
+    pub(super) const PARAM_MIP_START_ALGORITHM: c_int = 16;
+    pub(super) const PARAM_MIP_NODE_ALGORITHM: c_int = 17;
+    pub(super) const PARAM_PROBING: c_int = 18;
+    pub(super) const PARAM_INTEGRALITY_TOL: c_int = 19;
+    pub(super) const PARAM_MIP_ABS_GAP: c_int = 20;
+    pub(super) const PARAM_DET_TIME_LIMIT: c_int = 21;
+    pub(super) const PARAM_TREE_MEMORY_LIMIT: c_int = 22;
+    pub(super) const PARAM_WORK_MEMORY: c_int = 23;
 
     pub(super) const PARALLEL_DETERMINISTIC: c_int = 0;
     pub(super) const PARALLEL_OPPORTUNISTIC: c_int = 1;
@@ -76,6 +93,13 @@ mod code {
     pub(super) const LP_METHOD_BARRIER: c_int = 4;
     pub(super) const LP_METHOD_SIFTING: c_int = 5;
     pub(super) const LP_METHOD_CONCURRENT: c_int = 6;
+
+    pub(super) const MIP_EMPHASIS_BALANCED: c_int = 0;
+    pub(super) const MIP_EMPHASIS_FEASIBILITY: c_int = 1;
+    pub(super) const MIP_EMPHASIS_OPTIMALITY: c_int = 2;
+    pub(super) const MIP_EMPHASIS_BEST_BOUND: c_int = 3;
+    pub(super) const MIP_EMPHASIS_HIDDEN_FEASIBILITY: c_int = 4;
+    pub(super) const MIP_EMPHASIS_HEURISTIC: c_int = 5;
 
     pub(super) const SOLUTION_TYPE_AUTOMATIC: c_int = 0;
     pub(super) const SOLUTION_TYPE_BASIC: c_int = 1;
@@ -231,6 +255,22 @@ pub(crate) enum Setting {
     ScreenOutput(bool),
     /// `CPXPARAM_Advance` at 1 (use the installed basis) or 0 (ignore all starting information).
     Advance(bool),
+    BarrierConvergenceTolerance(f64),
+    Scaling(CplexScaling),
+    NumericalEmphasis(bool),
+    DualPresolve(CplexDualPresolve),
+    Aggregator(CplexAggregator),
+    MipEmphasis(CplexMipEmphasis),
+    MipStartAlgorithm(CplexLpMethod),
+    MipNodeAlgorithm(CplexNodeAlgorithm),
+    Probing(CplexProbing),
+    IntegralityTolerance(f64),
+    MipAbsoluteGap(f64),
+    /// `None` sets CPLEX's no-limit value.
+    DeterministicTimeLimit(Option<f64>),
+    /// `None` sets CPLEX's no-limit value.
+    TreeMemoryLimit(Option<f64>),
+    WorkMemory(f64),
 }
 
 /// What the CPLEX solution status says about a solve.
@@ -345,6 +385,76 @@ fn lp_method_code(method: CplexLpMethod) -> c_int {
         CplexLpMethod::Sifting => code::LP_METHOD_SIFTING,
         CplexLpMethod::Concurrent => code::LP_METHOD_CONCURRENT,
     }
+}
+
+fn node_algorithm_code(method: CplexNodeAlgorithm) -> c_int {
+    match method {
+        CplexNodeAlgorithm::Automatic => code::LP_METHOD_AUTOMATIC,
+        CplexNodeAlgorithm::Primal => code::LP_METHOD_PRIMAL,
+        CplexNodeAlgorithm::Dual => code::LP_METHOD_DUAL,
+        CplexNodeAlgorithm::Network => code::LP_METHOD_NETWORK,
+        CplexNodeAlgorithm::Barrier => code::LP_METHOD_BARRIER,
+        CplexNodeAlgorithm::Sifting => code::LP_METHOD_SIFTING,
+    }
+}
+
+fn mip_emphasis_code(emphasis: CplexMipEmphasis) -> c_int {
+    match emphasis {
+        CplexMipEmphasis::Balanced => code::MIP_EMPHASIS_BALANCED,
+        CplexMipEmphasis::Feasibility => code::MIP_EMPHASIS_FEASIBILITY,
+        CplexMipEmphasis::Optimality => code::MIP_EMPHASIS_OPTIMALITY,
+        CplexMipEmphasis::BestBound => code::MIP_EMPHASIS_BEST_BOUND,
+        CplexMipEmphasis::HiddenFeasibility => code::MIP_EMPHASIS_HIDDEN_FEASIBILITY,
+        CplexMipEmphasis::Heuristic => code::MIP_EMPHASIS_HEURISTIC,
+    }
+}
+
+/// The number IBM documents for `scaling` (`cplex.h` names none).
+fn scaling_value(scaling: CplexScaling) -> c_int {
+    match scaling {
+        CplexScaling::None => -1,
+        CplexScaling::Equilibration => 0,
+        CplexScaling::Aggressive => 1,
+    }
+}
+
+/// The number IBM documents for `dual` (`cplex.h` names none).
+fn dual_presolve_value(dual: CplexDualPresolve) -> c_int {
+    match dual {
+        CplexDualPresolve::Off => -1,
+        CplexDualPresolve::Automatic => 0,
+        CplexDualPresolve::On => 1,
+    }
+}
+
+/// The number IBM documents for `probing` (`cplex.h` names none).
+fn probing_value(probing: CplexProbing) -> c_int {
+    match probing {
+        CplexProbing::Off => -1,
+        CplexProbing::Automatic => 0,
+        CplexProbing::Moderate => 1,
+        CplexProbing::Aggressive => 2,
+        CplexProbing::VeryAggressive => 3,
+    }
+}
+
+/// The number IBM documents for `aggregator`: -1 automatic, 0 off, or the passes.
+fn aggregator_value(aggregator: CplexAggregator) -> Result<c_int, FfiError> {
+    match aggregator {
+        CplexAggregator::Automatic => Ok(-1),
+        CplexAggregator::Off => Ok(0),
+        CplexAggregator::Passes(passes) => c_int::try_from(passes.get()).map_err(|_| {
+            FfiError::new(format!(
+                "aggregator passes = {passes} exceeds CPLEX's range (at most {})",
+                c_int::MAX
+            ))
+        }),
+    }
+}
+
+/// A limit as CPLEX takes it: its value, or CPLEX's no-limit value for `None`.
+fn limit_value(limit: Option<f64>) -> f64 {
+    limit.unwrap_or(CPLEX_NO_LIMIT)
 }
 
 fn solution_type_code(solution_type: CplexSolutionType) -> c_int {
@@ -484,6 +594,22 @@ impl CplexHandle {
             }
             Setting::ScreenOutput(on) => (code::PARAM_SCREEN_OUTPUT, c_int::from(on)),
             Setting::Advance(on) => (code::PARAM_ADVANCE, c_int::from(on)),
+            Setting::Scaling(scaling) => (code::PARAM_SCALING, scaling_value(scaling)),
+            Setting::NumericalEmphasis(on) => (code::PARAM_NUMERICAL_EMPHASIS, c_int::from(on)),
+            Setting::DualPresolve(dual) => (code::PARAM_DUAL_PRESOLVE, dual_presolve_value(dual)),
+            Setting::Aggregator(aggregator) => {
+                (code::PARAM_AGGREGATOR, aggregator_value(aggregator)?)
+            }
+            Setting::MipEmphasis(emphasis) => {
+                (code::PARAM_MIP_EMPHASIS, mip_emphasis_code(emphasis))
+            }
+            Setting::MipStartAlgorithm(method) => {
+                (code::PARAM_MIP_START_ALGORITHM, lp_method_code(method))
+            }
+            Setting::MipNodeAlgorithm(method) => {
+                (code::PARAM_MIP_NODE_ALGORITHM, node_algorithm_code(method))
+            }
+            Setting::Probing(probing) => (code::PARAM_PROBING, probing_value(probing)),
             Setting::FeasibilityTolerance(value) => {
                 return self.set_double(code::PARAM_FEASIBILITY_TOL, value);
             }
@@ -493,6 +619,22 @@ impl CplexHandle {
             Setting::MipRelativeGap(value) => {
                 return self.set_double(code::PARAM_MIP_REL_GAP, value);
             }
+            Setting::BarrierConvergenceTolerance(value) => {
+                return self.set_double(code::PARAM_BARRIER_CONVERGE_TOL, value);
+            }
+            Setting::IntegralityTolerance(value) => {
+                return self.set_double(code::PARAM_INTEGRALITY_TOL, value);
+            }
+            Setting::MipAbsoluteGap(value) => {
+                return self.set_double(code::PARAM_MIP_ABS_GAP, value);
+            }
+            Setting::DeterministicTimeLimit(limit) => {
+                return self.set_double(code::PARAM_DET_TIME_LIMIT, limit_value(limit));
+            }
+            Setting::TreeMemoryLimit(limit) => {
+                return self.set_double(code::PARAM_TREE_MEMORY_LIMIT, limit_value(limit));
+            }
+            Setting::WorkMemory(value) => return self.set_double(code::PARAM_WORK_MEMORY, value),
         };
         // SAFETY: `raw` is live and exclusively borrowed through `&mut self`; plain values only.
         let rc = unsafe { ldw_cplex_set_int(raw, param, value) };
@@ -527,11 +669,52 @@ impl CplexHandle {
             CplexSolutionType::Basic,
             CplexSolutionType::NonBasic,
         ];
+        const SCALINGS: [CplexScaling; 3] = [
+            CplexScaling::None,
+            CplexScaling::Equilibration,
+            CplexScaling::Aggressive,
+        ];
+        const DUAL_PRESOLVES: [CplexDualPresolve; 3] = [
+            CplexDualPresolve::Automatic,
+            CplexDualPresolve::Off,
+            CplexDualPresolve::On,
+        ];
+        const EMPHASES: [CplexMipEmphasis; 6] = [
+            CplexMipEmphasis::Balanced,
+            CplexMipEmphasis::Feasibility,
+            CplexMipEmphasis::Optimality,
+            CplexMipEmphasis::BestBound,
+            CplexMipEmphasis::HiddenFeasibility,
+            CplexMipEmphasis::Heuristic,
+        ];
+        const NODE_ALGORITHMS: [CplexNodeAlgorithm; 6] = [
+            CplexNodeAlgorithm::Automatic,
+            CplexNodeAlgorithm::Primal,
+            CplexNodeAlgorithm::Dual,
+            CplexNodeAlgorithm::Network,
+            CplexNodeAlgorithm::Barrier,
+            CplexNodeAlgorithm::Sifting,
+        ];
+        const PROBINGS: [CplexProbing; 5] = [
+            CplexProbing::Off,
+            CplexProbing::Automatic,
+            CplexProbing::Moderate,
+            CplexProbing::Aggressive,
+            CplexProbing::VeryAggressive,
+        ];
         let unknown = |what: &str, value: c_int| FfiError::new(format!("{what}: code {value}"));
+        let limit = |value: f64| (value < CPLEX_NO_LIMIT).then_some(value);
         let threads = self.get_int(code::PARAM_THREADS)?;
         let mode = self.get_int(code::PARAM_PARALLEL_MODE)?;
         let method = self.get_int(code::PARAM_LP_METHOD)?;
         let solution_type = self.get_int(code::PARAM_SOLUTION_TYPE)?;
+        let scaling = self.get_int(code::PARAM_SCALING)?;
+        let dual_presolve = self.get_int(code::PARAM_DUAL_PRESOLVE)?;
+        let aggregator = self.get_int(code::PARAM_AGGREGATOR)?;
+        let emphasis = self.get_int(code::PARAM_MIP_EMPHASIS)?;
+        let start = self.get_int(code::PARAM_MIP_START_ALGORITHM)?;
+        let node = self.get_int(code::PARAM_MIP_NODE_ALGORITHM)?;
+        let probing = self.get_int(code::PARAM_PROBING)?;
         Ok(crate::CplexProfile {
             threads: u32::try_from(threads).map_err(|_| unknown("threads", threads))?,
             parallel_mode: MODES
@@ -551,6 +734,46 @@ impl CplexHandle {
                 .find(|&t| solution_type_code(t) == solution_type)
                 .ok_or_else(|| unknown("solution type", solution_type))?,
             screen_output: self.get_int(code::PARAM_SCREEN_OUTPUT)? != 0,
+            barrier_convergence_tolerance: self.get_double(code::PARAM_BARRIER_CONVERGE_TOL)?,
+            scaling: SCALINGS
+                .into_iter()
+                .find(|&s| scaling_value(s) == scaling)
+                .ok_or_else(|| unknown("scaling", scaling))?,
+            numerical_emphasis: self.get_int(code::PARAM_NUMERICAL_EMPHASIS)? != 0,
+            dual_presolve: DUAL_PRESOLVES
+                .into_iter()
+                .find(|&d| dual_presolve_value(d) == dual_presolve)
+                .ok_or_else(|| unknown("dual presolve", dual_presolve))?,
+            aggregator: match aggregator {
+                -1 => CplexAggregator::Automatic,
+                0 => CplexAggregator::Off,
+                passes => u32::try_from(passes)
+                    .ok()
+                    .and_then(std::num::NonZeroU32::new)
+                    .map(CplexAggregator::Passes)
+                    .ok_or_else(|| unknown("aggregator", passes))?,
+            },
+            mip_emphasis: EMPHASES
+                .into_iter()
+                .find(|&e| mip_emphasis_code(e) == emphasis)
+                .ok_or_else(|| unknown("MIP emphasis", emphasis))?,
+            mip_start_algorithm: METHODS
+                .into_iter()
+                .find(|&m| lp_method_code(m) == start)
+                .ok_or_else(|| unknown("MIP start algorithm", start))?,
+            mip_node_algorithm: NODE_ALGORITHMS
+                .into_iter()
+                .find(|&m| node_algorithm_code(m) == node)
+                .ok_or_else(|| unknown("MIP node algorithm", node))?,
+            probing: PROBINGS
+                .into_iter()
+                .find(|&p| probing_value(p) == probing)
+                .ok_or_else(|| unknown("probing", probing))?,
+            integrality_tolerance: self.get_double(code::PARAM_INTEGRALITY_TOL)?,
+            mip_absolute_gap: self.get_double(code::PARAM_MIP_ABS_GAP)?,
+            deterministic_time_limit: limit(self.get_double(code::PARAM_DET_TIME_LIMIT)?),
+            tree_memory_limit: limit(self.get_double(code::PARAM_TREE_MEMORY_LIMIT)?),
+            work_memory: self.get_double(code::PARAM_WORK_MEMORY)?,
         })
     }
 
@@ -1046,6 +1269,44 @@ mod tests {
             ("LDW_PARAM_SCREEN_OUTPUT", code::PARAM_SCREEN_OUTPUT),
             ("LDW_PARAM_ADVANCE", code::PARAM_ADVANCE),
             ("LDW_PARAM_SOLUTION_TYPE", code::PARAM_SOLUTION_TYPE),
+            (
+                "LDW_PARAM_BARRIER_CONVERGE_TOL",
+                code::PARAM_BARRIER_CONVERGE_TOL,
+            ),
+            ("LDW_PARAM_SCALING", code::PARAM_SCALING),
+            (
+                "LDW_PARAM_NUMERICAL_EMPHASIS",
+                code::PARAM_NUMERICAL_EMPHASIS,
+            ),
+            ("LDW_PARAM_DUAL_PRESOLVE", code::PARAM_DUAL_PRESOLVE),
+            ("LDW_PARAM_AGGREGATOR", code::PARAM_AGGREGATOR),
+            ("LDW_PARAM_MIP_EMPHASIS", code::PARAM_MIP_EMPHASIS),
+            (
+                "LDW_PARAM_MIP_START_ALGORITHM",
+                code::PARAM_MIP_START_ALGORITHM,
+            ),
+            (
+                "LDW_PARAM_MIP_NODE_ALGORITHM",
+                code::PARAM_MIP_NODE_ALGORITHM,
+            ),
+            ("LDW_PARAM_PROBING", code::PARAM_PROBING),
+            ("LDW_PARAM_INTEGRALITY_TOL", code::PARAM_INTEGRALITY_TOL),
+            ("LDW_PARAM_MIP_ABS_GAP", code::PARAM_MIP_ABS_GAP),
+            ("LDW_PARAM_DET_TIME_LIMIT", code::PARAM_DET_TIME_LIMIT),
+            ("LDW_PARAM_TREE_MEMORY_LIMIT", code::PARAM_TREE_MEMORY_LIMIT),
+            ("LDW_PARAM_WORK_MEMORY", code::PARAM_WORK_MEMORY),
+            ("LDW_MIP_EMPHASIS_BALANCED", code::MIP_EMPHASIS_BALANCED),
+            (
+                "LDW_MIP_EMPHASIS_FEASIBILITY",
+                code::MIP_EMPHASIS_FEASIBILITY,
+            ),
+            ("LDW_MIP_EMPHASIS_OPTIMALITY", code::MIP_EMPHASIS_OPTIMALITY),
+            ("LDW_MIP_EMPHASIS_BEST_BOUND", code::MIP_EMPHASIS_BEST_BOUND),
+            (
+                "LDW_MIP_EMPHASIS_HIDDEN_FEASIBILITY",
+                code::MIP_EMPHASIS_HIDDEN_FEASIBILITY,
+            ),
+            ("LDW_MIP_EMPHASIS_HEURISTIC", code::MIP_EMPHASIS_HEURISTIC),
             ("LDW_PARALLEL_DETERMINISTIC", code::PARALLEL_DETERMINISTIC),
             ("LDW_PARALLEL_OPPORTUNISTIC", code::PARALLEL_OPPORTUNISTIC),
             ("LDW_PARALLEL_AUTO", code::PARALLEL_AUTO),

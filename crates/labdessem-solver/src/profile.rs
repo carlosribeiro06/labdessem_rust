@@ -194,12 +194,114 @@ pub enum CplexSolutionType {
     NonBasic,
 }
 
+/// How CPLEX scales the problem before solving it (`CPXPARAM_Read_Scale`).
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexScaling {
+    /// No scaling (-1).
+    None,
+    /// Equilibration scaling (0, CPLEX's default).
+    #[default]
+    Equilibration,
+    /// More aggressive scaling (1).
+    Aggressive,
+}
+
+/// Whether presolve hands the optimizer the primal or the dual problem
+/// (`CPXPARAM_Preprocessing_Dual`).
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexDualPresolve {
+    /// CPLEX chooses (0, its default).
+    #[default]
+    Automatic,
+    /// Always the primal (-1).
+    Off,
+    /// The dual (1).
+    On,
+}
+
+/// How many times presolve applies the aggregator (`CPXPARAM_Preprocessing_Aggregator`).
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexAggregator {
+    /// CPLEX chooses (-1, its default): once for an LP, as often as useful for a MIP.
+    #[default]
+    Automatic,
+    /// No aggregator (0).
+    Off,
+    /// At most this many times. A value above `i32::MAX` is out of CPLEX's range: the next
+    /// solve returns `SolverError::InternalError`.
+    Passes(NonZeroU32),
+}
+
+/// What the MIP search favors (`CPXPARAM_Emphasis_MIP`). Every value still proves optimality
+/// within the gaps, or infeasibility.
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexMipEmphasis {
+    /// Balance optimality and feasibility (CPLEX's default).
+    #[default]
+    Balanced,
+    /// Find feasible solutions early.
+    Feasibility,
+    /// Prove optimality, finding feasible solutions less rapidly.
+    Optimality,
+    /// Move the best bound.
+    BestBound,
+    /// Find high-quality feasible solutions hidden deep in the tree.
+    HiddenFeasibility,
+    /// Find solutions through heuristics.
+    Heuristic,
+}
+
+/// Algorithm CPLEX uses for the relaxations at the nodes of a MIP
+/// (`CPXPARAM_MIP_Strategy_SubAlgorithm`). The concurrent optimizer is not offered there.
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexNodeAlgorithm {
+    /// CPLEX chooses (its default).
+    #[default]
+    Automatic,
+    /// Primal simplex.
+    Primal,
+    /// Dual simplex.
+    Dual,
+    /// Network simplex.
+    Network,
+    /// Barrier.
+    Barrier,
+    /// Sifting.
+    Sifting,
+}
+
+/// How hard MIP presolve probes binary variables (`CPXPARAM_MIP_Strategy_Probe`).
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexProbing {
+    /// No probing (-1).
+    Off,
+    /// CPLEX chooses (0, its default).
+    #[default]
+    Automatic,
+    /// Moderate probing (1).
+    Moderate,
+    /// Aggressive probing (2).
+    Aggressive,
+    /// Very aggressive probing (3).
+    VeryAggressive,
+}
+
 /// Configuration profile for CPLEX.
 ///
 /// Every field is forwarded to CPLEX: the backend sets each one explicitly at the first solve
 /// and, afterwards, the fields that changed since the profile it last applied. Defaults are
 /// CPLEX's documented defaults, except [`parallel_mode`](Self::parallel_mode), which is
 /// deterministic so that two runs of the same case give the same result.
+///
+/// No field turns on CPLEX's memory emphasis (`CPXPARAM_Emphasis_Memory`) or node files
+/// (`CPXPARAM_MIP_Strategy_File`): with either, CPLEX may write the branch-and-cut tree to disk,
+/// and a run keeps its working data in memory.
 ///
 /// Implements the bounds required by `SolverInterface::Profile`:
 /// `Copy + PartialEq + Default + Send`.
@@ -237,7 +339,67 @@ pub struct CplexProfile {
 
     /// CPLEX's log on standard output (`CPXPARAM_ScreenOutput`). Default off.
     pub screen_output: bool,
+
+    /// Complementarity tolerance at which the barrier stops (`CPXPARAM_Barrier_ConvergeTol`).
+    /// Default 1e-8; CPLEX accepts 1e-12 and above.
+    pub barrier_convergence_tolerance: f64,
+
+    /// Scaling (`CPXPARAM_Read_Scale`). Default equilibration.
+    pub scaling: CplexScaling,
+
+    /// Extreme care in numerical computations (`CPXPARAM_Emphasis_Numerical`), at a cost in
+    /// time per iteration and memory. Default off.
+    pub numerical_emphasis: bool,
+
+    /// Primal or dual problem after presolve (`CPXPARAM_Preprocessing_Dual`). Default
+    /// automatic.
+    pub dual_presolve: CplexDualPresolve,
+
+    /// Aggregator passes of presolve, LP and MIP (`CPXPARAM_Preprocessing_Aggregator`).
+    /// Default automatic.
+    pub aggregator: CplexAggregator,
+
+    /// MIP emphasis (`CPXPARAM_Emphasis_MIP`). Default balanced.
+    pub mip_emphasis: CplexMipEmphasis,
+
+    /// Algorithm for the root relaxation of a MIP (`CPXPARAM_MIP_Strategy_StartAlgorithm`).
+    /// Default automatic, which CPLEX documents as the concurrent optimizer for a MILP root.
+    pub mip_start_algorithm: CplexLpMethod,
+
+    /// Algorithm for the relaxations at the nodes of a MIP
+    /// (`CPXPARAM_MIP_Strategy_SubAlgorithm`). Default automatic (dual simplex for a MILP).
+    pub mip_node_algorithm: CplexNodeAlgorithm,
+
+    /// Probing of MIP presolve (`CPXPARAM_MIP_Strategy_Probe`). Default automatic.
+    pub probing: CplexProbing,
+
+    /// Distance from an integer within which a MIP value counts as integral
+    /// (`CPXPARAM_MIP_Tolerances_Integrality`). Default 1e-5; CPLEX accepts 0 to 0.5.
+    pub integrality_tolerance: f64,
+
+    /// Absolute MIP gap at which a MIP solve stops (`CPXPARAM_MIP_Tolerances_AbsMIPGap`).
+    /// Default 1e-6.
+    pub mip_absolute_gap: f64,
+
+    /// Work limit of a solve, in CPLEX's deterministic ticks (`CPXPARAM_DetTimeLimit`); `None`
+    /// (the default) sets none. A solve that reaches it returns
+    /// `SolverError::DeterministicTimeLimitExceeded`. Ticks measure work, so the limit stops
+    /// a solve at the same point on every run, whatever the machine's speed.
+    pub deterministic_time_limit: Option<f64>,
+
+    /// Megabytes the branch-and-cut tree of a MIP may use (`CPXPARAM_MIP_Limits_TreeMemory`);
+    /// `None` (the default) sets none. A MIP solve that reaches it returns
+    /// `SolverError::TreeMemoryLimitExceeded`.
+    pub tree_memory_limit: Option<f64>,
+
+    /// Megabytes of working memory CPLEX uses before it compresses what it keeps
+    /// (`CPXPARAM_WorkMem`). Default 2048.
+    pub work_memory: f64,
 }
+
+/// The value CPLEX documents as the default of its limits: no limit.
+#[cfg(feature = "cplex")]
+pub(crate) const CPLEX_NO_LIMIT: f64 = 1e75;
 
 #[cfg(feature = "cplex")]
 impl Default for CplexProfile {
@@ -252,6 +414,20 @@ impl Default for CplexProfile {
             lp_method: CplexLpMethod::Automatic,
             solution_type: CplexSolutionType::Automatic,
             screen_output: false,
+            barrier_convergence_tolerance: 1e-8,
+            scaling: CplexScaling::Equilibration,
+            numerical_emphasis: false,
+            dual_presolve: CplexDualPresolve::Automatic,
+            aggregator: CplexAggregator::Automatic,
+            mip_emphasis: CplexMipEmphasis::Balanced,
+            mip_start_algorithm: CplexLpMethod::Automatic,
+            mip_node_algorithm: CplexNodeAlgorithm::Automatic,
+            probing: CplexProbing::Automatic,
+            integrality_tolerance: 1e-5,
+            mip_absolute_gap: 1e-6,
+            deterministic_time_limit: None,
+            tree_memory_limit: None,
+            work_memory: 2048.0,
         }
     }
 }
@@ -340,8 +516,13 @@ mod tests {
     #[test]
     #[cfg(feature = "cplex")]
     fn cplex_profile_defaults_are_cplex_defaults_but_deterministic() {
-        use super::{CplexLpMethod, CplexParallelMode, CplexProfile, CplexSolutionType};
+        use super::{
+            CplexAggregator, CplexDualPresolve, CplexLpMethod, CplexMipEmphasis,
+            CplexNodeAlgorithm, CplexParallelMode, CplexProbing, CplexProfile, CplexScaling,
+            CplexSolutionType,
+        };
 
+        // The defaults IBM documents for CPLEX 22.1.1.
         let profile = CplexProfile::default();
         assert_eq!(profile.threads, 0);
         assert_eq!(profile.parallel_mode, CplexParallelMode::Deterministic);
@@ -352,6 +533,20 @@ mod tests {
         assert_eq!(profile.lp_method, CplexLpMethod::Automatic);
         assert_eq!(profile.solution_type, CplexSolutionType::Automatic);
         assert!(!profile.screen_output);
+        assert_eq!(profile.barrier_convergence_tolerance, 1e-8);
+        assert_eq!(profile.scaling, CplexScaling::Equilibration);
+        assert!(!profile.numerical_emphasis);
+        assert_eq!(profile.dual_presolve, CplexDualPresolve::Automatic);
+        assert_eq!(profile.aggregator, CplexAggregator::Automatic);
+        assert_eq!(profile.mip_emphasis, CplexMipEmphasis::Balanced);
+        assert_eq!(profile.mip_start_algorithm, CplexLpMethod::Automatic);
+        assert_eq!(profile.mip_node_algorithm, CplexNodeAlgorithm::Automatic);
+        assert_eq!(profile.probing, CplexProbing::Automatic);
+        assert_eq!(profile.integrality_tolerance, 1e-5);
+        assert_eq!(profile.mip_absolute_gap, 1e-6);
+        assert_eq!(profile.deterministic_time_limit, None);
+        assert_eq!(profile.tree_memory_limit, None);
+        assert_eq!(profile.work_memory, 2048.0);
     }
 
     #[test]

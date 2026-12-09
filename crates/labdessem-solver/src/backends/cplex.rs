@@ -94,7 +94,7 @@ fn no_model() -> SolverError {
 
 /// Every parameter `profile` sets, in a fixed order. Destructuring makes a new field a compile
 /// error here until it is forwarded.
-fn settings(profile: &CplexProfile) -> [Setting; 9] {
+fn settings(profile: &CplexProfile) -> [Setting; 23] {
     let CplexProfile {
         threads,
         parallel_mode,
@@ -105,6 +105,20 @@ fn settings(profile: &CplexProfile) -> [Setting; 9] {
         lp_method,
         solution_type,
         screen_output,
+        barrier_convergence_tolerance,
+        scaling,
+        numerical_emphasis,
+        dual_presolve,
+        aggregator,
+        mip_emphasis,
+        mip_start_algorithm,
+        mip_node_algorithm,
+        probing,
+        integrality_tolerance,
+        mip_absolute_gap,
+        deterministic_time_limit,
+        tree_memory_limit,
+        work_memory,
     } = *profile;
     [
         Setting::Threads(threads),
@@ -116,6 +130,20 @@ fn settings(profile: &CplexProfile) -> [Setting; 9] {
         Setting::LpMethod(lp_method),
         Setting::SolutionType(solution_type),
         Setting::ScreenOutput(screen_output),
+        Setting::BarrierConvergenceTolerance(barrier_convergence_tolerance),
+        Setting::Scaling(scaling),
+        Setting::NumericalEmphasis(numerical_emphasis),
+        Setting::DualPresolve(dual_presolve),
+        Setting::Aggregator(aggregator),
+        Setting::MipEmphasis(mip_emphasis),
+        Setting::MipStartAlgorithm(mip_start_algorithm),
+        Setting::MipNodeAlgorithm(mip_node_algorithm),
+        Setting::Probing(probing),
+        Setting::IntegralityTolerance(integrality_tolerance),
+        Setting::MipAbsoluteGap(mip_absolute_gap),
+        Setting::DeterministicTimeLimit(deterministic_time_limit),
+        Setting::TreeMemoryLimit(tree_memory_limit),
+        Setting::WorkMemory(work_memory),
     ]
 }
 
@@ -461,10 +489,13 @@ impl SolverInterface for CplexSolver {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use std::num::NonZeroU32;
+
     use super::CplexSolver;
     use crate::{
-        CplexLpMethod, CplexParallelMode, CplexProfile, CplexSolutionType, LpMethod, LpTemplate,
-        SolverError, SolverInterface, VariableDomain,
+        CplexAggregator, CplexDualPresolve, CplexLpMethod, CplexMipEmphasis, CplexNodeAlgorithm,
+        CplexParallelMode, CplexProbing, CplexProfile, CplexScaling, CplexSolutionType, LpMethod,
+        LpTemplate, SolverError, SolverInterface, VariableDomain,
     };
 
     /// min x0 + x1 s.t. x0 + x1 >= 2, 0 <= x <= 10.
@@ -550,6 +581,20 @@ mod tests {
             lp_method: CplexLpMethod::Dual,
             solution_type: CplexSolutionType::Basic,
             screen_output: true,
+            barrier_convergence_tolerance: 1e-7,
+            scaling: CplexScaling::Aggressive,
+            numerical_emphasis: true,
+            dual_presolve: CplexDualPresolve::Off,
+            aggregator: CplexAggregator::Passes(NonZeroU32::new(3).unwrap()),
+            mip_emphasis: CplexMipEmphasis::HiddenFeasibility,
+            mip_start_algorithm: CplexLpMethod::Barrier,
+            mip_node_algorithm: CplexNodeAlgorithm::Primal,
+            probing: CplexProbing::Off,
+            integrality_tolerance: 1e-6,
+            mip_absolute_gap: 1e-3,
+            deterministic_time_limit: Some(1e6),
+            tree_memory_limit: Some(512.0),
+            work_memory: 1024.0,
         };
         let mut solver = CplexSolver::new().unwrap();
         solver.load_model(&small_lp());

@@ -5,6 +5,7 @@
 #include "cplex_wrapper.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -230,6 +231,22 @@ static int int_param_id(int param) {
         return CPXPARAM_Advance;
     case LDW_PARAM_SOLUTION_TYPE:
         return CPXPARAM_SolutionType;
+    case LDW_PARAM_SCALING:
+        return CPXPARAM_Read_Scale;
+    case LDW_PARAM_NUMERICAL_EMPHASIS:
+        return CPXPARAM_Emphasis_Numerical;
+    case LDW_PARAM_DUAL_PRESOLVE:
+        return CPXPARAM_Preprocessing_Dual;
+    case LDW_PARAM_AGGREGATOR:
+        return CPXPARAM_Preprocessing_Aggregator;
+    case LDW_PARAM_MIP_EMPHASIS:
+        return CPXPARAM_Emphasis_MIP;
+    case LDW_PARAM_MIP_START_ALGORITHM:
+        return CPXPARAM_MIP_Strategy_StartAlgorithm;
+    case LDW_PARAM_MIP_NODE_ALGORITHM:
+        return CPXPARAM_MIP_Strategy_SubAlgorithm;
+    case LDW_PARAM_PROBING:
+        return CPXPARAM_MIP_Strategy_Probe;
     default:
         return -1;
     }
@@ -244,9 +261,141 @@ static int double_param_id(int param) {
         return CPXPARAM_Simplex_Tolerances_Optimality;
     case LDW_PARAM_MIP_REL_GAP:
         return CPXPARAM_MIP_Tolerances_MIPGap;
+    case LDW_PARAM_BARRIER_CONVERGE_TOL:
+        return CPXPARAM_Barrier_ConvergeTol;
+    case LDW_PARAM_INTEGRALITY_TOL:
+        return CPXPARAM_MIP_Tolerances_Integrality;
+    case LDW_PARAM_MIP_ABS_GAP:
+        return CPXPARAM_MIP_Tolerances_AbsMIPGap;
+    case LDW_PARAM_DET_TIME_LIMIT:
+        return CPXPARAM_DetTimeLimit;
+    case LDW_PARAM_TREE_MEMORY_LIMIT:
+        return CPXPARAM_MIP_Limits_TreeMemory;
+    case LDW_PARAM_WORK_MEMORY:
+        return CPXPARAM_WorkMem;
     default:
         return -1;
     }
+}
+
+/* CPX_ALG_* of an LDW_LP_METHOD_* code. Returns 0 for an unknown code. */
+static int algorithm_to_cplex(int value, int *out) {
+    switch (value) {
+    case LDW_LP_METHOD_AUTOMATIC:
+        *out = CPX_ALG_AUTOMATIC;
+        return 1;
+    case LDW_LP_METHOD_PRIMAL:
+        *out = CPX_ALG_PRIMAL;
+        return 1;
+    case LDW_LP_METHOD_DUAL:
+        *out = CPX_ALG_DUAL;
+        return 1;
+    case LDW_LP_METHOD_NETWORK:
+        *out = CPX_ALG_NET;
+        return 1;
+    case LDW_LP_METHOD_BARRIER:
+        *out = CPX_ALG_BARRIER;
+        return 1;
+    case LDW_LP_METHOD_SIFTING:
+        *out = CPX_ALG_SIFTING;
+        return 1;
+    case LDW_LP_METHOD_CONCURRENT:
+        *out = CPX_ALG_CONCURRENT;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Inverse of algorithm_to_cplex. Returns 0 for a CPLEX value the wrapper has no code for. */
+static int algorithm_from_cplex(int value, int *out) {
+    switch (value) {
+    case CPX_ALG_AUTOMATIC:
+        *out = LDW_LP_METHOD_AUTOMATIC;
+        return 1;
+    case CPX_ALG_PRIMAL:
+        *out = LDW_LP_METHOD_PRIMAL;
+        return 1;
+    case CPX_ALG_DUAL:
+        *out = LDW_LP_METHOD_DUAL;
+        return 1;
+    case CPX_ALG_NET:
+        *out = LDW_LP_METHOD_NETWORK;
+        return 1;
+    case CPX_ALG_BARRIER:
+        *out = LDW_LP_METHOD_BARRIER;
+        return 1;
+    case CPX_ALG_SIFTING:
+        *out = LDW_LP_METHOD_SIFTING;
+        return 1;
+    case CPX_ALG_CONCURRENT:
+        *out = LDW_LP_METHOD_CONCURRENT;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* CPX_MIPEMPHASIS_* of an LDW_MIP_EMPHASIS_* code. Returns 0 for an unknown code. */
+static int mip_emphasis_to_cplex(int value, int *out) {
+    switch (value) {
+    case LDW_MIP_EMPHASIS_BALANCED:
+        *out = CPX_MIPEMPHASIS_BALANCED;
+        return 1;
+    case LDW_MIP_EMPHASIS_FEASIBILITY:
+        *out = CPX_MIPEMPHASIS_FEASIBILITY;
+        return 1;
+    case LDW_MIP_EMPHASIS_OPTIMALITY:
+        *out = CPX_MIPEMPHASIS_OPTIMALITY;
+        return 1;
+    case LDW_MIP_EMPHASIS_BEST_BOUND:
+        *out = CPX_MIPEMPHASIS_BESTBOUND;
+        return 1;
+    case LDW_MIP_EMPHASIS_HIDDEN_FEASIBILITY:
+        *out = CPX_MIPEMPHASIS_HIDDENFEAS;
+        return 1;
+    case LDW_MIP_EMPHASIS_HEURISTIC:
+        *out = CPX_MIPEMPHASIS_HEURISTIC;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Inverse of mip_emphasis_to_cplex. Returns 0 for a CPLEX value the wrapper has no code for. */
+static int mip_emphasis_from_cplex(int value, int *out) {
+    switch (value) {
+    case CPX_MIPEMPHASIS_BALANCED:
+        *out = LDW_MIP_EMPHASIS_BALANCED;
+        return 1;
+    case CPX_MIPEMPHASIS_FEASIBILITY:
+        *out = LDW_MIP_EMPHASIS_FEASIBILITY;
+        return 1;
+    case CPX_MIPEMPHASIS_OPTIMALITY:
+        *out = LDW_MIP_EMPHASIS_OPTIMALITY;
+        return 1;
+    case CPX_MIPEMPHASIS_BESTBOUND:
+        *out = LDW_MIP_EMPHASIS_BEST_BOUND;
+        return 1;
+    case CPX_MIPEMPHASIS_HIDDENFEAS:
+        *out = LDW_MIP_EMPHASIS_HIDDEN_FEASIBILITY;
+        return 1;
+    case CPX_MIPEMPHASIS_HEURISTIC:
+        *out = LDW_MIP_EMPHASIS_HEURISTIC;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* value itself when it lies in [low, high], for the parameters IBM documents by number only.
+ * Returns 0 outside. */
+static int in_range(int value, int low, int high, int *out) {
+    if (value < low || value > high) {
+        return 0;
+    }
+    *out = value;
+    return 1;
 }
 
 /* Translates a wrapper value of an int parameter into CPLEX's. Returns 0 for an unknown value. */
@@ -270,33 +419,23 @@ static int int_value_to_cplex(int param, int value, int *out) {
             return 0;
         }
     case LDW_PARAM_LP_METHOD:
-        switch (value) {
-        case LDW_LP_METHOD_AUTOMATIC:
-            *out = CPX_ALG_AUTOMATIC;
-            return 1;
-        case LDW_LP_METHOD_PRIMAL:
-            *out = CPX_ALG_PRIMAL;
-            return 1;
-        case LDW_LP_METHOD_DUAL:
-            *out = CPX_ALG_DUAL;
-            return 1;
-        case LDW_LP_METHOD_NETWORK:
-            *out = CPX_ALG_NET;
-            return 1;
-        case LDW_LP_METHOD_BARRIER:
-            *out = CPX_ALG_BARRIER;
-            return 1;
-        case LDW_LP_METHOD_SIFTING:
-            *out = CPX_ALG_SIFTING;
-            return 1;
-        case LDW_LP_METHOD_CONCURRENT:
-            *out = CPX_ALG_CONCURRENT;
-            return 1;
-        default:
-            return 0;
-        }
+    case LDW_PARAM_MIP_START_ALGORITHM:
+        return algorithm_to_cplex(value, out);
+    case LDW_PARAM_MIP_NODE_ALGORITHM:
+        /* The concurrent optimizer does not solve node relaxations. */
+        return value != LDW_LP_METHOD_CONCURRENT && algorithm_to_cplex(value, out);
+    case LDW_PARAM_MIP_EMPHASIS:
+        return mip_emphasis_to_cplex(value, out);
+    case LDW_PARAM_SCALING:
+    case LDW_PARAM_DUAL_PRESOLVE:
+        return in_range(value, -1, 1, out);
+    case LDW_PARAM_PROBING:
+        return in_range(value, -1, 3, out);
+    case LDW_PARAM_AGGREGATOR:
+        return in_range(value, -1, INT_MAX, out);
     case LDW_PARAM_PRESOLVE:
     case LDW_PARAM_SCREEN_OUTPUT:
+    case LDW_PARAM_NUMERICAL_EMPHASIS:
         if (value != 0 && value != 1) {
             return 0;
         }
@@ -350,33 +489,21 @@ static int int_value_from_cplex(int param, int value, int *out) {
             return 0;
         }
     case LDW_PARAM_LP_METHOD:
-        switch (value) {
-        case CPX_ALG_AUTOMATIC:
-            *out = LDW_LP_METHOD_AUTOMATIC;
-            return 1;
-        case CPX_ALG_PRIMAL:
-            *out = LDW_LP_METHOD_PRIMAL;
-            return 1;
-        case CPX_ALG_DUAL:
-            *out = LDW_LP_METHOD_DUAL;
-            return 1;
-        case CPX_ALG_NET:
-            *out = LDW_LP_METHOD_NETWORK;
-            return 1;
-        case CPX_ALG_BARRIER:
-            *out = LDW_LP_METHOD_BARRIER;
-            return 1;
-        case CPX_ALG_SIFTING:
-            *out = LDW_LP_METHOD_SIFTING;
-            return 1;
-        case CPX_ALG_CONCURRENT:
-            *out = LDW_LP_METHOD_CONCURRENT;
-            return 1;
-        default:
-            return 0;
-        }
+    case LDW_PARAM_MIP_START_ALGORITHM:
+    case LDW_PARAM_MIP_NODE_ALGORITHM:
+        return algorithm_from_cplex(value, out);
+    case LDW_PARAM_MIP_EMPHASIS:
+        return mip_emphasis_from_cplex(value, out);
+    case LDW_PARAM_SCALING:
+    case LDW_PARAM_DUAL_PRESOLVE:
+        return in_range(value, -1, 1, out);
+    case LDW_PARAM_PROBING:
+        return in_range(value, -1, 3, out);
+    case LDW_PARAM_AGGREGATOR:
+        return in_range(value, -1, INT_MAX, out);
     case LDW_PARAM_PRESOLVE:
     case LDW_PARAM_SCREEN_OUTPUT:
+    case LDW_PARAM_NUMERICAL_EMPHASIS:
         *out = value == CPX_ON;
         return value == CPX_ON || value == CPX_OFF;
     case LDW_PARAM_ADVANCE:

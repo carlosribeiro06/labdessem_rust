@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The HiGHS binary writes no solver log, and its results do not change
   - Not yet run with CPLEX: step 1 of "Validate a CPLEX build" in the README checks it
 - `labdessem-solver`: `SolverInterface::log_note`, a line of the caller's for the solver log; `HighsSolver::for_run` and `CplexSolver::for_run`, which open the solver of a run with its log in the run's output directory; `LOG_FILE`, the name of that log (`None` for HiGHS)
+- `labdessem-solver`: `CplexProfile` gains the CPLEX options a large case may need, each forwarded to CPLEX and each at the default IBM documents for CPLEX 22.1.1, so no run changes
+  - LP: `barrier_convergence_tolerance` (1e-8), `scaling` (`CplexScaling`, equilibration), `numerical_emphasis` (off), `dual_presolve` (`CplexDualPresolve`, automatic)
+  - MIP: `mip_emphasis` (`CplexMipEmphasis`, balanced), `mip_start_algorithm` (`CplexLpMethod`, automatic), `mip_node_algorithm` (`CplexNodeAlgorithm`, automatic), `probing` (`CplexProbing`, automatic), `integrality_tolerance` (1e-5), `mip_absolute_gap` (1e-6)
+  - Both: `aggregator` (`CplexAggregator`, automatic), `deterministic_time_limit` and `tree_memory_limit` (`None`, no limit), `work_memory` (2048 MB)
+  - No field turns on CPLEX's memory emphasis or node files: with either, CPLEX may write the branch-and-cut tree to disk
+  - Not yet run with CPLEX: `every_profile_field_reaches_cplex` reads every field back from CPLEX and has to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -82,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now it fails to compile until it has the method
   - To migrate a backend that keeps no log, add `fn log_note(&mut self, _note: &str) {}`
 - `docs/design/future-cost-function.md` no longer says that `OPER_FCF.bin` is compatible with DECOMP/DESSEM cut files (audit NU-R04): it is a FlatBuffers layout of its own
+- **BREAKING**: `CplexProfile` has 14 new public fields
+  - Before: nine fields, so a struct literal that named all of them compiled
+  - Now such a literal fails to compile for the missing fields
+  - To migrate, end the literal with `..CplexProfile::default()`
 
 ## [0.13.0] - 2026-11-27
 
