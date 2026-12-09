@@ -4,6 +4,7 @@
  */
 #include "cplex_wrapper.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,10 @@ struct ldw_cplex {
     CPXLPptr lp;
     int error_code;
     char message[CPXMESSAGEBUFSIZE];
+    /* The file ldw_cplex_open_log opened, or NULL. */
+    FILE *log;
+    /* errno of the first failed write to the log, or 0. */
+    int log_errno;
 };
 
 /* Records a failed CPLEX call and returns LDW_ERR_CPLEX. */
@@ -519,7 +524,65 @@ void ldw_cplex_close(ldw_cplex *h) {
     if (h->env != NULL) {
         CPXcloseCPLEX(&h->env);
     }
+    /* After the environment: CPLEX may still send messages while it closes. */
+    if (h->log != NULL) {
+        fclose(h->log);
+    }
     free(h);
+}
+
+/* Records a failure of the log, with its reason, and returns LDW_ERR_LOG. */
+static int log_failed(ldw_cplex *h, int err) {
+    h->error_code = 0;
+    snprintf(h->message, sizeof h->message, "%s", strerror(err));
+    return LDW_ERR_LOG;
+}
+
+/* Appends text to the log and flushes it. The first failure stops later writes. */
+static void write_log(ldw_cplex *h, const char *text) {
+    if (h->log == NULL || h->log_errno != 0) {
+        return;
+    }
+    errno = 0;
+    if (fputs(text, h->log) == EOF || fflush(h->log) == EOF) {
+        h->log_errno = errno != 0 ? errno : EIO;
+    }
+}
+
+/* The message destination of every CPLEX channel. */
+static void CPXPUBLIC log_message(void *handle, const char *message) {
+    write_log((ldw_cplex *)handle, message);
+}
+
+int ldw_cplex_open_log(ldw_cplex *h, const char *path) {
+    CPXCHANNELptr channels[4];
+    int status;
+    int i;
+
+    h->log = fopen(path, "w");
+    if (h->log == NULL) {
+        return log_failed(h, errno);
+    }
+    status = CPXgetchannels(h->env, &channels[0], &channels[1], &channels[2], &channels[3]);
+    if (status) {
+        return fail(h, status, "CPXgetchannels");
+    }
+    for (i = 0; i < 4; ++i) {
+        status = CPXaddfuncdest(h->env, channels[i], h, log_message);
+        if (status) {
+            return fail(h, status, "CPXaddfuncdest");
+        }
+    }
+    return LDW_OK;
+}
+
+void ldw_cplex_log_note(ldw_cplex *h, const char *line) {
+    write_log(h, line);
+    write_log(h, "\n");
+}
+
+int ldw_cplex_log_status(ldw_cplex *h) {
+    return h->log_errno != 0 ? log_failed(h, h->log_errno) : LDW_OK;
 }
 
 int ldw_cplex_error_code(const ldw_cplex *h) {

@@ -44,6 +44,8 @@ enum {
     LDW_ERR_PARAM = 5,
     /* The counts passed to a read differ from the problem's column or row count. */
     LDW_ERR_DIMENSIONS = 6,
+    /* The log could not be created or written: ldw_cplex_message gives the reason (strerror). */
+    LDW_ERR_LOG = 7,
 };
 
 /* Outcome of ldw_cplex_optimize, from the CPLEX solution status. */
@@ -117,8 +119,25 @@ void ldw_cplex_version(int *version, int *release, int *modification, int *fix);
  */
 int ldw_cplex_open(ldw_cplex **out);
 
-/* Frees the problem, closes the environment and frees the handle. Accepts NULL. */
+/* Frees the problem, closes the environment, closes the log and frees the handle. Accepts NULL. */
 void ldw_cplex_close(ldw_cplex *h);
+
+/*
+ * Creates (or truncates) the text file at path and, from now on, writes there every message of
+ * CPLEX's four channels (results, warning, error, log), each one flushed as it arrives, so that
+ * the file follows the run. LDW_ERR_LOG when the file cannot be created; LDW_ERR_CPLEX when CPLEX
+ * refuses the message destination. Call it at most once per handle.
+ */
+int ldw_cplex_open_log(ldw_cplex *h, const char *path);
+
+/* Writes line and a newline to the log, flushed. Does nothing without a log. */
+void ldw_cplex_log_note(ldw_cplex *h, const char *line);
+
+/*
+ * LDW_OK while every write to the log has succeeded, or without a log. After a failed write,
+ * the log gets nothing more and this returns LDW_ERR_LOG, with the first failure's reason.
+ */
+int ldw_cplex_log_status(ldw_cplex *h);
 
 /* CPLEX error code of the last LDW_ERR_CPLEX, or 0. */
 int ldw_cplex_error_code(const ldw_cplex *h);

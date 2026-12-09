@@ -513,6 +513,8 @@ mod tests {
             self.inner.set_col_bounds(indices, lower, upper);
         }
 
+        fn log_note(&mut self, _note: &str) {}
+
         fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
             self.solves.push(RecordedSolve {
                 profile: self.applied,

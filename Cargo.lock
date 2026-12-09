@@ -795,6 +795,7 @@ dependencies = [
  "good_lp",
  "labdessem-io",
  "labdessem-model",
+ "tempfile",
 ]
 
 [[package]]

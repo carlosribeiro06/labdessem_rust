@@ -48,6 +48,12 @@ pub trait SolverInterface: Send {
     /// - Any index >= current column count
     fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]);
 
+    /// Write `note`, one line of the caller's, to the backend's own log, so that the log names
+    /// the solve its next lines belong to. A backend that keeps no log ignores it; one that keeps
+    /// a log says so in its type documentation, and a log it could not write fails the next
+    /// `solve` with `Io`.
+    fn log_note(&mut self, note: &str);
+
     /// Solve the loaded model (minimization), cold or from a basis.
     ///
     /// Returns a view borrowing solver-internal buffers. The view is valid
@@ -87,6 +93,7 @@ pub trait SolverInterface: Send {
     /// - `InternalError`: Unexpected solver error, or a model the backend could not load or
     ///   patch
     /// - `BasisRowCountMismatch` / `BasisInconsistent`: see `basis` above
+    /// - `Io`: the backend's log could not be written (see `log_note`)
     fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError>;
 
     /// Extract current basis into caller-owned buffer.
@@ -174,6 +181,8 @@ mod tests {
                 assert!(idx < self.num_cols, "column index out of range");
             }
         }
+
+        fn log_note(&mut self, _note: &str) {}
 
         fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
             self.stats.solve_count += 1;

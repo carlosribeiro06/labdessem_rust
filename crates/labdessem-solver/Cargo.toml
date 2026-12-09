@@ -25,6 +25,7 @@ good_lp = { version = "1.15", default-features = false, features = ["highs"], op
 
 [dev-dependencies]
 labdessem-io = { path = "../labdessem-io" }
+tempfile = "3"
 
 [build-dependencies]
 cc = "1.2"

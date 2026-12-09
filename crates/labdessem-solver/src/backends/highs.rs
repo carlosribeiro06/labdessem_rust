@@ -1,5 +1,6 @@
 //! `HiGHS` solver backend via `good_lp`.
 
+use std::path::Path;
 use std::time::Instant;
 
 use good_lp::{
@@ -25,6 +26,8 @@ type ConstraintRef = good_lp::constraint::ConstraintReference;
 /// a row with two different finite bounds keeps only its upper bound; a row with no finite bound
 /// is left out, which shifts the duals of the rows after it; a binary column ignores its bounds;
 /// iteration counts and reduced costs are reported as zero.
+///
+/// It keeps no log of its own: [`HighsSolver::LOG_FILE`] is `None` and `log_note` writes nothing.
 pub struct HighsSolver {
     /// `good_lp` variables (rebuilt on `load_model`)
     variables: Vec<Variable>,
@@ -88,6 +91,20 @@ impl HighsSolver {
     /// `good_lp` does not expose the `HiGHS` version.
     pub fn version() -> Option<String> {
         None
+    }
+
+    /// The file a run's solver log goes to in the run's output directory: `None`, because
+    /// [`HighsSolver::for_run`] writes no log.
+    pub const LOG_FILE: Option<&'static str> = None;
+
+    /// Creates the solver of a run whose outputs go to `output_dir`. `HiGHS` writes no log there,
+    /// so this is [`HighsSolver::new`].
+    ///
+    /// # Errors
+    ///
+    /// As [`HighsSolver::new`].
+    pub fn for_run(_output_dir: &Path) -> Result<Self, SolverError> {
+        Self::new()
     }
 
     /// Creates a new `HiGHS` solver with default profile.
@@ -376,6 +393,8 @@ impl SolverInterface for HighsSolver {
         }
     }
 
+    fn log_note(&mut self, _note: &str) {}
+
     fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
         self.statistics.solve_count += 1;
 
@@ -476,6 +495,21 @@ mod tests {
     fn highs_solver_new() {
         let solver = HighsSolver::new().expect("should create solver");
         assert_eq!(solver.name(), "HiGHS");
+    }
+
+    #[test]
+    fn a_highs_run_writes_no_log() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut solver = HighsSolver::for_run(dir.path()).expect("should create solver");
+        solver.log_note("==== labdessem: LP #01 ====");
+        solver.load_model(&simple_bounded_lp());
+        solver.solve(None).expect("bounded LP solves");
+
+        assert_eq!(HighsSolver::LOG_FILE, None);
+        let entries = std::fs::read_dir(dir.path())
+            .expect("read temp dir")
+            .count();
+        assert_eq!(entries, 0);
     }
 
     #[test]

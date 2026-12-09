@@ -1,5 +1,6 @@
 //! CPLEX solver backend through the C wrapper in `csrc/` (see `crate::cplex_ffi`).
 
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::cplex_ffi::{self, CplexHandle, FfiError, Optimized, Outcome, Setting};
@@ -32,6 +33,11 @@ use crate::{
 ///   an LP solve are its simplex iterations (`CPXgetitcnt`, which after the barrier counts the
 ///   crossover's) plus its barrier iterations (`CPXgetbaritcnt`); those of a MIP solve are
 ///   `CPXgetmipitcnt`. A presolve retry adds its own.
+/// - **Log.** [`CplexSolver::for_run`] sends CPLEX's whole log (its results, warning, error and
+///   log channels) to [`CplexSolver::LOG_FILE`] in the run's output directory, each message
+///   written and flushed as it arrives, so the file follows the run; `log_note` writes the
+///   caller's lines among them. [`CplexSolver::new`] keeps no log. Once a write to the log
+///   fails, every later `solve` returns `Io` naming the file.
 /// - **Errors outside `solve`.** `load_model`, `add_rows`, `set_row_bounds` and `set_col_bounds`
 ///   cannot return an error. When CPLEX rejects one (or a row's bounds admit no value), the
 ///   resident model is no longer the caller's: every later `solve` returns that error, until a
@@ -59,13 +65,24 @@ pub struct CplexSolver {
     last_iterations: u64,
     last_solve_time: f64,
     statistics: SolverStatistics,
+    /// The file [`CplexSolver::for_run`] sends CPLEX's log to; `None` without a log.
+    log_path: Option<PathBuf>,
 }
+
+/// File name of the log [`CplexSolver::for_run`] writes.
+const LOG_FILE_NAME: &str = "cplex.log";
 
 fn internal(error: FfiError) -> SolverError {
     SolverError::InternalError {
         message: error.message,
         error_code: error.code,
     }
+}
+
+/// A log at `path` that cannot be created or written, for the reason the wrapper gives.
+fn log_failure(path: Option<&Path>, error: &FfiError) -> SolverError {
+    let path = path.map_or_else(String::new, |path| format!(" {}", path.display()));
+    SolverError::Io(format!("CPLEX log{path}: {}", error.message))
 }
 
 fn no_model() -> SolverError {
@@ -106,6 +123,33 @@ impl CplexSolver {
     /// Backend name, as [`SolverInterface::name`] returns it.
     pub const NAME: &'static str = "CPLEX";
 
+    /// The file a run's solver log goes to in the run's output directory.
+    pub const LOG_FILE: Option<&'static str> = Some(LOG_FILE_NAME);
+
+    /// Opens CPLEX, as [`CplexSolver::new`], for a run whose outputs go to `output_dir`, and
+    /// sends its log to [`CplexSolver::LOG_FILE`] there, created or truncated.
+    ///
+    /// # Errors
+    ///
+    /// As [`CplexSolver::new`], and `Io` naming the log file when it cannot be created.
+    pub fn for_run(output_dir: &Path) -> Result<Self, SolverError> {
+        let mut solver = Self::new()?;
+        let path = output_dir.join(LOG_FILE_NAME);
+        solver
+            .handle
+            .open_log(&path)
+            .map_err(|error| log_failure(Some(&path), &error))?;
+        solver.log_path = Some(path);
+        Ok(solver)
+    }
+
+    /// `Io` naming the log once a write to it has failed.
+    fn check_log(&mut self) -> Result<(), SolverError> {
+        self.handle
+            .log_status()
+            .map_err(|error| log_failure(self.log_path.as_deref(), &error))
+    }
+
     /// Opens a CPLEX environment (checking out a license) with the default profile.
     ///
     /// # Errors
@@ -130,6 +174,7 @@ impl CplexSolver {
             last_iterations: 0,
             last_solve_time: 0.0,
             statistics: SolverStatistics::default(),
+            log_path: None,
         })
     }
 
@@ -211,6 +256,7 @@ impl CplexSolver {
 
     /// Solves the resident model into the solution buffers.
     fn solve_resident(&mut self, basis: Option<&Basis>) -> Result<(), SolverError> {
+        self.check_log()?;
         if let Some(error) = &self.model_error {
             return Err(error.clone());
         }
@@ -227,6 +273,7 @@ impl CplexSolver {
         }
         self.last_iterations = iterations;
         self.statistics.total_iterations += iterations;
+        self.check_log()?;
 
         match run.outcome {
             Outcome::Optimal => {}
@@ -350,6 +397,11 @@ impl SolverInterface for CplexSolver {
         }
     }
 
+    /// Writes `note` to the log [`CplexSolver::for_run`] opened, or nothing without one.
+    fn log_note(&mut self, note: &str) {
+        self.handle.log_note(note);
+    }
+
     /// Solves the resident model. On an LP solved by the barrier (`lp_method` `Barrier`), a
     /// `basis` of the model's size is ignored: the barrier does not start from a basis, so the
     /// solve is cold and `basis_offered` does not count it.
@@ -431,6 +483,46 @@ mod tests {
             row_upper: vec![f64::INFINITY],
             col_domains: vec![VariableDomain::Continuous; 2],
         }
+    }
+
+    #[test]
+    fn a_run_writes_the_cplex_log_as_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut solver = CplexSolver::for_run(dir.path()).unwrap();
+        let note = "==== labdessem: LP #01 ====";
+        solver.log_note(note);
+        solver.load_model(&small_lp());
+        solver.solve(None).unwrap();
+
+        // Read while the solver is still open: what CPLEX wrote is on disk already.
+        let log = std::fs::read_to_string(dir.path().join("cplex.log")).unwrap();
+        let (_, after_note) = log
+            .split_once(&format!("{note}\n"))
+            .unwrap_or_else(|| panic!("the note is not a line of the log:\n{log}"));
+        assert!(
+            !after_note.trim().is_empty(),
+            "CPLEX wrote nothing after the note:\n{log}"
+        );
+        drop(solver);
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_created_fails_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let Err(SolverError::Io(message)) = CplexSolver::for_run(&missing) else {
+            panic!("a log in a missing directory must fail with Io");
+        };
+        let log = missing.join("cplex.log");
+        assert!(message.contains(&log.display().to_string()), "{message}");
+    }
+
+    #[test]
+    fn a_solver_without_a_log_takes_notes_and_writes_nothing() {
+        let mut solver = CplexSolver::new().unwrap();
+        solver.log_note("==== labdessem: LP #01 ====");
+        solver.load_model(&small_lp());
+        assert!((solver.solve(None).unwrap().objective - 2.0).abs() < 1e-9);
     }
 
     #[test]

@@ -15,7 +15,8 @@
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
-use std::ffi::{CStr, c_char, c_int, c_longlong};
+use std::ffi::{CStr, CString, c_char, c_int, c_longlong};
+use std::path::Path;
 use std::ptr::{self, NonNull};
 
 use crate::profile::{CplexLpMethod, CplexParallelMode, CplexSolutionType};
@@ -93,6 +94,9 @@ unsafe extern "C" {
     );
     fn ldw_cplex_open(out: *mut *mut RawHandle) -> c_int;
     fn ldw_cplex_close(h: *mut RawHandle);
+    fn ldw_cplex_open_log(h: *mut RawHandle, path: *const c_char) -> c_int;
+    fn ldw_cplex_log_note(h: *mut RawHandle, line: *const c_char);
+    fn ldw_cplex_log_status(h: *mut RawHandle) -> c_int;
     fn ldw_cplex_error_code(h: *const RawHandle) -> c_int;
     fn ldw_cplex_message(h: *const RawHandle) -> *const c_char;
     fn ldw_cplex_set_int(h: *mut RawHandle, param: c_int, value: c_int) -> c_int;
@@ -284,6 +288,8 @@ struct Scratch {
     chars: [Vec<c_char>; 2],
     doubles: [Vec<f64>; 4],
     flags: Vec<u8>,
+    /// A note for the log, NUL-terminated.
+    text: Vec<u8>,
     /// The matrix of a model or row batch with repeated entries summed, which CPLEX requires.
     merge: MergeBuffers,
 }
@@ -410,6 +416,40 @@ impl CplexHandle {
         };
         handle.check(rc)?;
         Ok(handle)
+    }
+
+    /// Sends every CPLEX message from now on to the file at `path`, created or truncated, each
+    /// one written and flushed as it arrives. The error gives the reason, not the path.
+    pub(crate) fn open_log(&mut self, path: &Path) -> Result<(), FfiError> {
+        let c_path = CString::new(path.as_os_str().as_encoded_bytes())
+            .map_err(|_| FfiError::new("the path holds a NUL byte".to_string()))?;
+        // SAFETY: live, exclusively borrowed handle; `c_path` is NUL-terminated and outlives the
+        // call, and the wrapper keeps its own copy of it.
+        let rc = unsafe { ldw_cplex_open_log(self.raw.as_ptr(), c_path.as_ptr()) };
+        self.check(rc)
+    }
+
+    /// Writes `note` and a newline to the log, flushed, or nothing without a log. A NUL byte
+    /// ends the note there. A failed write shows in the next [`CplexHandle::log_status`].
+    pub(crate) fn log_note(&mut self, note: &str) {
+        let text = &mut self.scratch.text;
+        text.clear();
+        text.extend_from_slice(note.as_bytes());
+        text.push(0);
+        let Ok(line) = CStr::from_bytes_until_nul(text) else {
+            return;
+        };
+        // SAFETY: live, exclusively borrowed handle; `line` is NUL-terminated and outlives the
+        // call, which only reads it.
+        unsafe { ldw_cplex_log_note(self.raw.as_ptr(), line.as_ptr()) };
+    }
+
+    /// `Ok` while every write to the log has succeeded, or without a log; after a failed one,
+    /// the reason of the first failure.
+    pub(crate) fn log_status(&mut self) -> Result<(), FfiError> {
+        // SAFETY: live, exclusively borrowed handle.
+        let rc = unsafe { ldw_cplex_log_status(self.raw.as_ptr()) };
+        self.check(rc)
     }
 
     /// `Ok` for `LDW_OK`; otherwise the wrapper's message, with CPLEX's code for `LDW_ERR_CPLEX`.
