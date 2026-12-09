@@ -50,6 +50,8 @@ mod code {
     pub(super) const OUTCOME_TIME_LIMIT: c_int = 6;
     pub(super) const OUTCOME_NOT_SOLVED: c_int = 7;
     pub(super) const OUTCOME_UNKNOWN: c_int = 8;
+    pub(super) const OUTCOME_DET_TIME_LIMIT: c_int = 9;
+    pub(super) const OUTCOME_TREE_MEMORY_LIMIT: c_int = 10;
 
     pub(super) const BASIS_LOWER: c_int = 0;
     pub(super) const BASIS_BASIC: c_int = 1;
@@ -283,6 +285,10 @@ pub(crate) enum Outcome {
     Numerical,
     IterationLimit,
     TimeLimit,
+    /// The deterministic time limit stopped the solve.
+    DeterministicTimeLimit,
+    /// The tree memory limit stopped the MIP solve.
+    TreeMemoryLimit,
     /// A known status that stops short of an answer (aborts, limits labdessem does not set,
     /// CPLEX failures, feasible but not proved optimal).
     NotSolved,
@@ -474,6 +480,8 @@ fn outcome_from_code(outcome: c_int) -> Result<Outcome, FfiError> {
         code::OUTCOME_NUMERICAL => Ok(Outcome::Numerical),
         code::OUTCOME_ITERATION_LIMIT => Ok(Outcome::IterationLimit),
         code::OUTCOME_TIME_LIMIT => Ok(Outcome::TimeLimit),
+        code::OUTCOME_DET_TIME_LIMIT => Ok(Outcome::DeterministicTimeLimit),
+        code::OUTCOME_TREE_MEMORY_LIMIT => Ok(Outcome::TreeMemoryLimit),
         code::OUTCOME_NOT_SOLVED => Ok(Outcome::NotSolved),
         code::OUTCOME_UNKNOWN => Ok(Outcome::Unknown),
         other => Err(FfiError::new(format!(
@@ -1254,6 +1262,11 @@ mod tests {
             ("LDW_OUTCOME_TIME_LIMIT", code::OUTCOME_TIME_LIMIT),
             ("LDW_OUTCOME_NOT_SOLVED", code::OUTCOME_NOT_SOLVED),
             ("LDW_OUTCOME_UNKNOWN", code::OUTCOME_UNKNOWN),
+            ("LDW_OUTCOME_DET_TIME_LIMIT", code::OUTCOME_DET_TIME_LIMIT),
+            (
+                "LDW_OUTCOME_TREE_MEMORY_LIMIT",
+                code::OUTCOME_TREE_MEMORY_LIMIT,
+            ),
             ("LDW_BASIS_LOWER", code::BASIS_LOWER),
             ("LDW_BASIS_BASIC", code::BASIS_BASIC),
             ("LDW_BASIS_UPPER", code::BASIS_UPPER),

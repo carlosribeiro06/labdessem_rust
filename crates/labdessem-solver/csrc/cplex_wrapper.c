@@ -176,16 +176,14 @@ static int classify_status(int status) {
     case CPX_STAT_ABORT_TIME_LIM:
     case CPXMIP_TIME_LIM_FEAS:
     case CPXMIP_TIME_LIM_INFEAS:
-#ifdef CPX_STAT_ABORT_DETTIME_LIM
-    case CPX_STAT_ABORT_DETTIME_LIM:
-#endif
-#ifdef CPXMIP_DETTIME_LIM_FEAS
-    case CPXMIP_DETTIME_LIM_FEAS:
-#endif
-#ifdef CPXMIP_DETTIME_LIM_INFEAS
-    case CPXMIP_DETTIME_LIM_INFEAS:
-#endif
         return LDW_OUTCOME_TIME_LIMIT;
+    case CPX_STAT_ABORT_DETTIME_LIM:
+    case CPXMIP_DETTIME_LIM_FEAS:
+    case CPXMIP_DETTIME_LIM_INFEAS:
+        return LDW_OUTCOME_DET_TIME_LIMIT;
+    case CPXMIP_MEM_LIM_FEAS:
+    case CPXMIP_MEM_LIM_INFEAS:
+        return LDW_OUTCOME_TREE_MEMORY_LIMIT;
     case CPX_STAT_ABORT_OBJ_LIM:
     case CPX_STAT_ABORT_PRIM_OBJ_LIM:
     case CPX_STAT_ABORT_DUAL_OBJ_LIM:
@@ -202,8 +200,6 @@ static int classify_status(int status) {
     case CPXMIP_NODE_LIM_INFEAS:
     case CPXMIP_FAIL_FEAS:
     case CPXMIP_FAIL_INFEAS:
-    case CPXMIP_MEM_LIM_FEAS:
-    case CPXMIP_MEM_LIM_INFEAS:
     case CPXMIP_ABORT_FEAS:
     case CPXMIP_ABORT_INFEAS:
     case CPXMIP_FAIL_FEAS_NO_TREE:

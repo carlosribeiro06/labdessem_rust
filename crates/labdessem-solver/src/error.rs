@@ -25,6 +25,19 @@ pub enum SolverError {
         elapsed_seconds: f64,
     },
 
+    /// The solve reached its deterministic time limit, a limit on the work done that stops it
+    /// at the same point on every run.
+    DeterministicTimeLimitExceeded {
+        /// The limit, in the solver's deterministic ticks.
+        limit_ticks: f64,
+    },
+
+    /// The branch-and-cut tree of a MIP solve reached its memory limit.
+    TreeMemoryLimitExceeded {
+        /// The limit, in megabytes.
+        limit_megabytes: f64,
+    },
+
     /// Simplex iteration limit exceeded.
     IterationLimit {
         /// Number of iterations performed.
@@ -72,6 +85,12 @@ impl fmt::Display for SolverError {
             }
             Self::TimeLimitExceeded { elapsed_seconds } => {
                 write!(f, "time limit exceeded after {elapsed_seconds:.2}s")
+            }
+            Self::DeterministicTimeLimitExceeded { limit_ticks } => {
+                write!(f, "deterministic time limit of {limit_ticks} ticks reached")
+            }
+            Self::TreeMemoryLimitExceeded { limit_megabytes } => {
+                write!(f, "tree memory limit of {limit_megabytes} MB reached")
             }
             Self::IterationLimit { iterations } => {
                 write!(f, "iteration limit exceeded after {iterations} iterations")
@@ -127,6 +146,23 @@ mod tests {
         let s = err.to_string();
         assert!(s.contains("numerical difficulty"));
         assert!(s.contains("scaling failed"));
+    }
+
+    #[test]
+    fn solver_error_display_deterministic_time_limit() {
+        let err = SolverError::DeterministicTimeLimitExceeded { limit_ticks: 5e5 };
+        assert_eq!(
+            err.to_string(),
+            "deterministic time limit of 500000 ticks reached"
+        );
+    }
+
+    #[test]
+    fn solver_error_display_tree_memory_limit() {
+        let err = SolverError::TreeMemoryLimitExceeded {
+            limit_megabytes: 512.0,
+        };
+        assert_eq!(err.to_string(), "tree memory limit of 512 MB reached");
     }
 
     #[test]

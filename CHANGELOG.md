@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Both: `aggregator` (`CplexAggregator`, automatic), `deterministic_time_limit` and `tree_memory_limit` (`None`, no limit), `work_memory` (2048 MB)
   - No field turns on CPLEX's memory emphasis or node files: with either, CPLEX may write the branch-and-cut tree to disk
   - Not yet run with CPLEX: `every_profile_field_reaches_cplex` reads every field back from CPLEX and has to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
+- `labdessem-solver`: `SolverError::DeterministicTimeLimitExceeded` (with the limit in ticks) and `SolverError::TreeMemoryLimitExceeded` (with the limit in MB). The CPLEX backend returns them when `CplexProfile::deterministic_time_limit` or `CplexProfile::tree_memory_limit` stops a solve; before, the first would have been reported as `TimeLimitExceeded` and the second as `InternalError`. No profile set either limit, so no run changes
+  - Not yet run with CPLEX: `a_deterministic_time_limit_of_zero_stops_a_mip_with_its_own_error` has to pass on a machine with CPLEX
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -92,6 +94,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before: nine fields, so a struct literal that named all of them compiled
   - Now such a literal fails to compile for the missing fields
   - To migrate, end the literal with `..CplexProfile::default()`
+- **BREAKING**: `SolverError` has two new variants, `DeterministicTimeLimitExceeded` and `TreeMemoryLimitExceeded`
+  - Before: a `match` that listed every variant compiled
+  - Now it fails to compile for the two missing variants
+  - To migrate, add an arm for each, or a wildcard arm
 
 ## [0.13.0] - 2026-11-27
 

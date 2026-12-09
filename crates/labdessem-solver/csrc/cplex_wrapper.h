@@ -57,11 +57,15 @@ enum {
     LDW_OUTCOME_NUMERICAL = 4,
     LDW_OUTCOME_ITERATION_LIMIT = 5,
     LDW_OUTCOME_TIME_LIMIT = 6,
-    /* A known status that stops short of an answer: user abort, objective, node, memory or
-     * solution limits, CPLEX failures, feasible but not proved optimal. */
+    /* A known status that stops short of an answer: user abort, objective, node or solution
+     * limits, CPLEX failures, feasible but not proved optimal. */
     LDW_OUTCOME_NOT_SOLVED = 7,
     /* A status this wrapper does not know. */
     LDW_OUTCOME_UNKNOWN = 8,
+    /* The deterministic time limit (CPXPARAM_DetTimeLimit) stopped the solve. */
+    LDW_OUTCOME_DET_TIME_LIMIT = 9,
+    /* The tree memory limit (CPXPARAM_MIP_Limits_TreeMemory) stopped the MIP solve. */
+    LDW_OUTCOME_TREE_MEMORY_LIMIT = 10,
 };
 
 /* Basis codes (the BasisStatus discriminants). */

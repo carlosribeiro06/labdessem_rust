@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::cplex_ffi::{self, CplexHandle, FfiError, Optimized, Outcome, Setting};
+use crate::profile::CPLEX_NO_LIMIT;
 use crate::{
     Basis, BasisStatus, CplexLpMethod, CplexProfile, LpTemplate, RowBatch, SolutionView,
     SolverError, SolverInterface, SolverStatistics,
@@ -24,8 +25,9 @@ use crate::{
 /// - **Status.** Every CPLEX solution status maps to a result. `INForUNBD` (presolve could not
 ///   tell infeasible from unbounded) is solved once more with presolve off, counted in
 ///   `retry_count`; if CPLEX still cannot tell, the solve returns `Infeasible`, as the `HiGHS`
-///   backend does. A status CPLEX did not document when this was written becomes
-///   `InternalError` carrying its code.
+///   backend does. The deterministic time limit and the tree memory limit end a solve with
+///   their own errors (`DeterministicTimeLimitExceeded`, `TreeMemoryLimitExceeded`). A status
+///   CPLEX did not document when this was written becomes `InternalError` carrying its code.
 /// - **MIP.** A MIP has no duals: after one, `dual` and `reduced_costs` are all zero.
 /// - **Basis.** Only a basic solution (`CPXsolninfo`) has a basis for `get_basis`: a MIP's and
 ///   a barrier solution without crossover (`solution_type` `NonBasic`) have none.
@@ -303,35 +305,8 @@ impl CplexSolver {
         self.statistics.total_iterations += iterations;
         self.check_log()?;
 
-        match run.outcome {
-            Outcome::Optimal => {}
-            Outcome::Infeasible | Outcome::InfeasibleOrUnbounded => {
-                return Err(SolverError::Infeasible);
-            }
-            Outcome::Unbounded => return Err(SolverError::Unbounded),
-            Outcome::Numerical => {
-                return Err(SolverError::NumericalDifficulty {
-                    message: format!("CPLEX status {}: {}", run.status, run.status_text),
-                });
-            }
-            Outcome::IterationLimit => return Err(SolverError::IterationLimit { iterations }),
-            Outcome::TimeLimit => {
-                return Err(SolverError::TimeLimitExceeded {
-                    elapsed_seconds: self.last_solve_time,
-                });
-            }
-            Outcome::NotSolved => {
-                return Err(SolverError::InternalError {
-                    message: format!("CPLEX stopped without a solution: {}", run.status_text),
-                    error_code: Some(run.status),
-                });
-            }
-            Outcome::Unknown => {
-                return Err(SolverError::InternalError {
-                    message: format!("unrecognized CPLEX status: {}", run.status_text),
-                    error_code: Some(run.status),
-                });
-            }
+        if let Some(error) = outcome_error(&run, iterations, self.last_solve_time, &self.profile) {
+            return Err(error);
         }
 
         self.objective = self
@@ -354,6 +329,40 @@ impl CplexSolver {
         self.basis_available = !self.is_mip && run.basic;
         Ok(())
     }
+}
+
+/// The error an optimize run under `profile` ends with, or `None` when it is optimal.
+/// `iterations` and `elapsed_seconds` are the solve's, retry included.
+fn outcome_error(
+    run: &Optimized,
+    iterations: u64,
+    elapsed_seconds: f64,
+    profile: &CplexProfile,
+) -> Option<SolverError> {
+    Some(match run.outcome {
+        Outcome::Optimal => return None,
+        Outcome::Infeasible | Outcome::InfeasibleOrUnbounded => SolverError::Infeasible,
+        Outcome::Unbounded => SolverError::Unbounded,
+        Outcome::Numerical => SolverError::NumericalDifficulty {
+            message: format!("CPLEX status {}: {}", run.status, run.status_text),
+        },
+        Outcome::IterationLimit => SolverError::IterationLimit { iterations },
+        Outcome::TimeLimit => SolverError::TimeLimitExceeded { elapsed_seconds },
+        Outcome::DeterministicTimeLimit => SolverError::DeterministicTimeLimitExceeded {
+            limit_ticks: profile.deterministic_time_limit.unwrap_or(CPLEX_NO_LIMIT),
+        },
+        Outcome::TreeMemoryLimit => SolverError::TreeMemoryLimitExceeded {
+            limit_megabytes: profile.tree_memory_limit.unwrap_or(CPLEX_NO_LIMIT),
+        },
+        Outcome::NotSolved => SolverError::InternalError {
+            message: format!("CPLEX stopped without a solution: {}", run.status_text),
+            error_code: Some(run.status),
+        },
+        Outcome::Unknown => SolverError::InternalError {
+            message: format!("unrecognized CPLEX status: {}", run.status_text),
+            error_code: Some(run.status),
+        },
+    })
 }
 
 /// The iterations of one optimize run: its simplex iterations plus, for an LP, its barrier
@@ -491,7 +500,8 @@ mod tests {
 
     use std::num::NonZeroU32;
 
-    use super::CplexSolver;
+    use super::{CplexSolver, outcome_error};
+    use crate::cplex_ffi::{Optimized, Outcome};
     use crate::{
         CplexAggregator, CplexDualPresolve, CplexLpMethod, CplexMipEmphasis, CplexNodeAlgorithm,
         CplexParallelMode, CplexProbing, CplexProfile, CplexScaling, CplexSolutionType, LpMethod,
@@ -669,6 +679,61 @@ mod tests {
             assert!(solver.statistics().retry_count <= 1);
             assert_eq!(solver.handle.read_profile().unwrap(), profile);
         }
+    }
+
+    #[test]
+    fn each_limit_ends_a_solve_with_its_own_error() {
+        let profile = CplexProfile {
+            deterministic_time_limit: Some(5e5),
+            tree_memory_limit: Some(512.0),
+            ..CplexProfile::default()
+        };
+        let run = |outcome| Optimized {
+            outcome,
+            status: 0,
+            status_text: String::new(),
+            simplex_iterations: 0,
+            barrier_iterations: None,
+            basic: false,
+        };
+        let error = |outcome| outcome_error(&run(outcome), 7, 1.5, &profile);
+        match error(Outcome::DeterministicTimeLimit) {
+            Some(SolverError::DeterministicTimeLimitExceeded { limit_ticks }) => {
+                assert_eq!(limit_ticks, 5e5);
+            }
+            other => panic!("deterministic time limit gave {other:?}"),
+        }
+        match error(Outcome::TreeMemoryLimit) {
+            Some(SolverError::TreeMemoryLimitExceeded { limit_megabytes }) => {
+                assert_eq!(limit_megabytes, 512.0);
+            }
+            other => panic!("tree memory limit gave {other:?}"),
+        }
+        assert!(matches!(
+            error(Outcome::TimeLimit),
+            Some(SolverError::TimeLimitExceeded { .. })
+        ));
+        assert!(error(Outcome::Optimal).is_none());
+    }
+
+    #[test]
+    fn a_deterministic_time_limit_of_zero_stops_a_mip_with_its_own_error() {
+        // No work is allowed, so CPLEX stops at its first check of the limit, with status
+        // CPXMIP_DETTIME_LIM_INFEAS. Presolve is off so that it cannot solve the MIP outright.
+        let mut milp = small_lp();
+        milp.col_domains = vec![VariableDomain::Binary; 2];
+        milp.col_upper = vec![1.0; 2];
+        let mut solver = CplexSolver::new().unwrap();
+        solver.apply_profile(&CplexProfile {
+            deterministic_time_limit: Some(0.0),
+            presolve: false,
+            ..CplexProfile::default()
+        });
+        solver.load_model(&milp);
+        assert!(matches!(
+            solver.solve(None),
+            Err(SolverError::DeterministicTimeLimitExceeded { .. })
+        ));
     }
 
     #[test]
