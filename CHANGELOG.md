@@ -69,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - CPLEX supplies every field: ticks from `CPXgetdettime` around each optimize call, nodes from `CPXgetnodecnt`, and the gap from `CPXgetmiprelgap` when the MIP has an incumbent, even when a limit stopped it. A presolve retry adds its time, ticks, iterations and nodes
   - Not yet run with CPLEX: the CPLEX report tests have to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
 - `labdessem-simulation`: `IterativeSimulationResult::solves`, one `SolveRecord` per solve of the run in the order it ran, the solves with slacks and the max swallowing diagnosis included, and failed solves the run recovered from: stage, iteration, `SolveKind`, rows, columns, nonzeros and integer columns of the model as loaded into the solver, a status token (`OPTIMAL`, `INFEASIBLE`, `DETERMINISTIC_TIME_LIMIT`, ...) and the solver's `SolveReport`
+- Every run writes `RESULTADOS/estatisticas_solver.csv`, one row per solve in the order the solves ran (README, "Solver statistics"): stage, iteration, which solve of the step it was (`ETAPA`, `COM_FOLGAS`, `DIAGNOSTICO_ENGOLIMENTO_MAXIMO`), rows, columns, nonzeros and binary columns of the model sent to the solver, status, time, CPLEX deterministic ticks, simplex and barrier iterations, and the MILP's nodes and relative gap
+  - A value the solver does not supply is an empty cell, never 0. HiGHS fills the time only; CPLEX fills every column that applies
+  - It is not a result file: it holds times and changes from run to run. The result files do not change: with HiGHS every one of `examples/24Barras` with option 2 and network, option 1 and network, and option 1 without network is byte-identical apart from `TempoResolucaoSeg`
+  - A run that fails writes no result file, this one included
+  - Not yet run with CPLEX: step 3 of "Validate a CPLEX build" in the README checks the CPLEX columns
+- `labdessem-io`: `write_solver_statistics_csv` and `SOLVER_STATISTICS_FILE`, `SolveStatisticsDto`, `SolveKindLabel` and `OutputData::solves`
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -122,6 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before: a struct literal of `IterativeSimulationResult` outside the crate compiled
   - Now it fails to compile until it sets `solves`
   - To migrate, add `solves: Vec::new()`
+- **BREAKING**: `labdessem_io::output::OutputData` has a new public field, `solves: Vec<SolveStatisticsDto>`
+  - Before: a struct literal of `OutputData` that listed every field compiled
+  - Now it fails to compile until it sets `solves`
+  - To migrate, add `solves: Vec::new()`, or end the literal with `..OutputData::default()`
 
 ## [0.13.0] - 2026-11-27
 

@@ -3,12 +3,14 @@
 use labdessem_core::system::System;
 use labdessem_io::output::{
     AddedFlowCutLineDto, CmbRecordDto, IterationReportDto, IterationStageLabel, LineFlowResultDto,
-    NetworkInfeasibilityDto, OperationalLimitInfeasibilityDto, OutputData,
+    NetworkInfeasibilityDto, OperationalLimitInfeasibilityDto, OutputData, SolveKindLabel,
+    SolveStatisticsDto,
 };
 use labdessem_network::CmbRecord;
 use labdessem_simulation::{
     AddedFlowCutLineResult, IterationReport, IterationStage, IterativeSimulationResult,
-    LineFlowResult, NetworkInfeasibilityRecord, OperationalLimitInfeasibilityRecord,
+    LineFlowResult, NetworkInfeasibilityRecord, OperationalLimitInfeasibilityRecord, SolveKind,
+    SolveRecord,
 };
 
 /// Convert simulation results to output DTOs.
@@ -21,6 +23,7 @@ pub fn convert_to_output_data(system: &System, result: &IterativeSimulationResul
 
     OutputData {
         steps: result.steps.iter().map(convert_iteration_report).collect(),
+        solves: result.solves.iter().map(convert_solve_record).collect(),
         cmo_values,
         final_line_flows: result
             .final_line_flows
@@ -69,6 +72,34 @@ fn convert_iteration_report(report: &IterationReport) -> IterationReportDto {
         solution_status: report.solution_status.clone(),
         solve_time_seconds: report.solve_time.as_secs_f64(),
         violation_count: report.violation_count,
+    }
+}
+
+fn convert_solve_kind(kind: SolveKind) -> SolveKindLabel {
+    match kind {
+        SolveKind::Stage => SolveKindLabel::Stage,
+        SolveKind::WithSlacks => SolveKindLabel::WithSlacks,
+        SolveKind::MaxSwallowingDiagnosis => SolveKindLabel::MaxSwallowingDiagnosis,
+    }
+}
+
+fn convert_solve_record(record: &SolveRecord) -> SolveStatisticsDto {
+    let report = &record.report;
+    SolveStatisticsDto {
+        stage: convert_iteration_stage(record.stage),
+        iteration: record.iteration,
+        kind: convert_solve_kind(record.kind),
+        rows: record.rows,
+        columns: record.columns,
+        nonzeros: record.nonzeros,
+        integer_columns: record.integer_columns,
+        status: record.status,
+        solve_time_seconds: report.solve_time_seconds,
+        deterministic_ticks: report.deterministic_ticks,
+        simplex_iterations: report.simplex_iterations,
+        barrier_iterations: report.barrier_iterations,
+        mip_nodes: report.mip_nodes,
+        mip_relative_gap: report.mip_relative_gap,
     }
 }
 
@@ -168,5 +199,56 @@ mod tests {
             convert_iteration_stage(IterationStage::LinearProgrammingCalculateCmo),
             IterationStageLabel::LpCalcCmo
         );
+    }
+
+    #[test]
+    fn a_solve_record_keeps_every_field() {
+        let record = SolveRecord {
+            stage: IterationStage::MixedIntegerLinearProgramming,
+            iteration: 2,
+            kind: SolveKind::WithSlacks,
+            rows: 10,
+            columns: 20,
+            nonzeros: 30,
+            integer_columns: 4,
+            status: "OPTIMAL",
+            report: labdessem_solver::SolveReport {
+                solve_time_seconds: 1.5,
+                deterministic_ticks: Some(250.0),
+                simplex_iterations: Some(40),
+                barrier_iterations: None,
+                mip_nodes: Some(7),
+                mip_relative_gap: Some(0.002),
+            },
+        };
+        assert_eq!(
+            convert_solve_record(&record),
+            SolveStatisticsDto {
+                stage: IterationStageLabel::Milp,
+                iteration: 2,
+                kind: SolveKindLabel::WithSlacks,
+                rows: 10,
+                columns: 20,
+                nonzeros: 30,
+                integer_columns: 4,
+                status: "OPTIMAL",
+                solve_time_seconds: 1.5,
+                deterministic_ticks: Some(250.0),
+                simplex_iterations: Some(40),
+                barrier_iterations: None,
+                mip_nodes: Some(7),
+                mip_relative_gap: Some(0.002),
+            }
+        );
+        for (kind, label) in [
+            (SolveKind::Stage, SolveKindLabel::Stage),
+            (SolveKind::WithSlacks, SolveKindLabel::WithSlacks),
+            (
+                SolveKind::MaxSwallowingDiagnosis,
+                SolveKindLabel::MaxSwallowingDiagnosis,
+            ),
+        ] {
+            assert_eq!(convert_solve_kind(kind), label);
+        }
     }
 }

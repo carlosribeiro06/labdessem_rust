@@ -288,6 +288,7 @@ Current outputs include:
 - `resultado_elevatorias.csv`
 - `resultado_cmosist.csv`
 - `resultado_processo_iter.csv`
+- `estatisticas_solver.csv`: one row per solve, with the model's size and what the solver reported; it holds times, so it is not a result (see [Solver statistics](#solver-statistics))
 - `resultado_rest_lim.csv`
 - `resultado_inviabilidade_lim.csv`
 - `resultado_fcf_eco.csv` when `FCF = 1`
@@ -302,6 +303,27 @@ When network treatment is enabled, the run also writes:
 - `resultado_linhas_adicionadas.csv`
 - `resultado_inviabilidade_rede.csv`
 - `resultado_cmobar.csv` (nodal marginal costs per bus)
+
+### Solver statistics
+
+`estatisticas_solver.csv` has one row per solve, in the order the solves ran. Besides the solve of each step of `resultado_processo_iter.csv`, it lists the solves that step needed: a stage model that was infeasible and the solve with slacks after it, and the max swallowing diagnosis.
+
+| Column | Meaning |
+|---|---|
+| `Etapa`, `Iteracao` | The step of `resultado_processo_iter.csv` |
+| `Resolucao` | `ETAPA` (the stage's model), `COM_FOLGAS` (with slacks, after the stage's model was infeasible) or `DIAGNOSTICO_ENGOLIMENTO_MAXIMO` |
+| `NumeroRestricoes`, `NumeroVariaveis`, `NumeroVariaveisInteiras` | Rows, columns and binary columns of the model sent to the solver |
+| `NumeroNaoNulos` | Matrix entries as `labdessem` builds them: an entry the model lists twice counts twice, though the solver sums the two |
+| `StatusSolucao` | `OPTIMAL`, or how the solve failed: `INFEASIBLE`, `UNBOUNDED`, `NUMERICAL_DIFFICULTY`, `TIME_LIMIT`, `DETERMINISTIC_TIME_LIMIT`, `TREE_MEMORY_LIMIT`, `ITERATION_LIMIT`, `INTERNAL_ERROR`, ... |
+| `TempoResolucaoSeg` | Seconds the solver took. With HiGHS it includes building the problem |
+| `TempoDeterministicoTicks` | CPLEX's deterministic time, which does not depend on the machine's load |
+| `IteracoesSimplex` | Simplex iterations; in the `MILP`, those of the whole branch and bound. After the barrier, the crossover's |
+| `IteracoesBarreira` | Barrier iterations of an LP |
+| `NosMip`, `GapRelativoMip` | Branch-and-bound nodes of the `MILP`, and its relative gap when the solve ended (a fraction; empty without an integer solution) |
+
+- A cell is empty when the solver does not supply the value or it does not apply, never 0. HiGHS fills `TempoResolucaoSeg` only; CPLEX fills every column that applies.
+- The file holds times and changes from run to run: leave it out of any comparison of `RESULTADOS`.
+- A run that fails writes no result file, this one included. Its solves are in `RESULTADOS/cplex.log` with the CPLEX binary.
 
 ## Build and Run
 
@@ -610,6 +632,12 @@ Run these three steps in order on the machine with CPLEX, after the first build 
    | `TOL_MIP` | 1e-4 | `MILP`; the stages after it when the commitment differs | Both solvers stop a MILP when the relative gap to the best bound is below 1e-4 (HiGHS `mip_rel_gap`, CPLEX `CPXPARAM_MIP_Tolerances_MIPGap`), so each MILP objective can be up to 1e-4 from the optimum, and each solver can stop at a different commitment. |
 
    `$C/cplex.log` must hold a `==== labdessem:` line before each solve, each followed by CPLEX's own lines.
+
+   `$C/estatisticas_solver.csv` must fill, on every row, `TempoDeterministicoTicks` and `IteracoesSimplex`; on the LP rows `IteracoesBarreira`; on the `MILP` row `NosMip` and `GapRelativoMip`, the gap at most 1e-4:
+
+   ```bash
+   sed -n '/^Etapa;/,$p' "$C/estatisticas_solver.csv" | column -t -s';'
+   ```
 
 #### What to expect
 

@@ -35,6 +35,44 @@ pub struct IterationReportDto {
     pub violation_count: usize,
 }
 
+/// Which model of a stage iteration a solve was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolveKindLabel {
+    Stage,
+    WithSlacks,
+    MaxSwallowingDiagnosis,
+}
+
+impl SolveKindLabel {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Stage => "ETAPA",
+            Self::WithSlacks => "COM_FOLGAS",
+            Self::MaxSwallowingDiagnosis => "DIAGNOSTICO_ENGOLIMENTO_MAXIMO",
+        }
+    }
+}
+
+/// One solve of the run and what the solver reported about it; `None` where the solver
+/// supplies nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolveStatisticsDto {
+    pub stage: IterationStageLabel,
+    pub iteration: usize,
+    pub kind: SolveKindLabel,
+    pub rows: usize,
+    pub columns: usize,
+    pub nonzeros: usize,
+    pub integer_columns: usize,
+    pub status: &'static str,
+    pub solve_time_seconds: f64,
+    pub deterministic_ticks: Option<f64>,
+    pub simplex_iterations: Option<u64>,
+    pub barrier_iterations: Option<u64>,
+    pub mip_nodes: Option<u64>,
+    pub mip_relative_gap: Option<f64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct NetworkInfeasibilityDto {
     pub stage: IterationStageLabel,
@@ -91,6 +129,9 @@ pub struct CmbRecordDto {
 pub struct OutputData {
     /// Iteration reports from each solve step
     pub steps: Vec<IterationReportDto>,
+
+    /// Every solve of the run, in the order it ran
+    pub solves: Vec<SolveStatisticsDto>,
 
     /// Final line flows (network enabled only)
     pub final_line_flows: Vec<LineFlowResultDto>,

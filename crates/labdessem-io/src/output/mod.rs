@@ -14,6 +14,7 @@
 //! | [`write_renewable_csv`] | resultado_renovaveis.csv |
 //! | [`write_cmosist_csv`] | resultado_cmosist.csv |
 //! | [`write_process_iterations_csv`] | resultado_processo_iter.csv |
+//! | [`write_solver_statistics_csv`] | estatisticas_solver.csv |
 //! | [`write_operational_limits_csv`] | resultado_rest_lim.csv |
 //! | [`write_operational_limit_infeasibility_csv`] | resultado_inviabilidade_lim.csv |
 //! | [`write_future_cost_eco_csv`] | resultado_fcf_eco.csv |
@@ -33,6 +34,7 @@ pub mod orchestrator;
 pub mod process;
 pub mod pumping;
 pub mod renewable;
+pub mod solver_statistics;
 pub mod summary;
 pub mod thermal;
 pub mod types;
@@ -55,6 +57,7 @@ pub use orchestrator::write_all_results;
 pub use process::write_process_iterations_csv;
 pub use pumping::write_pumping_csv;
 pub use renewable::write_renewable_csv;
+pub use solver_statistics::{SOLVER_STATISTICS_FILE, write_solver_statistics_csv};
 pub use summary::{write_cmosist_csv, write_future_cost_eco_csv};
 pub use thermal::write_thermal_csv;
 pub use types::*;

@@ -12,7 +12,8 @@ use super::{
     types::OutputData, write_added_flow_cut_lines_csv, write_cmb_csv, write_cmosist_csv,
     write_future_cost_eco_csv, write_hydro_csv, write_network_csv, write_network_infeasibility_csv,
     write_operational_limit_infeasibility_csv, write_operational_limits_csv,
-    write_process_iterations_csv, write_pumping_csv, write_renewable_csv, write_thermal_csv,
+    write_process_iterations_csv, write_pumping_csv, write_renewable_csv,
+    write_solver_statistics_csv, write_thermal_csv,
 };
 
 /// Write all simulation results to CSV files.
@@ -60,6 +61,7 @@ pub fn write_all_results(
         output_dir,
     )?;
     write_process_iterations_csv(&data.steps, output_dir)?;
+    write_solver_statistics_csv(&data.solves, output_dir)?;
     write_operational_limits_csv(system, output_dir)?;
     write_operational_limit_infeasibility_csv(&data.operational_limit_infeasibilities, output_dir)?;
 
