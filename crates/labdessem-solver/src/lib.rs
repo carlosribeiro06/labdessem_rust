@@ -54,7 +54,7 @@ pub use profile::{
 };
 #[cfg(feature = "cplex")]
 pub use profile::{CplexParallelMode, CplexProfile, CplexSolutionType};
-pub use statistics::SolverStatistics;
+pub use statistics::{SolveReport, SolverStatistics};
 pub use trait_def::SolverInterface;
 pub use types::{Basis, LpSolution, LpTemplate, RowBatch, SolutionView, VariableDomain};
 

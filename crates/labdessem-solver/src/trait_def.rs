@@ -1,6 +1,8 @@
 //! Solver interface trait definition.
 
-use crate::{Basis, LpTemplate, RowBatch, SolutionView, SolverError, SolverStatistics};
+use crate::{
+    Basis, LpTemplate, RowBatch, SolutionView, SolveReport, SolverError, SolverStatistics,
+};
 
 /// Backend-agnostic interface for LP/MILP solvers.
 ///
@@ -109,6 +111,10 @@ pub trait SolverInterface: Send {
     /// Statistics are cumulative over the solver instance lifetime.
     fn statistics(&self) -> SolverStatistics;
 
+    /// What the backend reports about the last `solve` call, whether it returned `Ok` or `Err`;
+    /// [`SolveReport::default`] before the first. A backend documents which fields it supplies.
+    fn last_solve_report(&self) -> SolveReport;
+
     /// Return backend name (e.g., `"HiGHS"`).
     fn name(&self) -> &'static str;
 
@@ -211,6 +217,10 @@ mod tests {
 
         fn statistics(&self) -> SolverStatistics {
             self.stats.clone()
+        }
+
+        fn last_solve_report(&self) -> SolveReport {
+            SolveReport::default()
         }
 
         fn name(&self) -> &'static str {

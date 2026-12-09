@@ -226,10 +226,20 @@ int ldw_cplex_chg_col_bounds(ldw_cplex *h, int count, const int *indices, const 
  * LP, *simplex_iterations is CPXgetitcnt (the simplex iterations, or after the barrier the
  * crossover's) and *barrier_iterations CPXgetbaritcnt. *basic is 1 when the outcome is optimal and
  * the solution basic (CPXsolninfo reports CPX_BASIC_SOLN), so that ldw_cplex_get_basis can read
- * it, and 0 otherwise.
+ * it, and 0 otherwise. *deterministic_ticks is the deterministic time of the run: the difference
+ * of CPXgetdettime read before and after it.
  */
 int ldw_cplex_optimize(ldw_cplex *h, int is_mip, int *outcome, int *status,
-                       long long *simplex_iterations, long long *barrier_iterations, int *basic);
+                       long long *simplex_iterations, long long *barrier_iterations, int *basic,
+                       double *deterministic_ticks);
+
+/*
+ * The branch-and-bound progress of the last CPXmipopt, whatever its outcome: *nodes is
+ * CPXgetnodecnt. When the run left an incumbent (CPXsolninfo's solution type is not
+ * CPX_NO_SOLN), *has_gap is 1 and *gap is CPXgetmiprelgap; otherwise *has_gap is 0 and *gap is
+ * not written.
+ */
+int ldw_cplex_mip_progress(ldw_cplex *h, long long *nodes, int *has_gap, double *gap);
 
 /*
  * Reads the objective and x after an optimal outcome. num_cols and num_rows must equal the

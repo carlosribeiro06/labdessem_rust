@@ -197,6 +197,13 @@ unsafe extern "C" {
         simplex_iterations: *mut c_longlong,
         barrier_iterations: *mut c_longlong,
         basic: *mut c_int,
+        deterministic_ticks: *mut f64,
+    ) -> c_int;
+    fn ldw_cplex_mip_progress(
+        h: *mut RawHandle,
+        nodes: *mut c_longlong,
+        has_gap: *mut c_int,
+        gap: *mut f64,
     ) -> c_int;
     fn ldw_cplex_get_solution(
         h: *mut RawHandle,
@@ -313,6 +320,19 @@ pub(crate) struct Optimized {
     /// Whether the outcome is optimal and the solution basic (`CPXsolninfo`), so that it has a
     /// basis to read.
     pub(crate) basic: bool,
+    /// Deterministic time of this run, in ticks: the difference of `CPXgetdettime` around it.
+    pub(crate) deterministic_ticks: f64,
+    /// Branch-and-bound progress of a MIP run; `None` for an LP.
+    pub(crate) mip: Option<MipProgress>,
+}
+
+/// Where the branch and bound of one `CPXmipopt` run ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MipProgress {
+    /// Nodes processed (`CPXgetnodecnt`).
+    pub(crate) nodes: u64,
+    /// Relative gap of the incumbent (`CPXgetmiprelgap`); `None` without an incumbent.
+    pub(crate) relative_gap: Option<f64>,
 }
 
 /// Owns one CPLEX environment and one problem object, and the scratch arrays the wrapper fills.
@@ -356,6 +376,11 @@ fn c_count(n: usize, what: &str) -> Result<c_int, FfiError> {
             c_int::MAX
         ))
     })
+}
+
+/// A count CPLEX reported, which cannot be negative.
+fn count(what: &str, n: c_longlong) -> Result<u64, FfiError> {
+    u64::try_from(n).map_err(|_| FfiError::new(format!("CPLEX reported {n} {what}")))
 }
 
 /// Version of the CPLEX headers the wrapper was compiled against, as `V.R.M.F`.
@@ -1013,7 +1038,8 @@ impl CplexHandle {
     pub(crate) fn optimize(&mut self, is_mip: bool) -> Result<Optimized, FfiError> {
         let (mut outcome, mut status, mut basic): (c_int, c_int, c_int) = (0, 0, 0);
         let (mut simplex, mut barrier): (c_longlong, c_longlong) = (0, 0);
-        // SAFETY: live, exclusively borrowed handle; five valid out-pointers.
+        let mut ticks = 0.0_f64;
+        // SAFETY: live, exclusively borrowed handle; six valid out-pointers.
         let rc = unsafe {
             ldw_cplex_optimize(
                 self.raw.as_ptr(),
@@ -1023,17 +1049,20 @@ impl CplexHandle {
                 &raw mut simplex,
                 &raw mut barrier,
                 &raw mut basic,
+                &raw mut ticks,
             )
         };
         self.check(rc)?;
-        let count = |what: &str, n: c_longlong| {
-            u64::try_from(n).map_err(|_| FfiError::new(format!("CPLEX reported {n} {what}")))
-        };
         let simplex_iterations = count("simplex iterations", simplex)?;
         let barrier_iterations = if is_mip {
             None
         } else {
             Some(count("barrier iterations", barrier)?)
+        };
+        let mip = if is_mip {
+            Some(self.mip_progress()?)
+        } else {
+            None
         };
         // SAFETY: live handle; the status text is a NUL-terminated buffer inside it, copied now.
         let status_text = unsafe { CStr::from_ptr(ldw_cplex_message(self.raw.as_ptr())) }
@@ -1046,6 +1075,27 @@ impl CplexHandle {
             simplex_iterations,
             barrier_iterations,
             basic: basic != 0,
+            deterministic_ticks: ticks,
+            mip,
+        })
+    }
+
+    /// Reads where the branch and bound of the last `CPXmipopt` run ended.
+    fn mip_progress(&mut self) -> Result<MipProgress, FfiError> {
+        let (mut nodes, mut has_gap, mut gap): (c_longlong, c_int, f64) = (0, 0, 0.0);
+        // SAFETY: live, exclusively borrowed handle; three valid out-pointers.
+        let rc = unsafe {
+            ldw_cplex_mip_progress(
+                self.raw.as_ptr(),
+                &raw mut nodes,
+                &raw mut has_gap,
+                &raw mut gap,
+            )
+        };
+        self.check(rc)?;
+        Ok(MipProgress {
+            nodes: count("branch-and-bound nodes", nodes)?,
+            relative_gap: (has_gap != 0).then_some(gap),
         })
     }
 

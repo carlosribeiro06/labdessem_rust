@@ -64,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The run header adds `perfil_solver=<value>` and `ajustes_cplex(<key>=<value> ...)` to its `Flags:` line when either sets something
   - Not yet run with CPLEX: no CPLEX test covers these keys end to end; the CPLEX profile tests of the solver crate check what reaches each stage
 - `labdessem-io`: the `solver_config` module, with `SolverPresetOption`, `CplexAdjustmentsOption` and the option types of its keys, `StudyConfig::perfil_solver`, `StudyConfig::ajustes_cplex` and `StudyConfig::solver_options`, which turns the solver keys and the CLI's thread count into the solver's `SolverOptions`; `schemas/study_config.schema.json` lists the keys, and closes `ajustes_cplex` to its own
+- `labdessem-solver`: `SolveReport` and `SolverInterface::last_solve_report`, what the backend reports about its last `solve` call, successful or not: wall time, deterministic ticks, simplex and barrier iterations, MIP nodes and the MIP's relative gap. A field the backend cannot supply, or that does not apply, is `None`, never 0
+  - HiGHS supplies the time only, which includes building the `good_lp` problem
+  - CPLEX supplies every field: ticks from `CPXgetdettime` around each optimize call, nodes from `CPXgetnodecnt`, and the gap from `CPXgetmiprelgap` when the MIP has an incumbent, even when a limit stopped it. A presolve retry adds its time, ticks, iterations and nodes
+  - Not yet run with CPLEX: the CPLEX report tests have to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -109,6 +113,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before: a `match` that listed every variant compiled
   - Now it fails to compile for the missing variants
   - To migrate, add an arm for each, or a wildcard arm
+- **BREAKING**: `SolverInterface` has a new required method, `last_solve_report(&self) -> SolveReport`
+  - Before: an implementation without it compiled
+  - Now it fails to compile until it has the method
+  - To migrate a backend that measures nothing, return `SolveReport::default()`; one that measures its time returns it in `solve_time_seconds`
 
 ## [0.13.0] - 2026-11-27
 

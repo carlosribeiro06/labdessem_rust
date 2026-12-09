@@ -7,7 +7,7 @@ use crate::cplex_ffi::{self, CplexHandle, FfiError, Optimized, Outcome, Setting}
 use crate::profile::CPLEX_NO_LIMIT;
 use crate::{
     Basis, BasisStatus, CplexLpMethod, CplexProfile, LpTemplate, RowBatch, SolutionView,
-    SolverError, SolverInterface, SolverStatistics,
+    SolveReport, SolverError, SolverInterface, SolverStatistics,
 };
 
 /// CPLEX solver: one CPLEX environment and one resident problem per instance.
@@ -35,6 +35,11 @@ use crate::{
 ///   an LP solve are its simplex iterations (`CPXgetitcnt`, which after the barrier counts the
 ///   crossover's) plus its barrier iterations (`CPXgetbaritcnt`); those of a MIP solve are
 ///   `CPXgetmipitcnt`. A presolve retry adds its own.
+/// - **Solve report.** `last_solve_report` supplies every field once an optimize call ran: wall
+///   time and deterministic ticks (`CPXgetdettime`) around the optimize calls, simplex and (LP)
+///   barrier iterations as above, and for a MIP its nodes (`CPXgetnodecnt`) and, when it has an
+///   incumbent, its relative gap (`CPXgetmiprelgap`). A presolve retry adds its time, ticks,
+///   iterations and nodes; the gap is the retry's.
 /// - **Log.** [`CplexSolver::for_run`] sends CPLEX's whole log (its results, warning, error and
 ///   log channels) to [`CplexSolver::LOG_FILE`] in the run's output directory, each message
 ///   written and flushed as it arrives, so the file follows the run; `log_note` writes the
@@ -65,7 +70,8 @@ pub struct CplexSolver {
     dual: Vec<f64>,
     reduced_costs: Vec<f64>,
     last_iterations: u64,
-    last_solve_time: f64,
+    /// What the last `solve` call reported, filled by its optimize runs.
+    report: SolveReport,
     statistics: SolverStatistics,
     /// The file [`CplexSolver::for_run`] sends CPLEX's log to; `None` without a log.
     log_path: Option<PathBuf>,
@@ -202,7 +208,7 @@ impl CplexSolver {
             dual: Vec::new(),
             reduced_costs: Vec::new(),
             last_iterations: 0,
-            last_solve_time: 0.0,
+            report: SolveReport::default(),
             statistics: SolverStatistics::default(),
             log_path: None,
         })
@@ -264,12 +270,14 @@ impl CplexSolver {
         Ok(())
     }
 
-    /// One optimize run, timed into `last_solve_time`.
+    /// One optimize run, timed and added into `report`.
     fn optimize(&mut self) -> Result<Optimized, SolverError> {
         let start = Instant::now();
         let result = self.handle.optimize(self.is_mip);
-        self.last_solve_time += start.elapsed().as_secs_f64();
-        result.map_err(internal)
+        self.report.solve_time_seconds += start.elapsed().as_secs_f64();
+        let run = result.map_err(internal)?;
+        add_run(&mut self.report, &run);
+        Ok(run)
     }
 
     /// Re-solves with presolve off, then restores the profile's presolve.
@@ -305,7 +313,12 @@ impl CplexSolver {
         self.statistics.total_iterations += iterations;
         self.check_log()?;
 
-        if let Some(error) = outcome_error(&run, iterations, self.last_solve_time, &self.profile) {
+        if let Some(error) = outcome_error(
+            &run,
+            iterations,
+            self.report.solve_time_seconds,
+            &self.profile,
+        ) {
             return Err(error);
         }
 
@@ -363,6 +376,20 @@ fn outcome_error(
             error_code: Some(run.status),
         },
     })
+}
+
+/// Adds one optimize run to the report of its solve: ticks, iterations and nodes add up, and the
+/// gap is the run's.
+fn add_run(report: &mut SolveReport, run: &Optimized) {
+    *report.deterministic_ticks.get_or_insert(0.0) += run.deterministic_ticks;
+    *report.simplex_iterations.get_or_insert(0) += run.simplex_iterations;
+    if let Some(barrier) = run.barrier_iterations {
+        *report.barrier_iterations.get_or_insert(0) += barrier;
+    }
+    if let Some(mip) = run.mip {
+        *report.mip_nodes.get_or_insert(0) += mip.nodes;
+        report.mip_relative_gap = mip.relative_gap;
+    }
 }
 
 /// The iterations of one optimize run: its simplex iterations plus, for an LP, its barrier
@@ -446,9 +473,9 @@ impl SolverInterface for CplexSolver {
         self.statistics.solve_count += 1;
         self.basis_available = false;
         self.last_iterations = 0;
-        self.last_solve_time = 0.0;
+        self.report = SolveReport::default();
         let result = self.solve_resident(basis);
-        self.statistics.total_solve_time_seconds += self.last_solve_time;
+        self.statistics.total_solve_time_seconds += self.report.solve_time_seconds;
         if let Err(error) = result {
             self.statistics.failure_count += 1;
             return Err(error);
@@ -459,7 +486,7 @@ impl SolverInterface for CplexSolver {
             dual: &self.dual,
             reduced_costs: &self.reduced_costs,
             iterations: self.last_iterations,
-            solve_time_seconds: self.last_solve_time,
+            solve_time_seconds: self.report.solve_time_seconds,
         })
     }
 
@@ -485,6 +512,11 @@ impl SolverInterface for CplexSolver {
         self.statistics.clone()
     }
 
+    /// See the type documentation's solve report.
+    fn last_solve_report(&self) -> SolveReport {
+        self.report
+    }
+
     fn name(&self) -> &'static str {
         Self::NAME
     }
@@ -500,12 +532,12 @@ mod tests {
 
     use std::num::NonZeroU32;
 
-    use super::{CplexSolver, outcome_error};
-    use crate::cplex_ffi::{Optimized, Outcome};
+    use super::{CplexSolver, add_run, outcome_error};
+    use crate::cplex_ffi::{MipProgress, Optimized, Outcome};
     use crate::{
         CplexAggregator, CplexDualPresolve, CplexLpMethod, CplexMipEmphasis, CplexNodeAlgorithm,
         CplexParallelMode, CplexProbing, CplexProfile, CplexScaling, CplexSolutionType, LpMethod,
-        LpTemplate, SolverError, SolverInterface, VariableDomain,
+        LpTemplate, SolveReport, SolverError, SolverInterface, VariableDomain,
     };
 
     /// min x0 + x1 s.t. x0 + x1 >= 2, 0 <= x <= 10.
@@ -695,6 +727,8 @@ mod tests {
             simplex_iterations: 0,
             barrier_iterations: None,
             basic: false,
+            deterministic_ticks: 0.0,
+            mip: None,
         };
         let error = |outcome| outcome_error(&run(outcome), 7, 1.5, &profile);
         match error(Outcome::DeterministicTimeLimit) {
@@ -734,6 +768,120 @@ mod tests {
             solver.solve(None),
             Err(SolverError::DeterministicTimeLimitExceeded { .. })
         ));
+    }
+
+    /// An optimal run with these counts.
+    fn optimal_run(
+        simplex_iterations: u64,
+        barrier_iterations: Option<u64>,
+        deterministic_ticks: f64,
+        mip: Option<MipProgress>,
+    ) -> Optimized {
+        Optimized {
+            outcome: Outcome::Optimal,
+            status: 1,
+            status_text: String::new(),
+            simplex_iterations,
+            barrier_iterations,
+            basic: false,
+            deterministic_ticks,
+            mip,
+        }
+    }
+
+    #[test]
+    fn a_retry_adds_its_counts_to_the_report_and_leaves_its_own_gap() {
+        let mut lp = SolveReport::default();
+        add_run(&mut lp, &optimal_run(3, Some(2), 1.5, None));
+        add_run(&mut lp, &optimal_run(4, Some(0), 2.0, None));
+        assert_eq!(
+            lp,
+            SolveReport {
+                solve_time_seconds: 0.0,
+                deterministic_ticks: Some(3.5),
+                simplex_iterations: Some(7),
+                barrier_iterations: Some(2),
+                mip_nodes: None,
+                mip_relative_gap: None,
+            }
+        );
+
+        let mut mip = SolveReport::default();
+        let progress = |nodes, relative_gap| MipProgress {
+            nodes,
+            relative_gap,
+        };
+        add_run(
+            &mut mip,
+            &optimal_run(10, None, 1.0, Some(progress(5, Some(0.1)))),
+        );
+        add_run(
+            &mut mip,
+            &optimal_run(20, None, 1.0, Some(progress(6, None))),
+        );
+        assert_eq!(
+            mip,
+            SolveReport {
+                solve_time_seconds: 0.0,
+                deterministic_ticks: Some(2.0),
+                simplex_iterations: Some(30),
+                barrier_iterations: None,
+                mip_nodes: Some(11),
+                mip_relative_gap: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_lp_solve_reports_its_time_ticks_and_iterations_and_no_mip_progress() {
+        let mut solver = CplexSolver::new().unwrap();
+        assert_eq!(solver.last_solve_report(), SolveReport::default());
+        solver.load_model(&small_lp());
+        let seconds = solver.solve(None).unwrap().solve_time_seconds;
+
+        let report = solver.last_solve_report();
+        assert_eq!(report.solve_time_seconds, seconds);
+        assert!(report.deterministic_ticks.is_some_and(|ticks| ticks >= 0.0));
+        assert!(report.simplex_iterations.is_some());
+        assert!(report.barrier_iterations.is_some());
+        assert_eq!((report.mip_nodes, report.mip_relative_gap), (None, None));
+    }
+
+    #[test]
+    fn a_mip_solve_reports_its_nodes_and_its_gap_only_with_an_incumbent() {
+        let mut milp = small_lp();
+        milp.col_domains = vec![VariableDomain::Binary; 2];
+        milp.col_upper = vec![1.0; 2];
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&milp);
+        solver.solve(None).unwrap();
+        let optimal = solver.last_solve_report();
+        assert!(optimal.mip_nodes.is_some());
+        assert!(optimal.mip_relative_gap.is_some_and(|gap| gap >= 0.0));
+        assert_eq!(optimal.barrier_iterations, None);
+
+        // As in `a_deterministic_time_limit_of_zero_stops_a_mip_with_its_own_error`: stopped
+        // before an incumbent, the solve still reports what ran.
+        solver.apply_profile(&CplexProfile {
+            deterministic_time_limit: Some(0.0),
+            presolve: false,
+            ..CplexProfile::default()
+        });
+        assert!(solver.solve(None).is_err());
+        let stopped = solver.last_solve_report();
+        assert!(stopped.deterministic_ticks.is_some());
+        assert!(stopped.mip_nodes.is_some());
+        assert_eq!(stopped.mip_relative_gap, None);
+    }
+
+    #[test]
+    fn a_solve_that_fails_before_cplex_runs_reports_nothing() {
+        let mut solver = CplexSolver::new().unwrap();
+        solver.load_model(&small_lp());
+        solver.solve(None).unwrap();
+        let wrong_size = crate::Basis::new(2, 5);
+        assert!(solver.solve(Some(&wrong_size)).is_err());
+        assert_eq!(solver.last_solve_report(), SolveReport::default());
     }
 
     #[test]

@@ -893,20 +893,32 @@ int ldw_cplex_chg_col_bounds(ldw_cplex *h, int count, const int *indices, const 
 }
 
 int ldw_cplex_optimize(ldw_cplex *h, int is_mip, int *outcome, int *status,
-                       long long *simplex_iterations, long long *barrier_iterations, int *basic) {
+                       long long *simplex_iterations, long long *barrier_iterations, int *basic,
+                       double *deterministic_ticks) {
     int rc;
     int solnmethod;
     int solntype;
     int pfeasind;
     int dfeasind;
+    double ticks_before;
+    double ticks_after;
 
     if (h->lp == NULL) {
         return no_problem(h);
+    }
+    rc = CPXgetdettime(h->env, &ticks_before);
+    if (rc) {
+        return fail(h, rc, "CPXgetdettime");
     }
     rc = is_mip ? CPXmipopt(h->env, h->lp) : CPXlpopt(h->env, h->lp);
     if (rc) {
         return fail(h, rc, is_mip ? "CPXmipopt" : "CPXlpopt");
     }
+    rc = CPXgetdettime(h->env, &ticks_after);
+    if (rc) {
+        return fail(h, rc, "CPXgetdettime");
+    }
+    *deterministic_ticks = ticks_after - ticks_before;
     *status = CPXgetstat(h->env, h->lp);
     *outcome = classify_status(*status);
     if (is_mip) {
@@ -928,6 +940,32 @@ int ldw_cplex_optimize(ldw_cplex *h, int is_mip, int *outcome, int *status,
     if (CPXgetstatstring(h->env, *status, h->message) == NULL) {
         snprintf(h->message, sizeof h->message, "CPLEX status %d", *status);
     }
+    return LDW_OK;
+}
+
+int ldw_cplex_mip_progress(ldw_cplex *h, long long *nodes, int *has_gap, double *gap) {
+    int rc;
+    int solnmethod;
+    int solntype;
+    int pfeasind;
+    int dfeasind;
+
+    if (h->lp == NULL) {
+        return no_problem(h);
+    }
+    *nodes = (long long)CPXgetnodecnt(h->env, h->lp);
+    rc = CPXsolninfo(h->env, h->lp, &solnmethod, &solntype, &pfeasind, &dfeasind);
+    if (rc) {
+        return fail(h, rc, "CPXsolninfo");
+    }
+    *has_gap = solntype != CPX_NO_SOLN;
+    if (*has_gap) {
+        rc = CPXgetmiprelgap(h->env, h->lp, gap);
+        if (rc) {
+            return fail(h, rc, "CPXgetmiprelgap");
+        }
+    }
+    h->error_code = 0;
     return LDW_OK;
 }
 

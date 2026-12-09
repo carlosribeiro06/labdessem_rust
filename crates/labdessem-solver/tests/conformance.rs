@@ -15,8 +15,8 @@
 )]
 
 use labdessem_solver::{
-    ActiveProfile, ActiveSolver, Basis, BasisStatus, LpMethod, LpTemplate, RowBatch, SolverError,
-    SolverInterface, VariableDomain, active_solver_name,
+    ActiveProfile, ActiveSolver, Basis, BasisStatus, LpMethod, LpTemplate, RowBatch, SolveReport,
+    SolverError, SolverInterface, VariableDomain, active_solver_name,
 };
 
 const TOL: f64 = 1e-6;
@@ -183,6 +183,24 @@ fn solve_without_a_model_is_an_error() {
         s.solve(None),
         Err(SolverError::InternalError { .. })
     ));
+}
+
+#[test]
+fn the_solve_report_is_the_last_solves_and_has_no_mip_progress_for_an_lp() {
+    let mut s = solver();
+    assert_eq!(s.last_solve_report(), SolveReport::default());
+
+    s.load_model(&mid_size_lp());
+    let seconds = s.solve(None).expect("LP solves").solve_time_seconds;
+    let lp = s.last_solve_report();
+    assert_eq!(lp.solve_time_seconds, seconds);
+    assert_eq!((lp.mip_nodes, lp.mip_relative_gap), (None, None));
+
+    s.load_model(&binary_lp());
+    let seconds = s.solve(None).expect("MIP solves").solve_time_seconds;
+    let mip = s.last_solve_report();
+    assert_eq!(mip.solve_time_seconds, seconds);
+    assert_eq!(mip.barrier_iterations, None);
 }
 
 #[test]

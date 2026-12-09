@@ -454,8 +454,8 @@ mod tests {
     use labdessem_core::system::System;
     use labdessem_core::test_support::minimal_system_with_hydro;
     use labdessem_solver::{
-        ActiveSolver, Basis, LpTemplate, RowBatch, SolutionView, SolverError, SolverInterface,
-        SolverStatistics, StageProfiles, VariableDomain,
+        ActiveSolver, Basis, LpTemplate, RowBatch, SolutionView, SolveReport, SolverError,
+        SolverInterface, SolverStatistics, StageProfiles, VariableDomain,
     };
 
     use super::{run_iterative_simulation_strategy, run_single_milp_simulation};
@@ -549,6 +549,10 @@ mod tests {
 
         fn statistics(&self) -> SolverStatistics {
             self.inner.statistics()
+        }
+
+        fn last_solve_report(&self) -> SolveReport {
+            self.inner.last_solve_report()
         }
 
         fn name(&self) -> &'static str {

@@ -9,7 +9,7 @@ use good_lp::{
 };
 
 use crate::{
-    Basis, BasisStatus, HighsProfile, LpTemplate, RowBatch, SolutionView, SolverError,
+    Basis, BasisStatus, HighsProfile, LpTemplate, RowBatch, SolutionView, SolveReport, SolverError,
     SolverInterface, SolverStatistics, VariableDomain,
 };
 
@@ -397,6 +397,7 @@ impl SolverInterface for HighsSolver {
 
     fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
         self.statistics.solve_count += 1;
+        self.last_solve_time = 0.0;
 
         if basis.is_some() {
             self.statistics.basis_offered += 1;
@@ -440,6 +441,15 @@ impl SolverInterface for HighsSolver {
         self.statistics.clone()
     }
 
+    /// Supplies only `solve_time_seconds`, which includes building the `good_lp` problem:
+    /// `good_lp` reports no iteration count, deterministic time or MIP progress.
+    fn last_solve_report(&self) -> SolveReport {
+        SolveReport {
+            solve_time_seconds: self.last_solve_time,
+            ..SolveReport::default()
+        }
+    }
+
     fn name(&self) -> &'static str {
         Self::NAME
     }
@@ -452,6 +462,8 @@ impl SolverInterface for HighsSolver {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
 
     fn simple_bounded_lp() -> LpTemplate {
@@ -573,6 +585,34 @@ mod tests {
         assert_eq!(stats.solve_count, 1);
         assert_eq!(stats.success_count, 1);
         assert!(stats.total_solve_time_seconds > 0.0);
+    }
+
+    #[test]
+    fn the_report_of_a_solve_has_its_time_and_nothing_good_lp_cannot_give() {
+        let mut solver = HighsSolver::new().expect("should create solver");
+        assert_eq!(solver.last_solve_report(), SolveReport::default());
+        solver.load_model(&two_var_lp());
+        let seconds = solver.solve(None).expect("should solve").solve_time_seconds;
+
+        assert_eq!(
+            solver.last_solve_report(),
+            SolveReport {
+                solve_time_seconds: seconds,
+                ..SolveReport::default()
+            }
+        );
+        assert!(seconds > 0.0);
+    }
+
+    #[test]
+    fn a_solve_that_fails_before_running_reports_no_time() {
+        let mut solver = HighsSolver::new().expect("should create solver");
+        solver.load_model(&two_var_lp());
+        solver.solve(None).expect("should solve");
+        solver.template_cache = None;
+
+        assert!(solver.solve(None).is_err());
+        assert_eq!(solver.last_solve_report(), SolveReport::default());
     }
 
     #[test]
