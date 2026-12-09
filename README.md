@@ -542,6 +542,7 @@ A HiGHS binary prints `Solver:    HiGHS`. `labdessem --help` names the solver to
 - A HiGHS binary stops with exit code 1 on `"grande_porte"` and on any key of `ajustes_cplex` (an empty `{}` is accepted), before reading the case.
 - Every option changes how CPLEX searches: it can change the time of a run and, where the case has more than one optimal solution, which one CPLEX returns. None has been measured on a large case.
 - No option turns on CPLEX's memory emphasis or node files, which may write the branch-and-cut tree to disk.
+- To measure the options on a case of yours before adopting one, follow [Measuring solver options on a case](docs/solver-measurement.md): `scripts/medir_variantes_solver.py` runs the case once per variant and joins the `estatisticas_solver.csv` of every run.
 
 ### The CPLEX log
 
@@ -652,6 +653,7 @@ The repository also contains:
 
 - project website sources in [`docs/`](docs)
 - development guides and code connection maps for contributors
+- [`docs/solver-measurement.md`](docs/solver-measurement.md), how to measure solver options on a case with [`scripts/medir_variantes_solver.py`](scripts/medir_variantes_solver.py)
 
 ## License
 

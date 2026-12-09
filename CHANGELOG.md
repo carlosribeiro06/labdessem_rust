@@ -75,6 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A run that fails writes no result file, this one included
   - Not yet run with CPLEX: step 3 of "Validate a CPLEX build" in the README checks the CPLEX columns
 - `labdessem-io`: `write_solver_statistics_csv` and `SOLVER_STATISTICS_FILE`, `SolveStatisticsDto`, `SolveKindLabel` and `OutputData::solves`
+- `scripts/medir_variantes_solver.py` and `docs/solver-measurement.md`: measure `metodo_pl`, `perfil_solver` and `ajustes_cplex` on a case before adopting any. The script runs the case once per variant of its `study_config.json`, on a copy, so the case is not modified, and joins the `estatisticas_solver.csv` of every run into one CSV, with a CSV of the runs' exit codes and times
+  - Without `--variants` it measures the solver's defaults and five single changes drawn from one DESSEM CPLEX log; `--repeat N` takes the variants in turns, `--list` prints each variant's `study_config.json` without running
+  - Python 3.8 or later, standard library only. Checked here with the HiGHS binary on `examples/24Barras` only; it has not run a CPLEX binary
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
