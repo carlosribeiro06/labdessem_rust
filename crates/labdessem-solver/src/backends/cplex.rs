@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use crate::cplex_ffi::{self, CplexHandle, FfiError, Optimized, Outcome, Setting};
 use crate::{
-    Basis, BasisStatus, CplexProfile, LpTemplate, RowBatch, SolutionView, SolverError,
-    SolverInterface, SolverStatistics,
+    Basis, BasisStatus, CplexLpMethod, CplexProfile, LpTemplate, RowBatch, SolutionView,
+    SolverError, SolverInterface, SolverStatistics,
 };
 
 /// CPLEX solver: one CPLEX environment and one resident problem per instance.
@@ -15,7 +15,9 @@ use crate::{
 ///   `set_col_bounds` edit that problem in place, and `solve` rebuilds nothing.
 /// - **Cold start unless a basis is given.** `solve(None)` sets `CPXPARAM_Advance` to 0, so CPLEX
 ///   ignores every basis earlier solves left. `solve(Some(basis))` installs the basis with
-///   `CPXcopybase` and sets `CPXPARAM_Advance` to 1.
+///   `CPXcopybase` and sets `CPXPARAM_Advance` to 1, except for an LP solved by the barrier
+///   (`lp_method` `Barrier`), which does not start from a basis: there the basis is checked
+///   against the model and ignored, the solve is cold, and `basis_offered` does not count it.
 /// - **Profile.** Every [`CplexProfile`] field is set explicitly at the first solve; later solves
 ///   set only the fields that changed since then.
 /// - **Status.** Every CPLEX solution status maps to a result. `INForUNBD` (presolve could not
@@ -24,8 +26,12 @@ use crate::{
 ///   backend does. A status CPLEX did not document when this was written becomes
 ///   `InternalError` carrying its code.
 /// - **MIP.** A MIP has no duals: after one, `dual` and `reduced_costs` are all zero.
-/// - **Statistics** are read from CPLEX (`CPXgetitcnt`, `CPXgetmipitcnt`) or measured around the
-///   optimize calls.
+/// - **Basis.** Only a basic solution (`CPXsolninfo`) has a basis for `get_basis`: a MIP's and
+///   a barrier solution without crossover (`solution_type` `NonBasic`) have none.
+/// - **Statistics** are read from CPLEX or measured around the optimize calls. The iterations of
+///   an LP solve are its simplex iterations (`CPXgetitcnt`, which after the barrier counts the
+///   crossover's) plus its barrier iterations (`CPXgetbaritcnt`); those of a MIP solve are
+///   `CPXgetmipitcnt`. A presolve retry adds its own.
 /// - **Errors outside `solve`.** `load_model`, `add_rows`, `set_row_bounds` and `set_col_bounds`
 ///   cannot return an error. When CPLEX rejects one (or a row's bounds admit no value), the
 ///   resident model is no longer the caller's: every later `solve` returns that error, until a
@@ -71,7 +77,7 @@ fn no_model() -> SolverError {
 
 /// Every parameter `profile` sets, in a fixed order. Destructuring makes a new field a compile
 /// error here until it is forwarded.
-fn settings(profile: &CplexProfile) -> [Setting; 8] {
+fn settings(profile: &CplexProfile) -> [Setting; 9] {
     let CplexProfile {
         threads,
         parallel_mode,
@@ -80,6 +86,7 @@ fn settings(profile: &CplexProfile) -> [Setting; 8] {
         mip_relative_gap,
         presolve,
         lp_method,
+        solution_type,
         screen_output,
     } = *profile;
     [
@@ -90,6 +97,7 @@ fn settings(profile: &CplexProfile) -> [Setting; 8] {
         Setting::MipRelativeGap(mip_relative_gap),
         Setting::Presolve(presolve),
         Setting::LpMethod(lp_method),
+        Setting::SolutionType(solution_type),
         Setting::ScreenOutput(screen_output),
     ]
 }
@@ -153,7 +161,8 @@ impl CplexSolver {
         Ok(())
     }
 
-    /// Cold start for `None`; otherwise checks `basis` against the model and installs it.
+    /// Cold start for `None`; otherwise checks `basis` against the model and installs it, unless
+    /// the barrier solves this LP: then the start is cold too.
     fn install_basis(&mut self, basis: Option<&Basis>) -> Result<(), SolverError> {
         let Some(basis) = basis else {
             return self.set_advance(false).map_err(internal);
@@ -168,6 +177,9 @@ impl CplexSolver {
         if basis.col_status.len() != self.num_cols {
             self.statistics.basis_consistency_failures += 1;
             return Err(SolverError::BasisInconsistent);
+        }
+        if !self.is_mip && self.profile.lp_method == CplexLpMethod::Barrier {
+            return self.set_advance(false).map_err(internal);
         }
         self.handle
             .copy_basis(&basis.col_status, &basis.row_status)
@@ -206,12 +218,12 @@ impl CplexSolver {
         self.install_basis(basis)?;
 
         let mut run = self.optimize()?;
-        let mut iterations = run.iterations;
+        let mut iterations = run_iterations(&run);
         let retried = run.outcome == Outcome::InfeasibleOrUnbounded && self.profile.presolve;
         if retried {
             self.statistics.retry_count += 1;
             run = self.optimize_without_presolve()?;
-            iterations += run.iterations;
+            iterations += run_iterations(&run);
         }
         self.last_iterations = iterations;
         self.statistics.total_iterations += iterations;
@@ -264,9 +276,15 @@ impl CplexSolver {
         if !retried {
             self.statistics.first_try_successes += 1;
         }
-        self.basis_available = !self.is_mip;
+        self.basis_available = !self.is_mip && run.basic;
         Ok(())
     }
+}
+
+/// The iterations of one optimize run: its simplex iterations plus, for an LP, its barrier
+/// iterations.
+fn run_iterations(run: &Optimized) -> u64 {
+    run.simplex_iterations + run.barrier_iterations.unwrap_or(0)
 }
 
 impl SolverInterface for CplexSolver {
@@ -332,6 +350,9 @@ impl SolverInterface for CplexSolver {
         }
     }
 
+    /// Solves the resident model. On an LP solved by the barrier (`lp_method` `Barrier`), a
+    /// `basis` of the model's size is ignored: the barrier does not start from a basis, so the
+    /// solve is cold and `basis_offered` does not count it.
     fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
         self.statistics.solve_count += 1;
         self.basis_available = false;
@@ -353,7 +374,8 @@ impl SolverInterface for CplexSolver {
         })
     }
 
-    /// Writes CPLEX's basis after an optimal LP solve. After a MIP, a failed solve, a structural
+    /// Writes CPLEX's basis after an optimal LP solve with a basic solution. After a MIP, a
+    /// barrier solve without crossover (`solution_type` `NonBasic`), a failed solve, a structural
     /// change (`load_model`, `add_rows`) or a CPLEX error, there is no basis to read, and `out`
     /// gets the slack basis instead: every column `Lower`, every row `Basic`.
     fn get_basis(&mut self, out: &mut Basis) {
@@ -389,8 +411,8 @@ mod tests {
 
     use super::CplexSolver;
     use crate::{
-        CplexLpMethod, CplexParallelMode, CplexProfile, LpTemplate, SolverError, SolverInterface,
-        VariableDomain,
+        CplexLpMethod, CplexParallelMode, CplexProfile, CplexSolutionType, LpMethod, LpTemplate,
+        SolverError, SolverInterface, VariableDomain,
     };
 
     /// min x0 + x1 s.t. x0 + x1 >= 2, 0 <= x <= 10.
@@ -434,6 +456,7 @@ mod tests {
             mip_relative_gap: 1e-3,
             presolve: false,
             lp_method: CplexLpMethod::Dual,
+            solution_type: CplexSolutionType::Basic,
             screen_output: true,
         };
         let mut solver = CplexSolver::new().unwrap();
@@ -450,6 +473,65 @@ mod tests {
         solver.apply_profile(&changed);
         solver.solve(None).unwrap();
         assert_eq!(solver.handle.read_profile().unwrap(), changed);
+    }
+
+    #[test]
+    fn the_lp_method_reaches_cplex_and_the_milp_profile_restores_the_defaults() {
+        let mut milp = small_lp();
+        milp.col_domains = vec![VariableDomain::Binary; 2];
+        milp.col_upper = vec![1.0; 2];
+        let mut solver = CplexSolver::new().unwrap();
+        for (method, lp_method, solution_type) in [
+            (
+                LpMethod::BarrierWithCrossover,
+                CplexLpMethod::Barrier,
+                CplexSolutionType::Basic,
+            ),
+            (
+                LpMethod::BarrierWithoutCrossover,
+                CplexLpMethod::Barrier,
+                CplexSolutionType::NonBasic,
+            ),
+        ] {
+            // The order of a run: an LP stage, then the MILP stage with the default profile.
+            let lp_profile = CplexProfile::default().with_lp_method(method).unwrap();
+            solver.apply_profile(&lp_profile);
+            solver.load_model(&small_lp());
+            solver.solve(None).unwrap();
+            let read = solver.handle.read_profile().unwrap();
+            assert_eq!(
+                (read.lp_method, read.solution_type),
+                (lp_method, solution_type)
+            );
+            assert_eq!(read, lp_profile);
+
+            solver.apply_profile(&CplexProfile::default());
+            solver.load_model(&milp);
+            solver.solve(None).unwrap();
+            assert_eq!(
+                solver.handle.read_profile().unwrap(),
+                CplexProfile::default()
+            );
+        }
+    }
+
+    #[test]
+    fn the_presolve_retry_keeps_the_barrier_profile() {
+        // As in `presolve_is_restored_after_a_solve`, with the barrier.
+        let mut template = small_lp();
+        template.col_upper = vec![0.0; 2];
+        for method in [
+            LpMethod::BarrierWithCrossover,
+            LpMethod::BarrierWithoutCrossover,
+        ] {
+            let profile = CplexProfile::default().with_lp_method(method).unwrap();
+            let mut solver = CplexSolver::new().unwrap();
+            solver.apply_profile(&profile);
+            solver.load_model(&template);
+            assert!(matches!(solver.solve(None), Err(SolverError::Infeasible)));
+            assert!(solver.statistics().retry_count <= 1);
+            assert_eq!(solver.handle.read_profile().unwrap(), profile);
+        }
     }
 
     #[test]

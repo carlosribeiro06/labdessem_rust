@@ -15,7 +15,7 @@
 )]
 
 use labdessem_solver::{
-    ActiveProfile, ActiveSolver, Basis, BasisStatus, LpTemplate, RowBatch, SolverError,
+    ActiveProfile, ActiveSolver, Basis, BasisStatus, LpMethod, LpTemplate, RowBatch, SolverError,
     SolverInterface, VariableDomain, active_solver_name,
 };
 
@@ -801,4 +801,242 @@ fn solver_moves_between_threads() {
         .join()
         .expect("worker");
     assert_close(objective, 5.0, "objective");
+}
+
+// ---------------------------------------------------------------------------------------------
+// LP methods (`metodo_pl`)
+// ---------------------------------------------------------------------------------------------
+
+/// The LP methods the backend of this build offers; `HiGHS` rejects the barrier ones.
+#[cfg(feature = "highs")]
+const OFFERED_LP_METHODS: [LpMethod; 1] = [LpMethod::Automatic];
+#[cfg(not(feature = "highs"))]
+const OFFERED_LP_METHODS: [LpMethod; 3] = [
+    LpMethod::Automatic,
+    LpMethod::BarrierWithCrossover,
+    LpMethod::BarrierWithoutCrossover,
+];
+
+/// Relative tolerance within which the LP methods agree on objectives and (unique) duals. The
+/// barrier stops once its relative complementarity gap is below its convergence tolerance
+/// (CPLEX's `CPXPARAM_Barrier_ConvergeTol`, 1e-8 by default); 1e-6 leaves two orders of
+/// magnitude of margin, and stays far below any difference a wrong answer would make.
+const METHOD_REL_TOL: f64 = 1e-6;
+
+fn is_barrier(method: LpMethod) -> bool {
+    matches!(
+        method,
+        LpMethod::BarrierWithCrossover | LpMethod::BarrierWithoutCrossover
+    )
+}
+
+/// `profile` with `method` for its LPs.
+fn with_method(profile: ActiveProfile, method: LpMethod) -> ActiveProfile {
+    profile
+        .with_lp_method(method)
+        .expect("the backend offers every method of OFFERED_LP_METHODS")
+}
+
+fn assert_method_close(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= METHOD_REL_TOL * expected.abs().max(1.0),
+        "{what}: expected {expected}, got {actual}"
+    );
+}
+
+#[test]
+fn the_barrier_methods_are_offered_by_cplex_only() {
+    for method in [
+        LpMethod::BarrierWithCrossover,
+        LpMethod::BarrierWithoutCrossover,
+    ] {
+        let offered = ActiveProfile::default().with_lp_method(method);
+        if cfg!(feature = "highs") {
+            assert!(
+                matches!(offered, Err(SolverError::UnsupportedLpMethod { .. })),
+                "{method}"
+            );
+        } else {
+            assert!(offered.is_ok(), "{method}");
+        }
+    }
+}
+
+#[test]
+fn every_lp_method_reaches_the_same_optimum() {
+    for template in [three_senses_lp(), mid_size_lp()] {
+        let mut reference = solver();
+        reference.load_model(&template);
+        let expected = reference.solve(None).expect("automatic").to_owned();
+        for method in OFFERED_LP_METHODS {
+            let mut s = solver();
+            s.apply_profile(&with_method(ActiveProfile::default(), method));
+            s.load_model(&template);
+            let sol = s.solve(None).expect("should solve");
+            assert_method_close(sol.objective, expected.objective, &format!("{method}"));
+        }
+    }
+}
+
+/// Bounds of row `row` of [`three_senses_lp`] with the right-hand side `b` of its `a·x <= b`
+/// form moved by `delta`: `x0 <= 4` moves its upper bound, `x1 >= 3` (`-x1 <= -3`) its lower
+/// bound the other way, and the equality both.
+fn three_senses_row_bounds(row: usize, delta: f64) -> (f64, f64) {
+    match row {
+        0 => (-INF, 4.0 + delta),
+        1 => (3.0 - delta, INF),
+        2 => (10.0 + delta, 10.0 + delta),
+        _ => panic!("three_senses_lp has 3 rows"),
+    }
+}
+
+/// Optimal objective of the resident [`three_senses_lp`] with row `row` moved by `delta`; the
+/// row is put back afterwards.
+fn objective_with_row_moved(s: &mut ActiveSolver, row: usize, delta: f64) -> f64 {
+    let (lower, upper) = three_senses_row_bounds(row, delta);
+    s.set_row_bounds(&[row], &[lower], &[upper]);
+    let objective = s.solve(None).expect("the moved LP solves").objective;
+    let (lower, upper) = three_senses_row_bounds(row, 0.0);
+    s.set_row_bounds(&[row], &[lower], &[upper]);
+    objective
+}
+
+/// Step of the finite differences. `three_senses_lp` is non-degenerate (x0, x1 and x2 basic and
+/// strictly inside their bounds, every row binding with a non-zero dual), so its duals are
+/// unique, and moving one right-hand side by 0.5 moves x2 = 3 by 0.5 at most: the optimal basis
+/// stays optimal and the objective is linear in between, so the central difference is the
+/// dual, up to rounding.
+const FINITE_DIFFERENCE_STEP: f64 = 0.5;
+
+#[test]
+fn every_lp_method_gives_the_duals_finite_differences_give() {
+    for method in OFFERED_LP_METHODS {
+        let mut s = solver();
+        s.apply_profile(&with_method(ActiveProfile::default(), method));
+        s.load_model(&three_senses_lp());
+        let duals = s.solve(None).expect("should solve").dual.to_vec();
+        for (row, &dual) in duals.iter().enumerate() {
+            let up = objective_with_row_moved(&mut s, row, FINITE_DIFFERENCE_STEP);
+            let down = objective_with_row_moved(&mut s, row, -FINITE_DIFFERENCE_STEP);
+            let rate = (up - down) / (2.0 * FINITE_DIFFERENCE_STEP);
+            assert_method_close(dual, rate, &format!("{method}: dual of row {row}"));
+        }
+        for (row, (&dual, expected)) in duals.iter().zip([-2.0, -1.0, 1.0]).enumerate() {
+            assert_method_close(dual, expected, &format!("{method}: dual of row {row}"));
+        }
+    }
+}
+
+#[test]
+fn every_lp_method_tells_infeasible_from_unbounded() {
+    // The row-based status tests above, by every method, with presolve on: a presolve that
+    // cannot tell the two apart is retried without it.
+    for method in OFFERED_LP_METHODS {
+        let profile = with_method(ActiveProfile::default(), method);
+        let mut s = solver();
+        s.apply_profile(&profile);
+        s.load_model(&model(
+            &[1.0, 1.0],
+            &[(0.0, 100.0); 2],
+            &[(&[1.0, 1.0], 10.0, INF), (&[1.0, 1.0], -INF, 5.0)],
+        ));
+        assert!(
+            matches!(s.solve(None), Err(SolverError::Infeasible)),
+            "{method}: contradictory rows"
+        );
+        s.load_model(&model(
+            &[-1.0, -1.0],
+            &[(0.0, INF); 2],
+            &[(&[1.0, -1.0], -INF, 1.0)],
+        ));
+        assert!(
+            matches!(s.solve(None), Err(SolverError::Unbounded)),
+            "{method}: unbounded objective"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(
+    feature = "highs",
+    ignore = "pre-existing HiGHS backend defect: iteration counts are reported as zero"
+)]
+fn the_iterations_of_every_lp_method_are_measured() {
+    // Without crossover CPLEX's simplex count is 0: only the barrier iterations count the work.
+    for method in OFFERED_LP_METHODS {
+        let mut s = solver();
+        s.apply_profile(&with_method(simplex_only(), method));
+        s.load_model(&mid_size_lp());
+        let iterations = s.solve(None).expect("should solve").iterations;
+        assert!(iterations > 0, "{method}: a 30 x 20 LP needs iterations");
+        assert_eq!(s.statistics().total_iterations, iterations, "{method}");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    feature = "highs",
+    ignore = "pre-existing HiGHS backend defect: get_basis returns the slack basis"
+)]
+fn only_a_basic_solution_has_a_basis() {
+    // Presolve off, so the solve runs the method itself. The optimal basis of
+    // `three_senses_lp` has its three columns basic; without crossover there is no basis, and
+    // `get_basis` writes the slack basis.
+    for method in OFFERED_LP_METHODS {
+        let mut s = solver();
+        s.apply_profile(&with_method(simplex_only(), method));
+        s.load_model(&three_senses_lp());
+        s.solve(None).expect("should solve");
+        let mut basis = Basis::new(0, 0);
+        s.get_basis(&mut basis);
+        if method == LpMethod::BarrierWithoutCrossover {
+            assert_eq!(basis.col_status, vec![BasisStatus::Lower; 3], "{method}");
+            assert_eq!(basis.row_status, vec![BasisStatus::Basic; 3], "{method}");
+        } else {
+            assert_eq!(basis.col_status, vec![BasisStatus::Basic; 3], "{method}");
+        }
+    }
+}
+
+#[test]
+fn a_basis_is_offered_to_a_simplex_start_only() {
+    let mut source = solver();
+    source.load_model(&three_senses_lp());
+    source.solve(None).expect("should solve");
+    let mut basis = Basis::new(0, 0);
+    source.get_basis(&mut basis);
+
+    for method in OFFERED_LP_METHODS {
+        let mut s = solver();
+        s.apply_profile(&with_method(ActiveProfile::default(), method));
+        s.load_model(&three_senses_lp());
+        let objective = s.solve(Some(&basis)).expect("should solve").objective;
+        assert_method_close(objective, 5.0, &format!("{method}"));
+        let offered = u64::from(!is_barrier(method));
+        assert_eq!(s.statistics().basis_offered, offered, "{method}");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    feature = "highs",
+    ignore = "pre-existing HiGHS backend defect: a basis passed to solve is ignored"
+)]
+fn every_lp_method_rejects_a_basis_of_the_wrong_size() {
+    for method in OFFERED_LP_METHODS {
+        let mut s = solver();
+        s.apply_profile(&with_method(ActiveProfile::default(), method));
+        s.load_model(&three_senses_lp());
+        assert!(
+            matches!(
+                s.solve(Some(&Basis::new(3, 4))),
+                Err(SolverError::BasisRowCountMismatch {
+                    expected: 3,
+                    got: 4
+                })
+            ),
+            "{method}"
+        );
+        assert_eq!(s.statistics().basis_consistency_failures, 1, "{method}");
+    }
 }

@@ -82,6 +82,7 @@ enum {
     LDW_PARAM_LP_METHOD = 6,        /* int: CPXPARAM_LPMethod, an LDW_LP_METHOD_* code */
     LDW_PARAM_SCREEN_OUTPUT = 7,    /* int: CPXPARAM_ScreenOutput, 0 = off, 1 = on */
     LDW_PARAM_ADVANCE = 8,          /* int: CPXPARAM_Advance, 0 = ignore starting info, 1 = use it */
+    LDW_PARAM_SOLUTION_TYPE = 9,    /* int: CPXPARAM_SolutionType, an LDW_SOLUTION_TYPE_* code */
 };
 
 enum {
@@ -98,6 +99,12 @@ enum {
     LDW_LP_METHOD_BARRIER = 4,
     LDW_LP_METHOD_SIFTING = 5,
     LDW_LP_METHOD_CONCURRENT = 6,
+};
+
+enum {
+    LDW_SOLUTION_TYPE_AUTOMATIC = 0,
+    LDW_SOLUTION_TYPE_BASIC = 1,
+    LDW_SOLUTION_TYPE_NONBASIC = 2,
 };
 
 /* Version of the CPLEX headers the wrapper was compiled against (CPX_VERSION). */
@@ -162,11 +169,15 @@ int ldw_cplex_chg_col_bounds(ldw_cplex *h, int count, const int *indices, const 
 
 /*
  * Runs CPXmipopt (is_mip != 0) or CPXlpopt. On LDW_OK, *outcome is an LDW_OUTCOME_* code,
- * *status the raw CPLEX status, *iterations the simplex iterations of this run (CPXgetmipitcnt
- * or CPXgetitcnt), and ldw_cplex_message the status text.
+ * *status the raw CPLEX status, and ldw_cplex_message the status text. The iteration counts of
+ * this run: for a MIP, *simplex_iterations is CPXgetmipitcnt and *barrier_iterations 0; for an
+ * LP, *simplex_iterations is CPXgetitcnt (the simplex iterations, or after the barrier the
+ * crossover's) and *barrier_iterations CPXgetbaritcnt. *basic is 1 when the outcome is optimal and
+ * the solution basic (CPXsolninfo reports CPX_BASIC_SOLN), so that ldw_cplex_get_basis can read
+ * it, and 0 otherwise.
  */
 int ldw_cplex_optimize(ldw_cplex *h, int is_mip, int *outcome, int *status,
-                       long long *iterations);
+                       long long *simplex_iterations, long long *barrier_iterations, int *basic);
 
 /*
  * Reads the objective and x after an optimal outcome. num_cols and num_rows must equal the
@@ -178,7 +189,8 @@ int ldw_cplex_get_solution(ldw_cplex *h, int num_cols, int num_rows, int with_du
                            double *objective, double *x, double *pi, double *dj, char *sense);
 
 /*
- * Reads the basis of the last LP solve into cstat/rstat as LDW_BASIS_* codes. num_cols and
+ * Reads the basis of the last LP solve into cstat/rstat as LDW_BASIS_* codes; only a basic
+ * solution has one (see ldw_cplex_optimize's *basic). num_cols and
  * num_rows must equal the problem's counts (else LDW_ERR_DIMENSIONS, nothing written).
  * Scratch: sense holds num_rows entries.
  */

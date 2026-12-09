@@ -15,7 +15,8 @@ pub struct SolverStatistics {
     /// Solves that returned `Err` (terminal failure).
     pub failure_count: u64,
 
-    /// Total simplex iterations across all solves.
+    /// Total iterations across all solves, each counted as [`crate::SolutionView::iterations`]
+    /// counts it.
     pub total_iterations: u64,
 
     /// Total retry attempts (for future retry escalation).

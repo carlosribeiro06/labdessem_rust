@@ -179,6 +179,21 @@ pub enum CplexLpMethod {
     Concurrent,
 }
 
+/// Which kind of solution an LP solve ends with (`CPXPARAM_SolutionType`). It does not apply to
+/// a MIP.
+#[cfg(feature = "cplex")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CplexSolutionType {
+    /// CPLEX chooses (its default).
+    #[default]
+    Automatic,
+    /// A basic solution: after the barrier, CPLEX runs crossover.
+    Basic,
+    /// No basic solution is required: the barrier stops without crossover, and the solution
+    /// has no basis.
+    NonBasic,
+}
+
 /// Configuration profile for CPLEX.
 ///
 /// Every field is forwarded to CPLEX: the backend sets each one explicitly at the first solve
@@ -217,6 +232,9 @@ pub struct CplexProfile {
     /// LP algorithm (`CPXPARAM_LPMethod`). Default automatic.
     pub lp_method: CplexLpMethod,
 
+    /// Kind of solution an LP solve ends with (`CPXPARAM_SolutionType`). Default automatic.
+    pub solution_type: CplexSolutionType,
+
     /// CPLEX's log on standard output (`CPXPARAM_ScreenOutput`). Default off.
     pub screen_output: bool,
 }
@@ -232,6 +250,7 @@ impl Default for CplexProfile {
             mip_relative_gap: 1e-4,
             presolve: true,
             lp_method: CplexLpMethod::Automatic,
+            solution_type: CplexSolutionType::Automatic,
             screen_output: false,
         }
     }
@@ -239,23 +258,26 @@ impl Default for CplexProfile {
 
 #[cfg(feature = "cplex")]
 impl CplexProfile {
-    /// This profile with `method` for its LPs. The barrier methods need
-    /// `CPXPARAM_SolutionType`, which this profile does not forward, so it offers
-    /// [`LpMethod::Automatic`] alone.
+    /// This profile with `method` for its LPs: `Automatic` sets `lp_method` and `solution_type`
+    /// to CPLEX's defaults (automatic), `BarrierWithCrossover` the barrier and a basic solution,
+    /// `BarrierWithoutCrossover` the barrier and a non-basic solution.
     ///
     /// # Errors
     ///
-    /// `UnsupportedLpMethod` for every other method.
+    /// None: CPLEX offers every [`LpMethod`]. The `Result` matches the other backends'.
     pub fn with_lp_method(self, method: LpMethod) -> Result<Self, SolverError> {
-        match method {
-            LpMethod::Automatic => Ok(self),
-            LpMethod::BarrierWithCrossover | LpMethod::BarrierWithoutCrossover => {
-                Err(SolverError::UnsupportedLpMethod {
-                    method,
-                    backend: crate::CplexSolver::NAME,
-                })
+        let (lp_method, solution_type) = match method {
+            LpMethod::Automatic => (CplexLpMethod::Automatic, CplexSolutionType::Automatic),
+            LpMethod::BarrierWithCrossover => (CplexLpMethod::Barrier, CplexSolutionType::Basic),
+            LpMethod::BarrierWithoutCrossover => {
+                (CplexLpMethod::Barrier, CplexSolutionType::NonBasic)
             }
-        }
+        };
+        Ok(Self {
+            lp_method,
+            solution_type,
+            ..self
+        })
     }
 }
 
@@ -318,7 +340,7 @@ mod tests {
     #[test]
     #[cfg(feature = "cplex")]
     fn cplex_profile_defaults_are_cplex_defaults_but_deterministic() {
-        use super::{CplexLpMethod, CplexParallelMode, CplexProfile};
+        use super::{CplexLpMethod, CplexParallelMode, CplexProfile, CplexSolutionType};
 
         let profile = CplexProfile::default();
         assert_eq!(profile.threads, 0);
@@ -328,6 +350,7 @@ mod tests {
         assert_eq!(profile.mip_relative_gap, 1e-4);
         assert!(profile.presolve);
         assert_eq!(profile.lp_method, CplexLpMethod::Automatic);
+        assert_eq!(profile.solution_type, CplexSolutionType::Automatic);
         assert!(!profile.screen_output);
     }
 
@@ -362,6 +385,50 @@ mod tests {
                     backend: "HiGHS",
                 }) if rejected == method
             ));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "cplex")]
+    fn cplex_maps_each_lp_method_to_the_lp_stages_only() {
+        use super::{CplexLpMethod, CplexSolutionType};
+
+        for (method, lp_method, solution_type) in [
+            (
+                LpMethod::Automatic,
+                CplexLpMethod::Automatic,
+                CplexSolutionType::Automatic,
+            ),
+            (
+                LpMethod::BarrierWithCrossover,
+                CplexLpMethod::Barrier,
+                CplexSolutionType::Basic,
+            ),
+            (
+                LpMethod::BarrierWithoutCrossover,
+                CplexLpMethod::Barrier,
+                CplexSolutionType::NonBasic,
+            ),
+        ] {
+            let profiles = StageProfiles::new(NonZeroU32::new(2), method).unwrap();
+            assert_eq!(
+                profiles.lp,
+                ActiveProfile {
+                    threads: 2,
+                    lp_method,
+                    solution_type,
+                    ..ActiveProfile::default()
+                },
+                "{method}"
+            );
+            assert_eq!(
+                profiles.milp,
+                ActiveProfile {
+                    threads: 2,
+                    ..ActiveProfile::default()
+                },
+                "{method}: the MILP keeps CPLEX's defaults"
+            );
         }
     }
 }

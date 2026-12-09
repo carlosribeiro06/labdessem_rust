@@ -223,6 +223,8 @@ static int int_param_id(int param) {
         return CPXPARAM_ScreenOutput;
     case LDW_PARAM_ADVANCE:
         return CPXPARAM_Advance;
+    case LDW_PARAM_SOLUTION_TYPE:
+        return CPXPARAM_SolutionType;
     default:
         return -1;
     }
@@ -303,6 +305,20 @@ static int int_value_to_cplex(int param, int value, int *out) {
         }
         *out = value;
         return 1;
+    case LDW_PARAM_SOLUTION_TYPE:
+        switch (value) {
+        case LDW_SOLUTION_TYPE_AUTOMATIC:
+            *out = CPX_AUTO_SOLN;
+            return 1;
+        case LDW_SOLUTION_TYPE_BASIC:
+            *out = CPX_BASIC_SOLN;
+            return 1;
+        case LDW_SOLUTION_TYPE_NONBASIC:
+            *out = CPX_NONBASIC_SOLN;
+            return 1;
+        default:
+            return 0;
+        }
     default:
         return 0;
     }
@@ -361,6 +377,20 @@ static int int_value_from_cplex(int param, int value, int *out) {
     case LDW_PARAM_ADVANCE:
         *out = value;
         return value == 0 || value == 1;
+    case LDW_PARAM_SOLUTION_TYPE:
+        switch (value) {
+        case CPX_AUTO_SOLN:
+            *out = LDW_SOLUTION_TYPE_AUTOMATIC;
+            return 1;
+        case CPX_BASIC_SOLN:
+            *out = LDW_SOLUTION_TYPE_BASIC;
+            return 1;
+        case CPX_NONBASIC_SOLN:
+            *out = LDW_SOLUTION_TYPE_NONBASIC;
+            return 1;
+        default:
+            return 0;
+        }
     default:
         return 0;
     }
@@ -677,8 +707,12 @@ int ldw_cplex_chg_col_bounds(ldw_cplex *h, int count, const int *indices, const 
 }
 
 int ldw_cplex_optimize(ldw_cplex *h, int is_mip, int *outcome, int *status,
-                       long long *iterations) {
+                       long long *simplex_iterations, long long *barrier_iterations, int *basic) {
     int rc;
+    int solnmethod;
+    int solntype;
+    int pfeasind;
+    int dfeasind;
 
     if (h->lp == NULL) {
         return no_problem(h);
@@ -689,8 +723,21 @@ int ldw_cplex_optimize(ldw_cplex *h, int is_mip, int *outcome, int *status,
     }
     *status = CPXgetstat(h->env, h->lp);
     *outcome = classify_status(*status);
-    *iterations = is_mip ? (long long)CPXgetmipitcnt(h->env, h->lp)
-                         : (long long)CPXgetitcnt(h->env, h->lp);
+    if (is_mip) {
+        *simplex_iterations = (long long)CPXgetmipitcnt(h->env, h->lp);
+        *barrier_iterations = 0;
+    } else {
+        *simplex_iterations = (long long)CPXgetitcnt(h->env, h->lp);
+        *barrier_iterations = (long long)CPXgetbaritcnt(h->env, h->lp);
+    }
+    *basic = 0;
+    if (*outcome == LDW_OUTCOME_OPTIMAL) {
+        rc = CPXsolninfo(h->env, h->lp, &solnmethod, &solntype, &pfeasind, &dfeasind);
+        if (rc) {
+            return fail(h, rc, "CPXsolninfo");
+        }
+        *basic = solntype == CPX_BASIC_SOLN;
+    }
     h->error_code = 0;
     if (CPXgetstatstring(h->env, *status, h->message) == NULL) {
         snprintf(h->message, sizeof h->message, "CPLEX status %d", *status);

@@ -342,7 +342,9 @@ pub struct SolutionView<'a> {
     /// Reduced costs for variables (length: `num_cols`).
     pub reduced_costs: &'a [f64],
 
-    /// Number of simplex iterations performed.
+    /// Iterations of this solve: for an LP its simplex iterations plus its barrier iterations
+    /// (after the barrier, the simplex ones are the crossover's), for a MIP the solver's MIP
+    /// iteration count. Each backend says how it reads them.
     pub iterations: u64,
 
     /// Wall-clock solve time in seconds.
@@ -380,7 +382,7 @@ pub struct LpSolution {
     /// Reduced costs for variables (length: `num_cols`).
     pub reduced_costs: Vec<f64>,
 
-    /// Number of simplex iterations performed.
+    /// Iterations of the solve, as [`SolutionView::iterations`] counts them.
     pub iterations: u64,
 
     /// Wall-clock solve time in seconds.

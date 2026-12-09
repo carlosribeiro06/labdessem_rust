@@ -18,7 +18,7 @@
 use std::ffi::{CStr, c_char, c_int, c_longlong};
 use std::ptr::{self, NonNull};
 
-use crate::profile::{CplexLpMethod, CplexParallelMode};
+use crate::profile::{CplexLpMethod, CplexParallelMode, CplexSolutionType};
 use crate::sparse::MergeBuffers;
 use crate::{LpTemplate, RowBatch, VariableDomain};
 
@@ -62,6 +62,7 @@ mod code {
     pub(super) const PARAM_LP_METHOD: c_int = 6;
     pub(super) const PARAM_SCREEN_OUTPUT: c_int = 7;
     pub(super) const PARAM_ADVANCE: c_int = 8;
+    pub(super) const PARAM_SOLUTION_TYPE: c_int = 9;
 
     pub(super) const PARALLEL_DETERMINISTIC: c_int = 0;
     pub(super) const PARALLEL_OPPORTUNISTIC: c_int = 1;
@@ -74,6 +75,10 @@ mod code {
     pub(super) const LP_METHOD_BARRIER: c_int = 4;
     pub(super) const LP_METHOD_SIFTING: c_int = 5;
     pub(super) const LP_METHOD_CONCURRENT: c_int = 6;
+
+    pub(super) const SOLUTION_TYPE_AUTOMATIC: c_int = 0;
+    pub(super) const SOLUTION_TYPE_BASIC: c_int = 1;
+    pub(super) const SOLUTION_TYPE_NONBASIC: c_int = 2;
 }
 
 // SAFETY: these declarations match `csrc/cplex_wrapper.h` parameter for parameter (`int` is
@@ -159,7 +164,9 @@ unsafe extern "C" {
         is_mip: c_int,
         outcome: *mut c_int,
         status: *mut c_int,
-        iterations: *mut c_longlong,
+        simplex_iterations: *mut c_longlong,
+        barrier_iterations: *mut c_longlong,
+        basic: *mut c_int,
     ) -> c_int;
     fn ldw_cplex_get_solution(
         h: *mut RawHandle,
@@ -216,6 +223,7 @@ pub(crate) enum Setting {
     MipRelativeGap(f64),
     Presolve(bool),
     LpMethod(CplexLpMethod),
+    SolutionType(CplexSolutionType),
     ScreenOutput(bool),
     /// `CPXPARAM_Advance` at 1 (use the installed basis) or 0 (ignore all starting information).
     Advance(bool),
@@ -246,8 +254,15 @@ pub(crate) struct Optimized {
     pub(crate) status: i32,
     /// CPLEX's text for `status`.
     pub(crate) status_text: String,
-    /// Simplex iterations of this run.
-    pub(crate) iterations: u64,
+    /// Simplex iterations of this run: `CPXgetmipitcnt` for a MIP; for an LP `CPXgetitcnt`, which
+    /// after the barrier counts the crossover's iterations.
+    pub(crate) simplex_iterations: u64,
+    /// Barrier iterations of this run (`CPXgetbaritcnt`): 0 when an LP was solved by simplex,
+    /// `None` for a MIP.
+    pub(crate) barrier_iterations: Option<u64>,
+    /// Whether the outcome is optimal and the solution basic (`CPXsolninfo`), so that it has a
+    /// basis to read.
+    pub(crate) basic: bool,
 }
 
 /// Owns one CPLEX environment and one problem object, and the scratch arrays the wrapper fills.
@@ -323,6 +338,14 @@ fn lp_method_code(method: CplexLpMethod) -> c_int {
         CplexLpMethod::Barrier => code::LP_METHOD_BARRIER,
         CplexLpMethod::Sifting => code::LP_METHOD_SIFTING,
         CplexLpMethod::Concurrent => code::LP_METHOD_CONCURRENT,
+    }
+}
+
+fn solution_type_code(solution_type: CplexSolutionType) -> c_int {
+    match solution_type {
+        CplexSolutionType::Automatic => code::SOLUTION_TYPE_AUTOMATIC,
+        CplexSolutionType::Basic => code::SOLUTION_TYPE_BASIC,
+        CplexSolutionType::NonBasic => code::SOLUTION_TYPE_NONBASIC,
     }
 }
 
@@ -416,6 +439,9 @@ impl CplexHandle {
             Setting::ParallelMode(mode) => (code::PARAM_PARALLEL_MODE, parallel_code(mode)),
             Setting::Presolve(on) => (code::PARAM_PRESOLVE, c_int::from(on)),
             Setting::LpMethod(method) => (code::PARAM_LP_METHOD, lp_method_code(method)),
+            Setting::SolutionType(solution_type) => {
+                (code::PARAM_SOLUTION_TYPE, solution_type_code(solution_type))
+            }
             Setting::ScreenOutput(on) => (code::PARAM_SCREEN_OUTPUT, c_int::from(on)),
             Setting::Advance(on) => (code::PARAM_ADVANCE, c_int::from(on)),
             Setting::FeasibilityTolerance(value) => {
@@ -456,10 +482,16 @@ impl CplexHandle {
             CplexLpMethod::Sifting,
             CplexLpMethod::Concurrent,
         ];
+        const SOLUTION_TYPES: [CplexSolutionType; 3] = [
+            CplexSolutionType::Automatic,
+            CplexSolutionType::Basic,
+            CplexSolutionType::NonBasic,
+        ];
         let unknown = |what: &str, value: c_int| FfiError::new(format!("{what}: code {value}"));
         let threads = self.get_int(code::PARAM_THREADS)?;
         let mode = self.get_int(code::PARAM_PARALLEL_MODE)?;
         let method = self.get_int(code::PARAM_LP_METHOD)?;
+        let solution_type = self.get_int(code::PARAM_SOLUTION_TYPE)?;
         Ok(crate::CplexProfile {
             threads: u32::try_from(threads).map_err(|_| unknown("threads", threads))?,
             parallel_mode: MODES
@@ -474,6 +506,10 @@ impl CplexHandle {
                 .into_iter()
                 .find(|&m| lp_method_code(m) == method)
                 .ok_or_else(|| unknown("LP method", method))?,
+            solution_type: SOLUTION_TYPES
+                .into_iter()
+                .find(|&t| solution_type_code(t) == solution_type)
+                .ok_or_else(|| unknown("solution type", solution_type))?,
             screen_output: self.get_int(code::PARAM_SCREEN_OUTPUT)? != 0,
         })
     }
@@ -704,20 +740,30 @@ impl CplexHandle {
 
     /// Runs `CPXmipopt` (`is_mip`) or `CPXlpopt` on the resident problem.
     pub(crate) fn optimize(&mut self, is_mip: bool) -> Result<Optimized, FfiError> {
-        let (mut outcome, mut status, mut iterations): (c_int, c_int, c_longlong) = (0, 0, 0);
-        // SAFETY: live, exclusively borrowed handle; three valid out-pointers.
+        let (mut outcome, mut status, mut basic): (c_int, c_int, c_int) = (0, 0, 0);
+        let (mut simplex, mut barrier): (c_longlong, c_longlong) = (0, 0);
+        // SAFETY: live, exclusively borrowed handle; five valid out-pointers.
         let rc = unsafe {
             ldw_cplex_optimize(
                 self.raw.as_ptr(),
                 c_int::from(is_mip),
                 &raw mut outcome,
                 &raw mut status,
-                &raw mut iterations,
+                &raw mut simplex,
+                &raw mut barrier,
+                &raw mut basic,
             )
         };
         self.check(rc)?;
-        let iterations = u64::try_from(iterations)
-            .map_err(|_| FfiError::new(format!("CPLEX reported {iterations} iterations")))?;
+        let count = |what: &str, n: c_longlong| {
+            u64::try_from(n).map_err(|_| FfiError::new(format!("CPLEX reported {n} {what}")))
+        };
+        let simplex_iterations = count("simplex iterations", simplex)?;
+        let barrier_iterations = if is_mip {
+            None
+        } else {
+            Some(count("barrier iterations", barrier)?)
+        };
         // SAFETY: live handle; the status text is a NUL-terminated buffer inside it, copied now.
         let status_text = unsafe { CStr::from_ptr(ldw_cplex_message(self.raw.as_ptr())) }
             .to_string_lossy()
@@ -726,7 +772,9 @@ impl CplexHandle {
             outcome: outcome_from_code(outcome)?,
             status,
             status_text,
-            iterations,
+            simplex_iterations,
+            barrier_iterations,
+            basic: basic != 0,
         })
     }
 
@@ -957,6 +1005,7 @@ mod tests {
             ("LDW_PARAM_LP_METHOD", code::PARAM_LP_METHOD),
             ("LDW_PARAM_SCREEN_OUTPUT", code::PARAM_SCREEN_OUTPUT),
             ("LDW_PARAM_ADVANCE", code::PARAM_ADVANCE),
+            ("LDW_PARAM_SOLUTION_TYPE", code::PARAM_SOLUTION_TYPE),
             ("LDW_PARALLEL_DETERMINISTIC", code::PARALLEL_DETERMINISTIC),
             ("LDW_PARALLEL_OPPORTUNISTIC", code::PARALLEL_OPPORTUNISTIC),
             ("LDW_PARALLEL_AUTO", code::PARALLEL_AUTO),
@@ -967,6 +1016,9 @@ mod tests {
             ("LDW_LP_METHOD_BARRIER", code::LP_METHOD_BARRIER),
             ("LDW_LP_METHOD_SIFTING", code::LP_METHOD_SIFTING),
             ("LDW_LP_METHOD_CONCURRENT", code::LP_METHOD_CONCURRENT),
+            ("LDW_SOLUTION_TYPE_AUTOMATIC", code::SOLUTION_TYPE_AUTOMATIC),
+            ("LDW_SOLUTION_TYPE_BASIC", code::SOLUTION_TYPE_BASIC),
+            ("LDW_SOLUTION_TYPE_NONBASIC", code::SOLUTION_TYPE_NONBASIC),
         ];
         for (name, value) in mirrored {
             assert!(
