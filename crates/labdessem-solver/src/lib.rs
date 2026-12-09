@@ -49,6 +49,7 @@ pub use error::SolverError;
 pub use profile::HighsProfile;
 #[cfg(feature = "cplex")]
 pub use profile::{CplexLpMethod, CplexParallelMode, CplexProfile};
+pub use profile::{LpMethod, StageProfiles};
 pub use statistics::SolverStatistics;
 pub use trait_def::SolverInterface;
 pub use types::{Basis, LpSolution, LpTemplate, RowBatch, SolutionView, VariableDomain};

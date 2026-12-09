@@ -2,6 +2,8 @@
 
 use std::{error::Error, fmt};
 
+use crate::LpMethod;
+
 /// Terminal failure modes from a solve attempt.
 #[derive(Debug, Clone)]
 pub enum SolverError {
@@ -50,6 +52,14 @@ pub enum SolverError {
 
     /// I/O error from underlying system.
     Io(String),
+
+    /// The backend of this build cannot solve LPs with the requested method.
+    UnsupportedLpMethod {
+        /// The requested method.
+        method: LpMethod,
+        /// Name of the backend.
+        backend: &'static str,
+    },
 }
 
 impl fmt::Display for SolverError {
@@ -84,6 +94,9 @@ impl fmt::Display for SolverError {
                 )
             }
             Self::Io(message) => write!(f, "I/O error: {message}"),
+            Self::UnsupportedLpMethod { method, backend } => {
+                write!(f, "the {backend} backend cannot solve LPs by {method}")
+            }
         }
     }
 }
@@ -181,6 +194,18 @@ mod tests {
         let s = err.to_string();
         assert!(s.contains("I/O error"));
         assert!(s.contains("file not found"));
+    }
+
+    #[test]
+    fn solver_error_display_unsupported_lp_method() {
+        let err = SolverError::UnsupportedLpMethod {
+            method: LpMethod::BarrierWithoutCrossover,
+            backend: "HiGHS",
+        };
+        assert_eq!(
+            err.to_string(),
+            "the HiGHS backend cannot solve LPs by barrier without crossover"
+        );
     }
 
     #[test]

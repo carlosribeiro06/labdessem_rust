@@ -1,4 +1,67 @@
-//! Solver profile configuration: one profile type per backend.
+//! Solver profile configuration: one profile type per backend, the backend-agnostic
+//! [`LpMethod`], and the [`StageProfiles`] of a run.
+
+use std::fmt;
+#[cfg(any(feature = "highs", feature = "cplex"))]
+use std::num::NonZeroU32;
+
+#[cfg(any(feature = "highs", feature = "cplex"))]
+use crate::{ActiveProfile, SolverError};
+
+/// How the LPs of a run are solved, whatever the backend. Each backend profile maps it to its own
+/// options with `with_lp_method`; a backend that cannot honor a method rejects it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LpMethod {
+    /// The backend's default algorithm: the behavior from before this choice existed.
+    #[default]
+    Automatic,
+    /// Interior point (barrier), then crossover to a basic (vertex) solution.
+    BarrierWithCrossover,
+    /// Interior point (barrier) only. The solution has no basis, and when the LP has more than
+    /// one optimal dual solution its duals are an interior point of that set, not a vertex.
+    BarrierWithoutCrossover,
+}
+
+impl fmt::Display for LpMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Automatic => "the automatic method",
+            Self::BarrierWithCrossover => "barrier with crossover",
+            Self::BarrierWithoutCrossover => "barrier without crossover",
+        })
+    }
+}
+
+/// The profile of each kind of solve of a run: `lp` for the LP, LP-FIXED and LP-CALC-CMO stages,
+/// `milp` for the MILP stage. Whoever solves a stage applies its profile before the solve.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StageProfiles<P> {
+    /// Profile of the LP, LP-FIXED and LP-CALC-CMO stages.
+    pub lp: P,
+    /// Profile of the MILP stage.
+    pub milp: P,
+}
+
+#[cfg(any(feature = "highs", feature = "cplex"))]
+impl StageProfiles<ActiveProfile> {
+    /// The profiles of a run on this build's backend: its default profile with `threads`, when
+    /// given, for both kinds of solve, and `lp_method` for the LP stages only. The MILP stage
+    /// keeps the backend's default algorithm.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedLpMethod` when the backend of this build cannot solve LPs by `lp_method`.
+    pub fn new(threads: Option<NonZeroU32>, lp_method: LpMethod) -> Result<Self, SolverError> {
+        let mut milp = ActiveProfile::default();
+        if let Some(threads) = threads {
+            milp.threads = threads.get();
+        }
+        Ok(Self {
+            lp: milp.with_lp_method(lp_method)?,
+            milp,
+        })
+    }
+}
 
 /// Configuration profile for `HiGHS` solver options.
 ///
@@ -59,6 +122,27 @@ impl Default for HighsProfile {
     }
 }
 
+#[cfg(feature = "highs")]
+impl HighsProfile {
+    /// This profile with `method` for its LPs. The `HiGHS` backend forwards no algorithm option
+    /// (only `threads` reaches `HiGHS`), so it offers [`LpMethod::Automatic`] alone.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedLpMethod` for every other method.
+    pub fn with_lp_method(self, method: LpMethod) -> Result<Self, SolverError> {
+        match method {
+            LpMethod::Automatic => Ok(self),
+            LpMethod::BarrierWithCrossover | LpMethod::BarrierWithoutCrossover => {
+                Err(SolverError::UnsupportedLpMethod {
+                    method,
+                    backend: crate::HighsSolver::NAME,
+                })
+            }
+        }
+    }
+}
+
 /// How CPLEX schedules its threads (`CPXPARAM_Parallel`).
 #[cfg(feature = "cplex")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,7 +157,8 @@ pub enum CplexParallelMode {
     Auto,
 }
 
-/// Algorithm CPLEX uses for an LP and for the LP relaxations of a MIP (`CPXPARAM_LPMethod`).
+/// Algorithm CPLEX uses for an LP (`CPXPARAM_LPMethod`). In the C API it does not apply to a
+/// MIP, whose first relaxation follows `CPXPARAM_MIP_Strategy_StartAlgorithm`.
 #[cfg(feature = "cplex")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CplexLpMethod {
@@ -152,10 +237,42 @@ impl Default for CplexProfile {
     }
 }
 
+#[cfg(feature = "cplex")]
+impl CplexProfile {
+    /// This profile with `method` for its LPs. The barrier methods need
+    /// `CPXPARAM_SolutionType`, which this profile does not forward, so it offers
+    /// [`LpMethod::Automatic`] alone.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedLpMethod` for every other method.
+    pub fn with_lp_method(self, method: LpMethod) -> Result<Self, SolverError> {
+        match method {
+            LpMethod::Automatic => Ok(self),
+            LpMethod::BarrierWithCrossover | LpMethod::BarrierWithoutCrossover => {
+                Err(SolverError::UnsupportedLpMethod {
+                    method,
+                    backend: crate::CplexSolver::NAME,
+                })
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     #[cfg(feature = "highs")]
     use super::HighsProfile;
+    #[cfg(any(feature = "highs", feature = "cplex"))]
+    use super::{LpMethod, StageProfiles};
+    #[cfg(any(feature = "highs", feature = "cplex"))]
+    use crate::ActiveProfile;
+    #[cfg(feature = "highs")]
+    use crate::SolverError;
+    #[cfg(any(feature = "highs", feature = "cplex"))]
+    use std::num::NonZeroU32;
 
     #[test]
     #[cfg(feature = "highs")]
@@ -212,5 +329,39 @@ mod tests {
         assert!(profile.presolve);
         assert_eq!(profile.lp_method, CplexLpMethod::Automatic);
         assert!(!profile.screen_output);
+    }
+
+    #[test]
+    #[cfg(any(feature = "highs", feature = "cplex"))]
+    fn the_automatic_lp_method_gives_the_default_profile_to_every_stage() {
+        // The behavior from before `LpMethod` existed: nothing differs from the default profile.
+        let profiles = StageProfiles::new(None, LpMethod::Automatic).unwrap();
+        assert_eq!(profiles.lp, ActiveProfile::default());
+        assert_eq!(profiles.milp, ActiveProfile::default());
+    }
+
+    #[test]
+    #[cfg(any(feature = "highs", feature = "cplex"))]
+    fn threads_reach_both_kinds_of_solve() {
+        let profiles = StageProfiles::new(NonZeroU32::new(3), LpMethod::Automatic).unwrap();
+        assert_eq!(profiles.lp.threads, 3);
+        assert_eq!(profiles.milp.threads, 3);
+    }
+
+    #[test]
+    #[cfg(feature = "highs")]
+    fn highs_rejects_the_barrier_lp_methods() {
+        for method in [
+            LpMethod::BarrierWithCrossover,
+            LpMethod::BarrierWithoutCrossover,
+        ] {
+            assert!(matches!(
+                StageProfiles::new(None, method),
+                Err(SolverError::UnsupportedLpMethod {
+                    method: rejected,
+                    backend: "HiGHS",
+                }) if rejected == method
+            ));
+        }
     }
 }
