@@ -17,7 +17,7 @@ use labdessem_core::system::{
 };
 use labdessem_model::SolveMode;
 use labdessem_network::{DcNetworkModel, FlowCutKey};
-use labdessem_solver::{ActiveSolver, SolverError, SolverInterface};
+use labdessem_solver::{ActiveSolver, SolverError, SolverInterface, StageProfiles};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::{MaxSwallowingState, MaxSwallowingTraceEntry};
@@ -25,7 +25,7 @@ use crate::results::IterationReport;
 use crate::workflow::{ExecutionOption, IterationStage};
 
 use super::orchestration::run_simulation_with_state;
-use super::solve::{solve_stage, solve_stage_without_network};
+use super::solve::{StageSolver, solve_stage, solve_stage_without_network};
 
 /// Thermal limit of the single line of [`max_swallowing_network_fixture`].
 #[derive(Debug, Clone, Copy)]
@@ -315,7 +315,7 @@ fn cut_loop_feeds_each_lp_the_previous_lp_bounds() {
         true,
         ExecutionOption::Iterative,
         Some(&mut state),
-        None,
+        &StageProfiles::default(),
     )
     .expect("fixture simulation solves");
     let trace = state.trace();
@@ -391,9 +391,15 @@ fn max_swallowing_trace_is_consistent_on_every_path() {
         let case = format!("{option:?} network={network}");
         let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
 
-        let result = run_simulation_with_state(&system, network, option, Some(&mut state), None)
-            .map_err(|error| format!("{case}: {error}"))
-            .expect("fixture simulation solves");
+        let result = run_simulation_with_state(
+            &system,
+            network,
+            option,
+            Some(&mut state),
+            &StageProfiles::default(),
+        )
+        .map_err(|error| format!("{case}: {error}"))
+        .expect("fixture simulation solves");
 
         assert!(
             !state.trace().is_empty(),
@@ -416,9 +422,15 @@ fn max_swallowing_outcome_matches_final_trace_entry() {
         let case = format!("{option:?} network={network}");
         let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
 
-        let result = run_simulation_with_state(&system, network, option, Some(&mut state), None)
-            .map_err(|error| format!("{case}: {error}"))
-            .expect("fixture simulation solves");
+        let result = run_simulation_with_state(
+            &system,
+            network,
+            option,
+            Some(&mut state),
+            &StageProfiles::default(),
+        )
+        .map_err(|error| format!("{case}: {error}"))
+        .expect("fixture simulation solves");
 
         let outcome = result
             .max_swallowing
@@ -461,7 +473,7 @@ fn max_swallowing_bounds_match_between_network_and_no_network_paths() {
         true,
         ExecutionOption::Iterative,
         Some(&mut state_net),
-        None,
+        &StageProfiles::default(),
     )
     .expect("network path solves");
     let plain = run_simulation_with_state(
@@ -469,7 +481,7 @@ fn max_swallowing_bounds_match_between_network_and_no_network_paths() {
         false,
         ExecutionOption::Iterative,
         Some(&mut state_plain),
-        None,
+        &StageProfiles::default(),
     )
     .expect("no-network path solves");
 
@@ -543,7 +555,10 @@ fn relaxed_solve_stage_recalculates_once_on_returned_solution() {
     let mut steps = Vec::new();
     let mut network_infeasibilities = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();
-    let mut solver = ActiveSolver::new().expect("solver instance");
+    let mut solver = StageSolver::new(
+        ActiveSolver::new().expect("solver instance"),
+        StageProfiles::default(),
+    );
 
     let (solution, _violations, used_slacks) = solve_stage(
         &system,
@@ -585,7 +600,10 @@ fn relaxed_solve_stage_without_network_recalculates_once_on_returned_solution() 
     let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
     let mut steps = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();
-    let mut solver = ActiveSolver::new().expect("solver instance");
+    let mut solver = StageSolver::new(
+        ActiveSolver::new().expect("solver instance"),
+        StageProfiles::default(),
+    );
 
     let solution = solve_stage_without_network(
         &system,
@@ -673,7 +691,10 @@ fn run_stage(system: &System, network: bool, max_swallowing: bool) -> StageRun {
     let mut steps = Vec::new();
     let mut network_infeasibilities = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();
-    let mut solver = ActiveSolver::new().expect("solver instance");
+    let mut solver = StageSolver::new(
+        ActiveSolver::new().expect("solver instance"),
+        StageProfiles::default(),
+    );
     let max_swallowing = max_swallowing.then_some(&mut state);
 
     let result = if network {
@@ -710,7 +731,7 @@ fn run_stage(system: &System, network: bool, max_swallowing: bool) -> StageRun {
 
     StageRun {
         result,
-        solve_count: solver.statistics().solve_count,
+        solve_count: solver.solver().statistics().solve_count,
         steps,
         trace_len: state.trace().len(),
         record_count: network_infeasibilities.len() + operational_limit_infeasibilities.len(),

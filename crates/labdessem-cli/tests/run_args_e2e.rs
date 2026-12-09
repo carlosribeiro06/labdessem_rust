@@ -128,6 +128,38 @@ fn help_documents_threads_and_is_honoured_in_any_position() {
 }
 
 #[test]
+#[cfg(feature = "highs")]
+fn a_barrier_lp_method_fails_on_highs_before_the_case_is_read() {
+    // No CAD or OPER: reading the case would fail with another error.
+    let dir = TempDir::new().expect("create the temp dir of the config");
+    for (value, method) in [
+        ("pontos_interiores_simplex", "barrier with crossover"),
+        ("pontos_interiores", "barrier without crossover"),
+    ] {
+        let config = STUDY_CONFIG.replacen(
+            "\"EngMax\": 0\n",
+            &format!("\"EngMax\": 0,\n  \"metodo_pl\": \"{value}\"\n"),
+            1,
+        );
+        fs::write(dir.path().join("study_config.json"), config).expect("write study_config.json");
+
+        let (output, stderr) = labdessem(dir.path(), &["run"]);
+        assert_eq!(output.status.code(), Some(1), "{value}; stderr:\n{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "study_config.json: metodo_pl \"{value}\": the HiGHS backend cannot solve LPs by \
+                 {method}"
+            )),
+            "{value}; stderr:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("Reading input data"),
+            "{value}; stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn threads_show_in_the_banner_and_keep_the_objective() {
     let case = derived_case();
     let elsewhere = TempDir::new().expect("create an unrelated working dir");

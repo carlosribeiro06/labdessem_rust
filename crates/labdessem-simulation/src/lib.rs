@@ -40,9 +40,8 @@ pub use results::{
 };
 pub use workflow::{ExecutionOption, IterationStage};
 
-use std::num::NonZeroU32;
-
 use labdessem_core::system::System;
+use labdessem_solver::{ActiveProfile, StageProfiles};
 
 /// Run iterative simulation with optional network constraints.
 pub fn run_iterative_simulation(
@@ -62,34 +61,36 @@ pub fn run_simulation(
 }
 
 /// Run simulation with specified execution option, optional max swallowing and
-/// an optional thread count for the solver of this build
-/// ([`labdessem_solver::active_solver_name`]).
+/// the profiles of the solver of this build ([`labdessem_solver::active_solver_name`]):
+/// `profiles.milp` for the MILP stage, `profiles.lp` for the LP, LP-FIXED and
+/// LP-CALC-CMO stages. [`StageProfiles::new`] builds them from a thread count and
+/// an LP method; [`StageProfiles::default`] is the solver's default for every stage.
 ///
-/// `threads: None` keeps the solver's automatic default. Both solvers take the
+/// A `threads` of 0 keeps the solver's automatic default. Both solvers take the
 /// count as a C `int`.
 ///
 /// - `HiGHS`: the default is half the logical CPUs, rounded up, and never
 ///   conflicts. `HiGHS` fixes its thread pool on the first solve of each OS
-///   thread, so a later run on that OS thread whose `Some(n)` differs from the
+///   thread, so a later run on that OS thread whose count differs from the
 ///   size already fixed (the automatic one included) panics inside the `highs`
-///   crate. A `Some(n)` above `i32::MAX` panics there too, and a large one that
+///   crate. A count above `i32::MAX` panics there too, and a large one that
 ///   the system cannot start `n - 1` threads for aborts the process.
 /// - CPLEX: the default lets CPLEX choose (`CPXPARAM_Threads` = 0); each run
-///   sets its own count. A `Some(n)` above `i32::MAX` fails the run with a
+///   sets its own count. A count above `i32::MAX` fails the run with a
 ///   solver error.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
     execution_option: ExecutionOption,
     max_swallowing_enabled: bool,
-    threads: Option<NonZeroU32>,
+    profiles: &StageProfiles<ActiveProfile>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     stages::run_simulation_with_max_swallowing(
         system,
         network_enabled,
         execution_option,
         max_swallowing_enabled,
-        threads,
+        profiles,
     )
 }
 
@@ -334,6 +335,7 @@ mod tests {
     #[cfg(feature = "highs")]
     fn threads_reach_highs() {
         use super::{ExecutionOption, run_simulation_with_max_swallowing};
+        use labdessem_solver::{LpMethod, StageProfiles};
         use std::num::NonZeroU32;
 
         // HiGHS fixes its thread pool on the first solve of an OS thread and the
@@ -348,7 +350,8 @@ mod tests {
                     true,
                     ExecutionOption::Iterative,
                     false,
-                    NonZeroU32::new(threads),
+                    &StageProfiles::new(NonZeroU32::new(threads), LpMethod::Automatic)
+                        .expect("HiGHS offers the automatic LP method"),
                 )
             };
             run(2).expect("a run with 2 threads should succeed");
@@ -478,7 +481,7 @@ mod tests {
             false,
             ExecutionOption::Iterative,
             true,
-            None,
+            &labdessem_solver::StageProfiles::default(),
         )
         .expect("Simulation with max swallowing enabled should succeed");
 
@@ -510,7 +513,7 @@ mod tests {
             false,
             ExecutionOption::Iterative,
             false,
-            None,
+            &labdessem_solver::StageProfiles::default(),
         )
         .expect("Simulation with max swallowing disabled should succeed");
 

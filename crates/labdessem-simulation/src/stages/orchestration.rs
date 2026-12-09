@@ -1,12 +1,11 @@
 //! Simulation orchestration and strategy execution.
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
 
 use labdessem_core::system::System;
 use labdessem_model::SolveMode;
 use labdessem_network::{DcNetworkModel, FlowCutKey, all_flow_constraints, compute_line_flows};
-use labdessem_solver::{ActiveProfile, ActiveSolver, SolverInterface};
+use labdessem_solver::{ActiveProfile, ActiveSolver, SolverInterface, StageProfiles};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::MaxSwallowingState;
@@ -14,7 +13,7 @@ use crate::results::IterativeSimulationResult;
 use crate::workflow::{ExecutionOption, IterationStage};
 
 use super::helpers::{compute_cmb_cmo_data, extend_cut_set, summarize_added_flow_cut_lines};
-use super::solve::{run_lp_cut_loop, solve_stage, solve_stage_without_network};
+use super::solve::{StageSolver, run_lp_cut_loop, solve_stage, solve_stage_without_network};
 
 /// Run simulation with the specified execution option.
 pub fn run_simulation(
@@ -22,17 +21,23 @@ pub fn run_simulation(
     network_enabled: bool,
     execution_option: ExecutionOption,
 ) -> Result<IterativeSimulationResult, SimulationError> {
-    run_simulation_with_max_swallowing(system, network_enabled, execution_option, false, None)
+    run_simulation_with_max_swallowing(
+        system,
+        network_enabled,
+        execution_option,
+        false,
+        &StageProfiles::default(),
+    )
 }
 
-/// Run simulation with the specified execution option, optional max swallowing
-/// and an optional solver thread count (`None` keeps the solver's automatic default).
+/// Run simulation with the specified execution option, optional max swallowing and the solver
+/// profile of each kind of solve.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
     execution_option: ExecutionOption,
     max_swallowing_enabled: bool,
-    threads: Option<NonZeroU32>,
+    profiles: &StageProfiles<ActiveProfile>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut max_swallowing_state = max_swallowing_enabled
         .then(|| MaxSwallowingState::new(system))
@@ -42,7 +47,7 @@ pub fn run_simulation_with_max_swallowing(
         network_enabled,
         execution_option,
         max_swallowing_state.as_mut(),
-        threads,
+        profiles,
     )
 }
 
@@ -51,16 +56,11 @@ pub(super) fn run_simulation_with_state(
     network_enabled: bool,
     execution_option: ExecutionOption,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
-    threads: Option<NonZeroU32>,
+    profiles: &StageProfiles<ActiveProfile>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
-    let mut solver = ActiveSolver::new()
+    let solver = ActiveSolver::new()
         .map_err(|e| SimulationError::IterativeProcess(format!("Failed to create solver: {e}")))?;
-    if let Some(threads) = threads {
-        solver.apply_profile(&ActiveProfile {
-            threads: threads.get(),
-            ..ActiveProfile::default()
-        });
-    }
+    let mut solver = StageSolver::new(solver, *profiles);
 
     let mut result = match execution_option {
         ExecutionOption::Iterative => run_iterative_simulation_strategy(
@@ -94,7 +94,7 @@ fn run_iterative_simulation_strategy<S: SolverInterface>(
     system: &System,
     network_enabled: bool,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
-    solver: &mut S,
+    solver: &mut StageSolver<S>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     if !network_enabled {
         return run_simulation_without_network(system, max_swallowing, solver);
@@ -263,7 +263,7 @@ fn run_single_milp_simulation<S: SolverInterface>(
     system: &System,
     network_enabled: bool,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
-    solver: &mut S,
+    solver: &mut StageSolver<S>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut steps = Vec::new();
     let mut network_infeasibilities = Vec::new();
@@ -376,7 +376,7 @@ fn run_single_milp_simulation<S: SolverInterface>(
 fn run_simulation_without_network<S: SolverInterface>(
     system: &System,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
-    solver: &mut S,
+    solver: &mut StageSolver<S>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut steps = Vec::new();
     let mut operational_limit_infeasibilities = Vec::new();
@@ -435,4 +435,162 @@ fn run_simulation_without_network<S: SolverInterface>(
         flow_cut_mapping,
         max_swallowing: None,
     })
+}
+
+#[cfg(test)]
+// Rationale: tests use expect() for clearer failure messages
+#[allow(clippy::expect_used)]
+mod tests {
+    use labdessem_core::system::System;
+    use labdessem_core::test_support::minimal_system_with_hydro;
+    use labdessem_solver::{
+        ActiveSolver, Basis, LpTemplate, RowBatch, SolutionView, SolverError, SolverInterface,
+        SolverStatistics, StageProfiles, VariableDomain,
+    };
+
+    use super::{run_iterative_simulation_strategy, run_single_milp_simulation};
+    use crate::stages::solve::StageSolver;
+
+    /// Stands in for the profile of one kind of solve.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    enum ProfileTag {
+        /// No profile applied yet.
+        #[default]
+        Unset,
+        Lp,
+        Milp,
+    }
+
+    /// One solve as [`RecordingSolver`] saw it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct RecordedSolve {
+        /// Profile applied last before the solve.
+        profile: ProfileTag,
+        /// Whether the loaded model has binary columns, which only the MILP stage's has.
+        binary_columns: bool,
+    }
+
+    /// Solves with `ActiveSolver` and records each solve.
+    struct RecordingSolver {
+        inner: ActiveSolver,
+        applied: ProfileTag,
+        binary_columns: bool,
+        solves: Vec<RecordedSolve>,
+    }
+
+    impl RecordingSolver {
+        fn new() -> Self {
+            Self {
+                inner: ActiveSolver::new().expect("solver instance"),
+                applied: ProfileTag::Unset,
+                binary_columns: false,
+                solves: Vec::new(),
+            }
+        }
+    }
+
+    impl SolverInterface for RecordingSolver {
+        type Profile = ProfileTag;
+
+        fn apply_profile(&mut self, profile: &ProfileTag) {
+            self.applied = *profile;
+        }
+
+        fn load_model(&mut self, template: &LpTemplate) {
+            self.binary_columns = template.col_domains.contains(&VariableDomain::Binary);
+            self.inner.load_model(template);
+        }
+
+        fn add_rows(&mut self, rows: &RowBatch) {
+            self.inner.add_rows(rows);
+        }
+
+        fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
+            self.inner.set_row_bounds(indices, lower, upper);
+        }
+
+        fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
+            self.inner.set_col_bounds(indices, lower, upper);
+        }
+
+        fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
+            self.solves.push(RecordedSolve {
+                profile: self.applied,
+                binary_columns: self.binary_columns,
+            });
+            self.inner.solve(basis)
+        }
+
+        fn get_basis(&mut self, out: &mut Basis) {
+            self.inner.get_basis(out);
+        }
+
+        fn statistics(&self) -> SolverStatistics {
+            self.inner.statistics()
+        }
+
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+
+        fn solver_name_version(&self) -> String {
+            self.inner.solver_name_version()
+        }
+    }
+
+    /// `minimal_system_with_hydro()` with both unit-commitment flags on, so the MILP stage has
+    /// binary columns.
+    fn uc_system() -> System {
+        let mut system = minimal_system_with_hydro();
+        system.thermal_unit_commitment_enabled = true;
+        system.hydro_unit_commitment_enabled = true;
+        system
+    }
+
+    /// Every solve of `run` applies `milp` to the MILP stage alone and `lp` to every other stage.
+    fn assert_each_stage_solves_with_its_profile(
+        run: impl FnOnce(&mut StageSolver<RecordingSolver>),
+    ) {
+        let mut solver = StageSolver::new(
+            RecordingSolver::new(),
+            StageProfiles {
+                lp: ProfileTag::Lp,
+                milp: ProfileTag::Milp,
+            },
+        );
+        run(&mut solver);
+
+        let solves = &solver.solver().solves;
+        assert!(
+            solves.iter().any(|solve| solve.binary_columns),
+            "{solves:?}"
+        );
+        assert!(
+            solves.iter().any(|solve| !solve.binary_columns),
+            "{solves:?}"
+        );
+        for solve in solves {
+            let expected = if solve.binary_columns {
+                ProfileTag::Milp
+            } else {
+                ProfileTag::Lp
+            };
+            assert_eq!(solve.profile, expected, "{solves:?}");
+        }
+    }
+
+    #[test]
+    fn the_milp_stage_alone_solves_with_the_milp_profile() {
+        let system = uc_system();
+        for network_enabled in [false, true] {
+            assert_each_stage_solves_with_its_profile(|solver| {
+                run_iterative_simulation_strategy(&system, network_enabled, None, solver)
+                    .expect("iterative run solves");
+            });
+            assert_each_stage_solves_with_its_profile(|solver| {
+                run_single_milp_simulation(&system, network_enabled, None, solver)
+                    .expect("single-MILP run solves");
+            });
+        }
+    }
 }

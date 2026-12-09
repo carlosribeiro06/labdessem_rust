@@ -7,7 +7,7 @@ use labdessem_io::{
 use labdessem_simulation::{
     ExecutionOption, MaxSwallowingDiagnostic, run_simulation_with_max_swallowing,
 };
-use labdessem_solver::active_solver_name;
+use labdessem_solver::{StageProfiles, active_solver_name};
 
 mod args;
 mod banner;
@@ -142,6 +142,14 @@ fn run_and_print(
     }
 
     let config = read_study_config(&config_path)?;
+    // Before the case is read: a `metodo_pl` this build's solver cannot honor fails at once.
+    let profiles = StageProfiles::new(threads, config.metodo_pl.into()).map_err(|error| {
+        format!(
+            "{}: metodo_pl \"{}\": {error}",
+            config_path.display(),
+            config.metodo_pl
+        )
+    })?;
     let display_path = fs::canonicalize(case_path).unwrap_or_else(|_| case_path.clone());
     let execution_option = ExecutionOption::from_config_value(config.opcao_execucao)?;
 
@@ -156,6 +164,7 @@ fn run_and_print(
         fcf_enabled: config.fcf != 0,
         ton_residual_enabled: config.ton_residual != 0,
         max_swallowing_enabled: config.max_swallowing != 0,
+        lp_method: config.metodo_pl,
         threads,
     });
 
@@ -188,7 +197,7 @@ fn run_and_print(
         network_enabled,
         execution_option,
         max_swallowing_enabled,
-        threads,
+        &profiles,
     )?;
 
     let output_data = conversions::convert_to_output_data(&system, &result);

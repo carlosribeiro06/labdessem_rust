@@ -9,7 +9,9 @@ use labdessem_core::system::System;
 use labdessem_model::indexing::{ColumnOffsets, Indexing};
 use labdessem_model::{Model, SolveMode};
 use labdessem_network::{DcNetworkModel, FlowCutKey, detect_flow_violations};
-use labdessem_solver::{LpSolution, SolverError, SolverInterface, model_to_lp_template};
+use labdessem_solver::{
+    LpSolution, SolverError, SolverInterface, StageProfiles, model_to_lp_template,
+};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::MaxSwallowingState;
@@ -24,14 +26,37 @@ use super::helpers::{
     collect_operational_limit_infeasibilities, extend_cut_set,
 };
 
-/// Solve a model with `solver`, returning LpSolution directly.
-pub(crate) fn solve_model_direct<S: SolverInterface>(
-    solver: &mut S,
-    model: &Model,
-) -> Result<LpSolution, SolverError> {
-    let template = model_to_lp_template(model);
-    solver.load_model(&template);
-    solver.solve(None).map(|view| view.to_owned())
+/// The solver of a run and the profile of each kind of solve. Every stage solves through
+/// [`StageSolver::solve_model`], which applies the profile of the model's kind first.
+pub(crate) struct StageSolver<S: SolverInterface> {
+    solver: S,
+    profiles: StageProfiles<S::Profile>,
+}
+
+impl<S: SolverInterface> StageSolver<S> {
+    pub(crate) fn new(solver: S, profiles: StageProfiles<S::Profile>) -> Self {
+        Self { solver, profiles }
+    }
+
+    /// Solve `model` cold with `profiles.milp` when it is a MILP-stage model and `profiles.lp`
+    /// otherwise (LP, LP-FIXED and LP-CALC-CMO), returning the solution.
+    pub(crate) fn solve_model(&mut self, model: &Model) -> Result<LpSolution, SolverError> {
+        let profile = match model.solve_mode {
+            SolveMode::MixedIntegerLinearProgramming => &self.profiles.milp,
+            SolveMode::LinearProgramming | SolveMode::LinearProgrammingWithFixedCommitment => {
+                &self.profiles.lp
+            }
+        };
+        self.solver.apply_profile(profile);
+        let template = model_to_lp_template(model);
+        self.solver.load_model(&template);
+        self.solver.solve(None).map(|view| view.to_owned())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn solver(&self) -> &S {
+        &self.solver
+    }
 }
 
 /// Apply commitment fixes from a previous MILP solution.
@@ -92,7 +117,7 @@ const MAX_SWALLOWING_EXCEED_TOL_HM3: f64 = 1e-6;
 /// some row is exceeded, and `SimulationError::Solver(error)` (the original error,
 /// unchanged) otherwise.
 fn diagnose_max_swallowing_infeasibility<S: SolverInterface>(
-    solver: &mut S,
+    solver: &mut StageSolver<S>,
     failing_model: &Model,
     max_swallowing_free_model: &Model,
     col_offsets: &ColumnOffsets,
@@ -100,7 +125,7 @@ fn diagnose_max_swallowing_infeasibility<S: SolverInterface>(
     iteration: usize,
     error: SolverError,
 ) -> SimulationError {
-    let Ok(solution) = solve_model_direct(solver, max_swallowing_free_model) else {
+    let Ok(solution) = solver.solve_model(max_swallowing_free_model) else {
         return SimulationError::Solver(error);
     };
     let turbining: HashMap<&str, f64> = max_swallowing_free_model
@@ -148,7 +173,7 @@ pub(crate) fn run_lp_cut_loop<S: SolverInterface>(
     steps: &mut Vec<IterationReport>,
     network_infeasibilities: &mut Vec<NetworkInfeasibilityRecord>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
-    solver: &mut S,
+    solver: &mut StageSolver<S>,
 ) -> Result<(), SimulationError> {
     let mut iteration = 1usize;
     loop {
@@ -201,7 +226,7 @@ pub(crate) fn solve_stage<S: SolverInterface>(
     steps: &mut Vec<IterationReport>,
     network_infeasibilities: &mut Vec<NetworkInfeasibilityRecord>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
-    solver: &mut S,
+    solver: &mut StageSolver<S>,
 ) -> Result<(LpSolution, Vec<FlowViolation>, bool), SimulationError> {
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
     io::stdout().flush().ok();
@@ -233,7 +258,7 @@ pub(crate) fn solve_stage<S: SolverInterface>(
 
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let summary = match solve_model_direct(solver, &model) {
+    let summary = match solver.solve_model(&model) {
         Ok(summary) => summary,
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !accumulated_cuts.is_empty() || !system.operational_limits.is_empty() =>
@@ -251,7 +276,7 @@ pub(crate) fn solve_stage<S: SolverInterface>(
                 true,
             )?;
 
-            let relaxed_summary = match solve_model_direct(solver, &relaxed_model) {
+            let relaxed_summary = match solver.solve_model(&relaxed_model) {
                 Ok(summary) => summary,
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
@@ -342,7 +367,7 @@ pub(crate) fn solve_stage_without_network<S: SolverInterface>(
     iteration: usize,
     steps: &mut Vec<IterationReport>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
-    solver: &mut S,
+    solver: &mut StageSolver<S>,
 ) -> Result<LpSolution, SimulationError> {
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
     io::stdout().flush().ok();
@@ -372,7 +397,7 @@ pub(crate) fn solve_stage_without_network<S: SolverInterface>(
     let (variable_count, constraint_count) = model_dimensions(&model);
 
     let started_at = Instant::now();
-    let summary = match solve_model_direct(solver, &model) {
+    let summary = match solver.solve_model(&model) {
         Ok(summary) => summary,
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !system.operational_limits.is_empty() =>
@@ -389,7 +414,7 @@ pub(crate) fn solve_stage_without_network<S: SolverInterface>(
                 true,
             )?;
 
-            let relaxed_summary = match solve_model_direct(solver, &relaxed_model) {
+            let relaxed_summary = match solver.solve_model(&relaxed_model) {
                 Ok(summary) => summary,
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
@@ -479,8 +504,17 @@ mod tests {
     use labdessem_model::indexing::Indexing;
     use labdessem_model::{ModelError, SolveMode};
     use labdessem_network::{DcNetworkModel, FlowCutKey};
-    use labdessem_solver::ActiveSolver;
+    use labdessem_solver::{ActiveSolver, StageProfiles};
     use std::collections::BTreeSet;
+
+    use super::StageSolver;
+
+    fn stage_solver() -> StageSolver<ActiveSolver> {
+        StageSolver::new(
+            ActiveSolver::new().expect("solver instance"),
+            StageProfiles::default(),
+        )
+    }
 
     #[test]
     fn stage_model_without_max_swallowing_adds_no_max_swallowing_rows() {
@@ -639,7 +673,7 @@ mod tests {
             .push(term_1_generation_limit(Some(10_000.0), Some(20_000.0)));
         let mut steps = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = ActiveSolver::new().expect("solver instance");
+        let mut solver = stage_solver();
 
         solve_stage_without_network(
             &system,
@@ -666,7 +700,7 @@ mod tests {
             .push(term_1_generation_limit(Some(10_000.0), None));
         let mut steps = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = ActiveSolver::new().expect("solver instance");
+        let mut solver = stage_solver();
 
         solve_stage_without_network(
             &system,
@@ -691,7 +725,7 @@ mod tests {
         let mut steps = Vec::new();
         let mut network_records = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = ActiveSolver::new().expect("solver instance");
+        let mut solver = stage_solver();
 
         solve_stage(
             &system,
@@ -731,7 +765,7 @@ mod tests {
         let mut steps = Vec::new();
         let mut network_records = Vec::new();
         let mut limit_records = Vec::new();
-        let mut solver = ActiveSolver::new().expect("solver instance");
+        let mut solver = stage_solver();
 
         solve_stage(
             &system,
@@ -782,7 +816,7 @@ mod tests {
         system.validate().expect("run-of-river fixture is valid");
         let col_offsets =
             Indexing::from_system(&system).compute_column_offsets(system.horizon.periods);
-        let mut solver = ActiveSolver::new().expect("solver instance");
+        let mut solver = stage_solver();
 
         let solution = solve_stage_without_network(
             &system,

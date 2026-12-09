@@ -3,7 +3,7 @@
 use std::io::{IsTerminal, stderr};
 use std::num::NonZeroU32;
 
-use labdessem_io::FphaOption;
+use labdessem_io::{FphaOption, LpMethodOption};
 use labdessem_solver::{active_solver_name, active_solver_version};
 
 /// Check if colored output should be used.
@@ -45,6 +45,8 @@ pub struct ExecutionInfo<'a> {
     pub fcf_enabled: bool,
     pub ton_residual_enabled: bool,
     pub max_swallowing_enabled: bool,
+    /// `metodo_pl`; the default, `automatico`, adds no flag.
+    pub lp_method: LpMethodOption,
     /// `--threads N`; `None` is the automatic default and prints no line.
     pub threads: Option<NonZeroU32>,
 }
@@ -85,6 +87,9 @@ fn render_execution_info(info: &ExecutionInfo, use_color: bool) -> String {
     if info.network_enabled {
         flags.push("rede".to_string());
     }
+    if info.lp_method != LpMethodOption::Automatic {
+        flags.push(format!("metodo_pl={}", info.lp_method));
+    }
 
     let flags_str = flags.join(", ");
     let solver = solver_label();
@@ -124,7 +129,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::{ExecutionInfo, render_banner, render_execution_info, solver_label};
-    use labdessem_io::FphaOption;
+    use labdessem_io::{FphaOption, LpMethodOption};
     use labdessem_solver::active_solver_name;
 
     #[test]
@@ -165,6 +170,7 @@ mod tests {
             fcf_enabled: true,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            lp_method: LpMethodOption::Automatic,
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -187,6 +193,7 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            lp_method: LpMethodOption::Automatic,
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -205,6 +212,7 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            lp_method: LpMethodOption::Automatic,
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -223,6 +231,7 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            lp_method: LpMethodOption::Automatic,
             threads: None,
         };
         let output = render_execution_info(&info, true);
@@ -242,6 +251,7 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            lp_method: LpMethodOption::Automatic,
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -261,8 +271,25 @@ mod tests {
             fcf_enabled: false,
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
+            lp_method: LpMethodOption::Automatic,
             threads,
         }
+    }
+
+    #[test]
+    fn render_execution_info_flags_only_a_non_default_lp_method() {
+        let automatic = render_execution_info(&info_with_threads(None), false);
+        assert!(!automatic.contains("metodo_pl"), "{automatic:?}");
+
+        let info = ExecutionInfo {
+            lp_method: LpMethodOption::BarrierWithoutCrossover,
+            ..info_with_threads(None)
+        };
+        let output = render_execution_info(&info, false);
+        assert!(
+            output.contains("FPHA=constant_productivity, metodo_pl=pontos_interiores\n"),
+            "{output:?}"
+        );
     }
 
     #[test]
