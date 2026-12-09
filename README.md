@@ -168,8 +168,17 @@ Current keys:
   - `"automatico"`: the solver's default method (default; the run is the same as without the key)
   - `"pontos_interiores_simplex"`: interior point (barrier), then crossover to a basic solution. CPLEX binaries only
   - `"pontos_interiores"`: interior point (barrier) without crossover. CPLEX binaries only
+  - `"pontos_interiores_simplex_cmo"`: interior point without crossover in `LP` and `LP-FIXED`, with crossover in `LP-CALC-CMO`. CPLEX binaries only
 
-  A HiGHS binary stops with exit code 1 on either barrier value, right after reading `study_config.json` and before reading the case. Effects on the results and the CPLEX settings behind each value: [Solve the LPs by interior point](#solve-the-lps-by-interior-point).
+  A HiGHS binary stops with exit code 1 on every barrier value, right after reading `study_config.json` and before reading the case. Effects on the results and the CPLEX settings behind each value: [Solve the LPs by interior point](#solve-the-lps-by-interior-point).
+
+- `perfil_solver` (optional)
+  Names the set of solver options a run starts from:
+  - `"padrao"`: the solver's default options (default; the run is the same as without the key)
+  - `"grande_porte"`: the root relaxation of the `MILP` by barrier. CPLEX binaries only; **not validated**, see [Solver preset and CPLEX adjustments](#solver-preset-and-cplex-adjustments)
+
+- `ajustes_cplex` (optional)
+  An object of CPLEX options set over `perfil_solver`, one key per option, to measure each one: `algoritmo_raiz_milp`, `algoritmo_nos_milp`, `enfase_milp`, `probing`, `agregador`, `escala`, `enfase_numerica`, `presolve_dual`. CPLEX binaries only; a HiGHS binary stops on any key. Values: [Solver preset and CPLEX adjustments](#solver-preset-and-cplex-adjustments)
 
 Example:
 
@@ -474,12 +483,43 @@ A HiGHS binary prints `Solver:    HiGHS`. `labdessem --help` names the solver to
 | `"automatico"` (default) | automatic | automatic | as before this option existed |
 | `"pontos_interiores_simplex"` | barrier | basic (the barrier runs crossover) | a basic solution, as with the simplex |
 | `"pontos_interiores"` | barrier | non-basic (no crossover) | an interior solution, without a basis |
+| `"pontos_interiores_simplex_cmo"` | barrier | non-basic in `LP` and `LP-FIXED`, basic in `LP-CALC-CMO` | interior in `LP` and `LP-FIXED`, basic in `LP-CALC-CMO` |
 
 - The objective of every LP stage is the same for the three values, within the barrier's tolerance.
-- With `"pontos_interiores"` the CMOs and the other duals of `LP-CALC-CMO` can change. When an LP has more than one optimal dual solution (a degenerate LP), the simplex returns one vertex of that set and the barrier without crossover a point inside it, both optimal. When the dual solution is unique, the three values give the same duals, within the barrier's tolerance.
+- With `"pontos_interiores"` the CMOs and the other duals of `LP-CALC-CMO` can change. When an LP has more than one optimal dual solution (a degenerate LP), the simplex returns one vertex of that set and the barrier without crossover a point inside it, both optimal. When the dual solution is unique, every value gives the same duals, within the barrier's tolerance.
+- With `"pontos_interiores_simplex_cmo"` the duals of `LP-CALC-CMO` come from a basic solution, as with `"pontos_interiores_simplex"`, and only `LP` and `LP-FIXED` skip the crossover, which took 3.4 s to 6.9 s per LP in one DESSEM CPLEX log. Those two stages end at an interior primal solution; where one has more than one optimal primal solution, the flow violations it finds, and so the flow cuts added, can differ.
 - The iteration count of an LP solve is its simplex iterations plus its barrier iterations; after the barrier the simplex ones are the crossover's.
 - Without crossover there is no basis. A basis passed to a barrier solve is ignored, so the solve starts cold; labdessem passes none.
 - These values have not been measured on large cases. Choose one by running your case with each value and comparing time and results.
+
+### Solver preset and CPLEX adjustments
+
+`perfil_solver` and `ajustes_cplex` in `study_config.json` set CPLEX options for measuring a case; both are optional and change nothing when absent. The run header adds `perfil_solver=<value>` and `ajustes_cplex(<key>=<value> ...)` to its `Flags:` line when either sets something.
+
+`perfil_solver: "grande_porte"` solves the root relaxation of the `MILP` by barrier (`CPXPARAM_MIP_Strategy_StartAlgorithm` = 4) and leaves every other option at CPLEX's default; the LP stages do not change. **It is not validated.** It is a hypothesis from one CPLEX log of a DESSEM case, whose `MILP` took 116.2 s, 48.6 s of them in the root relaxation (CPLEX's default there is the concurrent optimizer), and from IBM's advice to try the barrier when the root relaxation is slow. It has not been run on any case, and nothing here claims it is faster: measure it on your case first.
+
+`ajustes_cplex` sets, over `perfil_solver` and on every stage, the options below; an absent key keeps the value of `perfil_solver`, and the `MILP` keys act on the `MILP` stage only. The first value listed is CPLEX's default.
+
+| Key | Values | CPLEX parameter |
+|---|---|---|
+| `algoritmo_raiz_milp` | `"automatico"`, `"simplex_primal"`, `"simplex_dual"`, `"simplex_rede"`, `"pontos_interiores"`, `"sifting"`, `"concorrente"` | `CPXPARAM_MIP_Strategy_StartAlgorithm` |
+| `algoritmo_nos_milp` | `"automatico"`, `"simplex_primal"`, `"simplex_dual"`, `"simplex_rede"`, `"pontos_interiores"`, `"sifting"` | `CPXPARAM_MIP_Strategy_SubAlgorithm` |
+| `enfase_milp` | `"equilibrada"`, `"viabilidade"`, `"otimalidade"`, `"melhor_limite"`, `"viabilidade_oculta"`, `"heuristica"` | `CPXPARAM_Emphasis_MIP` |
+| `probing` | `"automatico"`, `"desligado"`, `"moderado"`, `"agressivo"`, `"muito_agressivo"` | `CPXPARAM_MIP_Strategy_Probe` |
+| `agregador` | `"automatico"`, `"desligado"`, or a number of passes from 1 to 2147483647 | `CPXPARAM_Preprocessing_Aggregator` |
+| `escala` | `"equilibrio"`, `"nenhuma"`, `"agressiva"` | `CPXPARAM_Read_Scale` |
+| `enfase_numerica` | `0`, `1` | `CPXPARAM_Emphasis_Numerical` |
+| `presolve_dual` | `"automatico"`, `"desligado"`, `"ligado"` | `CPXPARAM_Preprocessing_Dual` |
+
+```json
+"perfil_solver": "grande_porte",
+"ajustes_cplex": { "probing": "desligado", "agregador": 1 }
+```
+
+- An unknown key, a key set to `null` or a value outside its list stops the run while reading `study_config.json`, with a message that lists the accepted values.
+- A HiGHS binary stops with exit code 1 on `"grande_porte"` and on any key of `ajustes_cplex` (an empty `{}` is accepted), before reading the case.
+- Every option changes how CPLEX searches: it can change the time of a run and, where the case has more than one optimal solution, which one CPLEX returns. None has been measured on a large case.
+- No option turns on CPLEX's memory emphasis or node files, which may write the branch-and-cut tree to disk.
 
 ### The CPLEX log
 

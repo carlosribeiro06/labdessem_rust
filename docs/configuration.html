@@ -45,6 +45,8 @@
             <a href="#execution-mode">Execution Mode</a>
             <a href="#model-flags">Model Flags</a>
             <a href="#lp-method">LP Method</a>
+            <a href="#solver-preset">Solver Preset</a>
+            <a href="#cplex-adjustments">CPLEX Adjustments</a>
           </div>
         </nav>
       </aside>
@@ -365,13 +367,113 @@
               <td>Interior point (barrier) without crossover. CPLEX: <code>CPXPARAM_LPMethod</code> barrier, <code>CPXPARAM_SolutionType</code> non-basic.</td>
               <td>CPLEX</td>
             </tr>
+            <tr>
+              <td><code>"pontos_interiores_simplex_cmo"</code></td>
+              <td>Interior point without crossover in LP and LP-FIXED, which use only primal values, and with crossover in LP-CALC-CMO, whose duals become the CMOs.</td>
+              <td>CPLEX</td>
+            </tr>
           </tbody>
         </table>
         <ul>
-          <li>A HiGHS binary stops on either interior-point value with exit code 1, right after reading <code>study_config.json</code> and before reading the case: <code>Error: .../study_config.json: metodo_pl "pontos_interiores": the HiGHS backend cannot solve LPs by barrier without crossover</code>.</li>
+          <li>A HiGHS binary stops on every interior-point value with exit code 1, right after reading <code>study_config.json</code> and before reading the case: <code>Error: .../study_config.json: metodo_pl "pontos_interiores": the HiGHS backend cannot solve LPs by barrier without crossover</code>.</li>
           <li>The objective of every LP stage is the same for the three values, within the barrier's tolerance.</li>
-          <li>With <code>"pontos_interiores"</code>, the CMOs and the other duals of LP-CALC-CMO can change. When an LP has more than one optimal dual solution, the simplex returns one vertex of that set and the barrier without crossover a point inside it; both are optimal. When the dual solution is unique, the three values give the same duals.</li>
+          <li>With <code>"pontos_interiores"</code>, the CMOs and the other duals of LP-CALC-CMO can change. When an LP has more than one optimal dual solution, the simplex returns one vertex of that set and the barrier without crossover a point inside it; both are optimal. When the dual solution is unique, every value gives the same duals.</li>
+          <li>With <code>"pontos_interiores_simplex_cmo"</code>, the duals of LP-CALC-CMO come from a basic solution, as with <code>"pontos_interiores_simplex"</code>. The LP and LP-FIXED stages end at an interior primal solution instead; where that stage has more than one optimal primal solution, the flow violations it finds, and so the flow cuts added, can differ.</li>
           <li>These values have not been measured on large cases. Choose one by running your case with each value and comparing time and results.</li>
+        </ul>
+
+        <h2 id="solver-preset">Solver Preset</h2>
+        <p>The optional key <code>perfil_solver</code> names the set of solver options a run starts from.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Value</th>
+              <th>Options</th>
+              <th>Solver</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>"padrao"</code></td>
+              <td>The solver's default options. This is the default: the run is the same as without the key.</td>
+              <td>HiGHS, CPLEX</td>
+            </tr>
+            <tr>
+              <td><code>"grande_porte"</code></td>
+              <td>The root relaxation of the MILP by barrier (<code>CPXPARAM_MIP_Strategy_StartAlgorithm</code> = 4), every other option at CPLEX's default. The LP stages do not change.</td>
+              <td>CPLEX</td>
+            </tr>
+          </tbody>
+        </table>
+        <ul>
+          <li><code>"grande_porte"</code> is a hypothesis, not a validated setting. It comes from one CPLEX log of a DESSEM case, whose MILP root relaxation took 48.6 s of the MILP's 116.2 s, and from IBM's advice to try the barrier when the root relaxation is slow. It has not been run on any case: measure it on yours before relying on it.</li>
+          <li>A HiGHS binary stops on <code>"grande_porte"</code> with exit code 1, before reading the case: <code>Error: .../study_config.json: perfil_solver "grande_porte": the HiGHS backend has no large-scale solver preset</code>.</li>
+          <li>The run header adds <code>perfil_solver=grande_porte</code> to its <code>Flags:</code> line.</li>
+        </ul>
+
+        <h2 id="cplex-adjustments">CPLEX Adjustments</h2>
+        <p>The optional object <code>ajustes_cplex</code> sets CPLEX options over <code>perfil_solver</code>, on every stage, to measure their effect one at a time. Every key is optional; an absent key keeps the value of <code>perfil_solver</code>. The MILP keys act on the MILP stage only.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Key</th>
+              <th>Values (CPLEX's default first, then the others)</th>
+              <th>CPLEX parameter</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>algoritmo_raiz_milp</code></td>
+              <td><code>"automatico"</code> (the concurrent optimizer at a MILP root), <code>"simplex_primal"</code>, <code>"simplex_dual"</code>, <code>"simplex_rede"</code>, <code>"pontos_interiores"</code>, <code>"sifting"</code>, <code>"concorrente"</code></td>
+              <td><code>CPXPARAM_MIP_Strategy_StartAlgorithm</code></td>
+            </tr>
+            <tr>
+              <td><code>algoritmo_nos_milp</code></td>
+              <td><code>"automatico"</code>, <code>"simplex_primal"</code>, <code>"simplex_dual"</code>, <code>"simplex_rede"</code>, <code>"pontos_interiores"</code>, <code>"sifting"</code></td>
+              <td><code>CPXPARAM_MIP_Strategy_SubAlgorithm</code></td>
+            </tr>
+            <tr>
+              <td><code>enfase_milp</code></td>
+              <td><code>"equilibrada"</code>, <code>"viabilidade"</code>, <code>"otimalidade"</code>, <code>"melhor_limite"</code>, <code>"viabilidade_oculta"</code>, <code>"heuristica"</code></td>
+              <td><code>CPXPARAM_Emphasis_MIP</code></td>
+            </tr>
+            <tr>
+              <td><code>probing</code></td>
+              <td><code>"automatico"</code>, <code>"desligado"</code>, <code>"moderado"</code>, <code>"agressivo"</code>, <code>"muito_agressivo"</code></td>
+              <td><code>CPXPARAM_MIP_Strategy_Probe</code></td>
+            </tr>
+            <tr>
+              <td><code>agregador</code></td>
+              <td><code>"automatico"</code>, <code>"desligado"</code>, or a number of passes from 1 to 2147483647</td>
+              <td><code>CPXPARAM_Preprocessing_Aggregator</code></td>
+            </tr>
+            <tr>
+              <td><code>escala</code></td>
+              <td><code>"equilibrio"</code>, <code>"nenhuma"</code>, <code>"agressiva"</code></td>
+              <td><code>CPXPARAM_Read_Scale</code></td>
+            </tr>
+            <tr>
+              <td><code>enfase_numerica</code></td>
+              <td><code>0</code>, <code>1</code></td>
+              <td><code>CPXPARAM_Emphasis_Numerical</code></td>
+            </tr>
+            <tr>
+              <td><code>presolve_dual</code></td>
+              <td><code>"automatico"</code>, <code>"desligado"</code>, <code>"ligado"</code></td>
+              <td><code>CPXPARAM_Preprocessing_Dual</code></td>
+            </tr>
+          </tbody>
+        </table>
+        <p>Example, to measure the MILP without probing and with a single aggregator pass:</p>
+        <pre><code>"ajustes_cplex": {
+  "probing": "desligado",
+  "agregador": 1
+}</code></pre>
+        <ul>
+          <li>An unknown key, a key set to <code>null</code> or a value outside its list stops the run with exit code 1 while reading <code>study_config.json</code>; the message lists the accepted values.</li>
+          <li>A HiGHS binary stops on any key with exit code 1, before reading the case: <code>Error: .../study_config.json: ajustes_cplex (probing=desligado agregador=1): the HiGHS backend takes no CPLEX adjustments</code>. An empty object, <code>{}</code>, is accepted.</li>
+          <li>The run header adds <code>ajustes_cplex(&lt;key&gt;=&lt;value&gt; ...)</code> to its <code>Flags:</code> line.</li>
+          <li>Every key changes how CPLEX searches, so it can change the time of a run and, where the case has more than one optimal solution, which one CPLEX returns. None has been measured on a large case.</li>
         </ul>
       </article>
     </div>

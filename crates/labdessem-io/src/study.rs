@@ -3,7 +3,6 @@
 use std::{fmt, fs, path::Path};
 
 use labdessem_core::system::System;
-use labdessem_solver::LpMethod;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaGenerator;
 use schemars::schema::{InstanceType, Schema, SchemaObject, SingleOrVec};
@@ -16,6 +15,7 @@ use crate::readers::{
     read_pumping_plants, read_renewable_plants, read_residual_costs, read_submarkets,
     read_thermal_plants,
 };
+use crate::solver_config::{CplexAdjustmentsOption, LpMethodOption, SolverPresetOption};
 
 /// FPHA mode selection for hydro generation formulation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -77,68 +77,8 @@ impl JsonSchema for FphaOption {
     }
 }
 
-/// How the LP, LP-FIXED and LP-CALC-CMO stages are solved (`metodo_pl`). The MILP stage always
-/// keeps the solver's default method.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-pub enum LpMethodOption {
-    /// The solver's default method: the behavior from before this option existed.
-    #[default]
-    #[serde(rename = "automatico")]
-    Automatic,
-    /// Interior point (barrier), then crossover to a basic solution. CPLEX only.
-    #[serde(rename = "pontos_interiores_simplex")]
-    BarrierWithCrossover,
-    /// Interior point (barrier) without crossover: no basis, and duals that may differ from a
-    /// vertex's where the LP has more than one optimal dual solution. CPLEX only.
-    #[serde(rename = "pontos_interiores")]
-    BarrierWithoutCrossover,
-}
-
-impl fmt::Display for LpMethodOption {
-    /// The value as written in `study_config.json`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Automatic => "automatico",
-            Self::BarrierWithCrossover => "pontos_interiores_simplex",
-            Self::BarrierWithoutCrossover => "pontos_interiores",
-        })
-    }
-}
-
-impl From<LpMethodOption> for LpMethod {
-    fn from(option: LpMethodOption) -> Self {
-        match option {
-            LpMethodOption::Automatic => Self::Automatic,
-            LpMethodOption::BarrierWithCrossover => Self::BarrierWithCrossover,
-            LpMethodOption::BarrierWithoutCrossover => Self::BarrierWithoutCrossover,
-        }
-    }
-}
-
-impl JsonSchema for LpMethodOption {
-    fn schema_name() -> String {
-        "LpMethodOption".to_owned()
-    }
-
-    /// Written inline in the `metodo_pl` property, not as a `definitions` entry.
-    fn is_referenceable() -> bool {
-        false
-    }
-
-    fn json_schema(_gen: &mut SchemaGenerator) -> Schema {
-        string_enum_schema(
-            &[
-                "automatico",
-                "pontos_interiores_simplex",
-                "pontos_interiores",
-            ],
-            "LP method: \"automatico\", \"pontos_interiores_simplex\", or \"pontos_interiores\"",
-        )
-    }
-}
-
 /// Schema of a string that takes one of `values`.
-fn string_enum_schema(values: &[&str], description: &str) -> Schema {
+pub(crate) fn string_enum_schema(values: &[&str], description: &str) -> Schema {
     Schema::Object(SchemaObject {
         instance_type: Some(SingleOrVec::Single(Box::new(InstanceType::String))),
         enum_values: Some(
@@ -182,15 +122,25 @@ pub struct StudyConfig {
     #[schemars(schema_with = "zero_or_one_schema")]
     pub max_swallowing: u8,
     /// LP method of the LP, LP-FIXED and LP-CALC-CMO stages: "automatico" (the solver's
-    /// default), "pontos_interiores_simplex" (barrier, then crossover) or "pontos_interiores"
-    /// (barrier without crossover). The barrier methods need the CPLEX build. The MILP stage
-    /// keeps the solver's default method.
+    /// default), "pontos_interiores_simplex" (barrier, then crossover), "pontos_interiores"
+    /// (barrier without crossover) or "pontos_interiores_simplex_cmo" (barrier without crossover
+    /// in LP and LP-FIXED, with crossover in LP-CALC-CMO). The barrier methods need the CPLEX
+    /// build. The MILP stage keeps the solver's default method.
     #[serde(default)]
     pub metodo_pl: LpMethodOption,
+    /// Named set of solver options the run starts from: "padrao" (the solver's defaults) or
+    /// "grande_porte" (the root relaxation of the MILP by barrier; CPLEX build only, not
+    /// validated).
+    #[serde(default)]
+    pub perfil_solver: SolverPresetOption,
+    /// CPLEX options set over `perfil_solver` on every stage; each key is optional, and only
+    /// the CPLEX build accepts any.
+    #[serde(default)]
+    pub ajustes_cplex: CplexAdjustmentsOption,
 }
 
 /// Schema of a flag that takes 0 or 1.
-fn zero_or_one_schema(_gen: &mut SchemaGenerator) -> Schema {
+pub(crate) fn zero_or_one_schema(_gen: &mut SchemaGenerator) -> Schema {
     Schema::Object(SchemaObject {
         instance_type: Some(SingleOrVec::Single(Box::new(InstanceType::Integer))),
         enum_values: Some(vec![0.into(), 1.into()]),
@@ -450,7 +400,8 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod fpha_option_tests {
-    use super::{FphaOption, LpMethodOption, StudyConfig};
+    use super::{FphaOption, StudyConfig};
+    use crate::solver_config::{CplexAdjustmentsOption, LpMethodOption, SolverPresetOption};
 
     #[test]
     fn deserialize_constant_productivity() {
@@ -509,6 +460,8 @@ mod fpha_option_tests {
             ton_residual: 0,
             max_swallowing: 0,
             metodo_pl: LpMethodOption::Automatic,
+            perfil_solver: SolverPresetOption::Standard,
+            ajustes_cplex: CplexAdjustmentsOption::default(),
         };
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains(r#""FPHA":"constant_productivity""#));
@@ -526,6 +479,8 @@ mod fpha_option_tests {
             ton_residual: 0,
             max_swallowing: 0,
             metodo_pl: LpMethodOption::Automatic,
+            perfil_solver: SolverPresetOption::Standard,
+            ajustes_cplex: CplexAdjustmentsOption::default(),
         };
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains(r#""FPHA":"precomputed""#));
@@ -543,6 +498,8 @@ mod fpha_option_tests {
             ton_residual: 0,
             max_swallowing: 0,
             metodo_pl: LpMethodOption::Automatic,
+            perfil_solver: SolverPresetOption::Standard,
+            ajustes_cplex: CplexAdjustmentsOption::default(),
         };
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains(r#""FPHA":"computed""#));
@@ -575,92 +532,12 @@ mod fpha_option_tests {
                 ton_residual: 0,
                 max_swallowing: 0,
                 metodo_pl: LpMethodOption::Automatic,
+                perfil_solver: SolverPresetOption::Standard,
+                ajustes_cplex: CplexAdjustmentsOption::default(),
             };
             let json = serde_json::to_string(&config).unwrap();
             let parsed: StudyConfig = serde_json::from_str(&json).unwrap();
             assert_eq!(parsed.fpha, original);
         }
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod lp_method_option_tests {
-    use labdessem_solver::LpMethod;
-
-    use super::{LpMethodOption, StudyConfig};
-
-    /// A `study_config.json` with every required field and `extra` appended.
-    fn config_json(extra: &str) -> String {
-        format!(
-            r#"{{"FPHA": "constant_productivity", "opcao_execucao": 1, "rede": 0, "UCT": 0, "UCH": 0, "TON_Residual": 0{extra}}}"#
-        )
-    }
-
-    #[test]
-    fn an_absent_metodo_pl_is_automatico() {
-        let config: StudyConfig = serde_json::from_str(&config_json("")).unwrap();
-        assert_eq!(config.metodo_pl, LpMethodOption::Automatic);
-    }
-
-    #[test]
-    fn each_metodo_pl_value_is_read() {
-        for (value, expected) in [
-            ("automatico", LpMethodOption::Automatic),
-            (
-                "pontos_interiores_simplex",
-                LpMethodOption::BarrierWithCrossover,
-            ),
-            ("pontos_interiores", LpMethodOption::BarrierWithoutCrossover),
-        ] {
-            let json = config_json(&format!(r#", "metodo_pl": "{value}""#));
-            let config: StudyConfig = serde_json::from_str(&json).unwrap();
-            assert_eq!(config.metodo_pl, expected, "{value}");
-            assert_eq!(config.metodo_pl.to_string(), value);
-        }
-    }
-
-    #[test]
-    fn an_unknown_metodo_pl_string_is_rejected_with_the_accepted_values() {
-        for value in ["barreira", "Automatico", ""] {
-            let json = config_json(&format!(r#", "metodo_pl": "{value}""#));
-            let error = serde_json::from_str::<StudyConfig>(&json)
-                .unwrap_err()
-                .to_string();
-            for accepted in [
-                "automatico",
-                "pontos_interiores_simplex",
-                "pontos_interiores",
-            ] {
-                assert!(error.contains(accepted), "{value}: {error}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_metodo_pl_that_is_not_a_string_is_rejected() {
-        for value in ["1", "null", "true"] {
-            let json = config_json(&format!(r#", "metodo_pl": {value}"#));
-            assert!(
-                serde_json::from_str::<StudyConfig>(&json).is_err(),
-                "{value}"
-            );
-        }
-    }
-
-    #[test]
-    fn each_option_maps_to_its_solver_lp_method() {
-        assert_eq!(
-            LpMethod::from(LpMethodOption::Automatic),
-            LpMethod::Automatic
-        );
-        assert_eq!(
-            LpMethod::from(LpMethodOption::BarrierWithCrossover),
-            LpMethod::BarrierWithCrossover
-        );
-        assert_eq!(
-            LpMethod::from(LpMethodOption::BarrierWithoutCrossover),
-            LpMethod::BarrierWithoutCrossover
-        );
     }
 }

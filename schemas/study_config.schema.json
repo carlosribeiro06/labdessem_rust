@@ -55,14 +55,24 @@
       "format": "uint8",
       "minimum": 0.0
     },
+    "ajustes_cplex": {
+      "description": "CPLEX options set over `perfil_solver` on every stage; each key is optional, and only the CPLEX build accepts any.",
+      "default": {},
+      "allOf": [
+        {
+          "$ref": "#/definitions/CplexAdjustmentsOption"
+        }
+      ]
+    },
     "metodo_pl": {
-      "description": "LP method of the LP, LP-FIXED and LP-CALC-CMO stages: \"automatico\" (the solver's default), \"pontos_interiores_simplex\" (barrier, then crossover) or \"pontos_interiores\" (barrier without crossover). The barrier methods need the CPLEX build. The MILP stage keeps the solver's default method.",
+      "description": "LP method of the LP, LP-FIXED and LP-CALC-CMO stages: \"automatico\" (the solver's default), \"pontos_interiores_simplex\" (barrier, then crossover), \"pontos_interiores\" (barrier without crossover) or \"pontos_interiores_simplex_cmo\" (barrier without crossover in LP and LP-FIXED, with crossover in LP-CALC-CMO). The barrier methods need the CPLEX build. The MILP stage keeps the solver's default method.",
       "default": "automatico",
       "type": "string",
       "enum": [
         "automatico",
         "pontos_interiores_simplex",
-        "pontos_interiores"
+        "pontos_interiores",
+        "pontos_interiores_simplex_cmo"
       ]
     },
     "opcao_execucao": {
@@ -71,11 +81,121 @@
       "format": "uint8",
       "minimum": 0.0
     },
+    "perfil_solver": {
+      "description": "Named set of solver options the run starts from: \"padrao\" (the solver's defaults) or \"grande_porte\" (the root relaxation of the MILP by barrier; CPLEX build only, not validated).",
+      "default": "padrao",
+      "type": "string",
+      "enum": [
+        "padrao",
+        "grande_porte"
+      ]
+    },
     "rede": {
       "description": "Enable network constraints (0 = disabled, 1 = enabled).",
       "type": "integer",
       "format": "uint8",
       "minimum": 0.0
+    }
+  },
+  "definitions": {
+    "CplexAdjustmentsOption": {
+      "description": "CPLEX options a run sets over its `perfil_solver`, on every stage (`ajustes_cplex`). Every key is optional, and an absent key keeps the preset's value; an unknown key, or a key set to `null`, is an error. The MILP keys act on the MILP stage only. Only the CPLEX build accepts a key.",
+      "type": "object",
+      "properties": {
+        "agregador": {
+          "description": "Aggregator passes of presolve (`CPXPARAM_Preprocessing_Aggregator`).",
+          "oneOf": [
+            {
+              "description": "Aggregator",
+              "type": "string",
+              "enum": [
+                "automatico",
+                "desligado"
+              ]
+            },
+            {
+              "type": "integer",
+              "maximum": 2147483647.0,
+              "minimum": 1.0
+            }
+          ]
+        },
+        "algoritmo_nos_milp": {
+          "description": "Algorithm of the relaxations at the MILP's nodes (`CPXPARAM_MIP_Strategy_SubAlgorithm`).",
+          "type": "string",
+          "enum": [
+            "automatico",
+            "simplex_primal",
+            "simplex_dual",
+            "simplex_rede",
+            "pontos_interiores",
+            "sifting"
+          ]
+        },
+        "algoritmo_raiz_milp": {
+          "description": "Algorithm of the MILP's root relaxation (`CPXPARAM_MIP_Strategy_StartAlgorithm`).",
+          "type": "string",
+          "enum": [
+            "automatico",
+            "simplex_primal",
+            "simplex_dual",
+            "simplex_rede",
+            "pontos_interiores",
+            "sifting",
+            "concorrente"
+          ]
+        },
+        "enfase_milp": {
+          "description": "What the MILP search favors (`CPXPARAM_Emphasis_MIP`).",
+          "type": "string",
+          "enum": [
+            "equilibrada",
+            "viabilidade",
+            "otimalidade",
+            "melhor_limite",
+            "viabilidade_oculta",
+            "heuristica"
+          ]
+        },
+        "enfase_numerica": {
+          "description": "Extreme care in numerical computations (`CPXPARAM_Emphasis_Numerical`): 0 or 1.",
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ]
+        },
+        "escala": {
+          "description": "Scaling (`CPXPARAM_Read_Scale`).",
+          "type": "string",
+          "enum": [
+            "nenhuma",
+            "equilibrio",
+            "agressiva"
+          ]
+        },
+        "presolve_dual": {
+          "description": "Primal or dual problem after presolve (`CPXPARAM_Preprocessing_Dual`).",
+          "type": "string",
+          "enum": [
+            "automatico",
+            "desligado",
+            "ligado"
+          ]
+        },
+        "probing": {
+          "description": "Probing of MILP presolve (`CPXPARAM_MIP_Strategy_Probe`).",
+          "type": "string",
+          "enum": [
+            "desligado",
+            "automatico",
+            "moderado",
+            "agressivo",
+            "muito_agressivo"
+          ]
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

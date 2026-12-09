@@ -6,13 +6,16 @@ use std::{
 };
 
 use labdessem_io::{
+    StudyConfig,
     output::{write_all_results, write_fpha_computed},
     read_study_config, read_study_from_path,
 };
 use labdessem_simulation::{
     ExecutionOption, MaxSwallowingDiagnostic, run_simulation_with_max_swallowing,
 };
-use labdessem_solver::{ActiveSolver, LpMethods, SolverOptions, StageProfiles, active_solver_name};
+use labdessem_solver::{
+    ActiveProfile, ActiveSolver, SolverError, StageProfiles, active_solver_name,
+};
 
 mod args;
 mod banner;
@@ -130,6 +133,34 @@ fn print_run_help() {
     println!("The case directory must contain a study_config.json file.");
 }
 
+/// The solver profiles of the run, built right after `study_config.json` is read so that an
+/// option the solver of this build cannot honor fails before the case is read. The error names
+/// the file and the key that asked for the option.
+fn stage_profiles(
+    config_path: &Path,
+    config: &StudyConfig,
+    threads: Option<NonZeroU32>,
+) -> Result<StageProfiles<ActiveProfile>, String> {
+    StageProfiles::new(config.solver_options(threads)).map_err(|error| {
+        let path = config_path.display();
+        match error {
+            SolverError::UnsupportedLpMethod { .. } => {
+                format!("{path}: metodo_pl \"{}\": {error}", config.metodo_pl)
+            }
+            SolverError::UnsupportedPreset { .. } => {
+                format!(
+                    "{path}: perfil_solver \"{}\": {error}",
+                    config.perfil_solver
+                )
+            }
+            SolverError::UnsupportedCplexAdjustments { .. } => {
+                format!("{path}: ajustes_cplex ({}): {error}", config.ajustes_cplex)
+            }
+            other => format!("{path}: {other}"),
+        }
+    })
+}
+
 fn run_and_print(
     case_path: &PathBuf,
     threads: Option<NonZeroU32>,
@@ -147,19 +178,7 @@ fn run_and_print(
     }
 
     let config = read_study_config(&config_path)?;
-    // Before the case is read: a `metodo_pl` this build's solver cannot honor fails at once.
-    let profiles = StageProfiles::new(SolverOptions {
-        threads,
-        lp_methods: LpMethods::uniform(config.metodo_pl.into()),
-        ..SolverOptions::default()
-    })
-    .map_err(|error| {
-        format!(
-            "{}: metodo_pl \"{}\": {error}",
-            config_path.display(),
-            config.metodo_pl
-        )
-    })?;
+    let profiles = stage_profiles(&config_path, &config, threads)?;
     let display_path = fs::canonicalize(case_path).unwrap_or_else(|_| case_path.clone());
     let execution_option = ExecutionOption::from_config_value(config.opcao_execucao)?;
 
@@ -175,6 +194,8 @@ fn run_and_print(
         ton_residual_enabled: config.ton_residual != 0,
         max_swallowing_enabled: config.max_swallowing != 0,
         lp_method: config.metodo_pl,
+        solver_preset: config.perfil_solver,
+        cplex_adjustments: config.ajustes_cplex,
         threads,
     });
 
@@ -296,6 +317,72 @@ mod tests {
     use labdessem_simulation::MaxSwallowingDiagnostic;
 
     use super::render_max_swallowing_summary;
+
+    /// `study_config.json` with every required key and `extra` appended, as `labdessem run`
+    /// reads it.
+    #[allow(clippy::expect_used)]
+    fn study_config(extra: &str) -> labdessem_io::StudyConfig {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("study_config.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"FPHA": "constant_productivity", "opcao_execucao": 1, "rede": 0, "UCT": 0, "UCH": 0, "TON_Residual": 0{extra}}}"#
+            ),
+        )
+        .expect("write study_config.json");
+        labdessem_io::read_study_config(&path).expect("valid study_config.json")
+    }
+
+    #[test]
+    #[cfg(feature = "highs")]
+    fn each_solver_option_highs_rejects_is_named_by_its_key() {
+        use std::path::Path;
+
+        use super::stage_profiles;
+
+        let path = Path::new("caso/study_config.json");
+        for (extra, expected) in [
+            (
+                r#", "metodo_pl": "pontos_interiores_simplex_cmo""#,
+                "caso/study_config.json: metodo_pl \"pontos_interiores_simplex_cmo\": the HiGHS \
+                 backend cannot solve LPs by barrier without crossover",
+            ),
+            (
+                r#", "perfil_solver": "grande_porte""#,
+                "caso/study_config.json: perfil_solver \"grande_porte\": the HiGHS backend has no \
+                 large-scale solver preset",
+            ),
+            (
+                r#", "ajustes_cplex": {"probing": "desligado", "agregador": 1}"#,
+                "caso/study_config.json: ajustes_cplex (probing=desligado agregador=1): the HiGHS \
+                 backend takes no CPLEX adjustments",
+            ),
+        ] {
+            assert_eq!(
+                stage_profiles(path, &study_config(extra), None)
+                    .err()
+                    .as_deref(),
+                Some(expected),
+                "{extra}"
+            );
+        }
+        assert!(stage_profiles(path, &study_config(""), None).is_ok());
+    }
+
+    #[test]
+    #[cfg(not(feature = "highs"))]
+    fn cplex_takes_every_solver_option() {
+        use std::path::Path;
+
+        use super::stage_profiles;
+
+        let config = study_config(
+            r#", "metodo_pl": "pontos_interiores_simplex_cmo", "perfil_solver": "grande_porte",
+               "ajustes_cplex": {"probing": "desligado", "agregador": 1}"#,
+        );
+        assert!(stage_profiles(Path::new("study_config.json"), &config, None).is_ok());
+    }
 
     #[test]
     #[cfg(feature = "highs")]

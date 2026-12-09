@@ -3,7 +3,7 @@
 use std::io::{IsTerminal, stderr};
 use std::num::NonZeroU32;
 
-use labdessem_io::{FphaOption, LpMethodOption};
+use labdessem_io::{CplexAdjustmentsOption, FphaOption, LpMethodOption, SolverPresetOption};
 use labdessem_solver::{active_solver_name, active_solver_version};
 
 /// Check if colored output should be used.
@@ -47,6 +47,10 @@ pub struct ExecutionInfo<'a> {
     pub max_swallowing_enabled: bool,
     /// `metodo_pl`; the default, `automatico`, adds no flag.
     pub lp_method: LpMethodOption,
+    /// `perfil_solver`; the default, `padrao`, adds no flag.
+    pub solver_preset: SolverPresetOption,
+    /// `ajustes_cplex`; adds a flag when it sets a key.
+    pub cplex_adjustments: CplexAdjustmentsOption,
     /// `--threads N`; `None` is the automatic default and prints no line.
     pub threads: Option<NonZeroU32>,
 }
@@ -90,6 +94,12 @@ fn render_execution_info(info: &ExecutionInfo, use_color: bool) -> String {
     if info.lp_method != LpMethodOption::Automatic {
         flags.push(format!("metodo_pl={}", info.lp_method));
     }
+    if info.solver_preset != SolverPresetOption::Standard {
+        flags.push(format!("perfil_solver={}", info.solver_preset));
+    }
+    if !info.cplex_adjustments.is_empty() {
+        flags.push(format!("ajustes_cplex({})", info.cplex_adjustments));
+    }
 
     let flags_str = flags.join(", ");
     let solver = solver_label();
@@ -129,7 +139,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::{ExecutionInfo, render_banner, render_execution_info, solver_label};
-    use labdessem_io::{FphaOption, LpMethodOption};
+    use labdessem_io::{CplexAdjustmentsOption, FphaOption, LpMethodOption, SolverPresetOption};
     use labdessem_solver::active_solver_name;
 
     #[test]
@@ -171,6 +181,8 @@ mod tests {
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
             lp_method: LpMethodOption::Automatic,
+            solver_preset: SolverPresetOption::Standard,
+            cplex_adjustments: CplexAdjustmentsOption::default(),
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -194,6 +206,8 @@ mod tests {
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
             lp_method: LpMethodOption::Automatic,
+            solver_preset: SolverPresetOption::Standard,
+            cplex_adjustments: CplexAdjustmentsOption::default(),
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -213,6 +227,8 @@ mod tests {
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
             lp_method: LpMethodOption::Automatic,
+            solver_preset: SolverPresetOption::Standard,
+            cplex_adjustments: CplexAdjustmentsOption::default(),
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -232,6 +248,8 @@ mod tests {
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
             lp_method: LpMethodOption::Automatic,
+            solver_preset: SolverPresetOption::Standard,
+            cplex_adjustments: CplexAdjustmentsOption::default(),
             threads: None,
         };
         let output = render_execution_info(&info, true);
@@ -252,6 +270,8 @@ mod tests {
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
             lp_method: LpMethodOption::Automatic,
+            solver_preset: SolverPresetOption::Standard,
+            cplex_adjustments: CplexAdjustmentsOption::default(),
             threads: None,
         };
         let output = render_execution_info(&info, false);
@@ -272,6 +292,8 @@ mod tests {
             ton_residual_enabled: false,
             max_swallowing_enabled: false,
             lp_method: LpMethodOption::Automatic,
+            solver_preset: SolverPresetOption::Standard,
+            cplex_adjustments: CplexAdjustmentsOption::default(),
             threads,
         }
     }
@@ -288,6 +310,33 @@ mod tests {
         let output = render_execution_info(&info, false);
         assert!(
             output.contains("FPHA=constant_productivity, metodo_pl=pontos_interiores\n"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn render_execution_info_flags_a_non_default_preset_and_each_cplex_adjustment() {
+        use labdessem_io::solver_config::MipStartAlgorithmOption;
+
+        let default = render_execution_info(&info_with_threads(None), false);
+        assert!(!default.contains("perfil_solver"), "{default:?}");
+        assert!(!default.contains("ajustes_cplex"), "{default:?}");
+
+        let info = ExecutionInfo {
+            solver_preset: SolverPresetOption::LargeScale,
+            cplex_adjustments: CplexAdjustmentsOption {
+                algoritmo_raiz_milp: Some(MipStartAlgorithmOption::Dual),
+                enfase_numerica: Some(true),
+                ..CplexAdjustmentsOption::default()
+            },
+            ..info_with_threads(None)
+        };
+        let output = render_execution_info(&info, false);
+        assert!(
+            output.contains(
+                "FPHA=constant_productivity, perfil_solver=grande_porte, \
+                 ajustes_cplex(algoritmo_raiz_milp=simplex_dual enfase_numerica=1)\n"
+            ),
             "{output:?}"
         );
     }
