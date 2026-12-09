@@ -97,6 +97,7 @@ pub(super) fn run_simulation_with_state(
             )
         })
         .transpose()?;
+    result.solves = solver.into_records();
     Ok(result)
 }
 
@@ -183,6 +184,7 @@ fn run_iterative_simulation_strategy<S: SolverInterface>(
             cmo_values,
             flow_cut_mapping,
             max_swallowing: None,
+            solves: Vec::new(),
         });
     }
 
@@ -266,6 +268,7 @@ fn run_iterative_simulation_strategy<S: SolverInterface>(
         cmo_values,
         flow_cut_mapping,
         max_swallowing: None,
+        solves: Vec::new(),
     })
 }
 
@@ -336,6 +339,7 @@ fn run_single_milp_simulation<S: SolverInterface>(
             cmo_values,
             flow_cut_mapping,
             max_swallowing: None,
+            solves: Vec::new(),
         });
     }
 
@@ -380,6 +384,7 @@ fn run_single_milp_simulation<S: SolverInterface>(
         cmo_values,
         flow_cut_mapping,
         max_swallowing: None,
+        solves: Vec::new(),
     })
 }
 
@@ -444,6 +449,7 @@ fn run_simulation_without_network<S: SolverInterface>(
         cmo_values,
         flow_cut_mapping,
         max_swallowing: None,
+        solves: Vec::new(),
     })
 }
 

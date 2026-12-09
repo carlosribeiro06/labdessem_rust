@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::{ids::SubmarketId, system::OperationalLimitVariable};
-use labdessem_solver::LpSolution;
+use labdessem_solver::{LpSolution, SolveReport};
 
 use crate::IterationStage;
 
@@ -27,6 +27,42 @@ pub struct IterationReport {
     pub violation_count: usize,
 }
 
+/// Which model of a stage iteration a solve is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolveKind {
+    /// The stage's model.
+    Stage,
+    /// The stage's model with slacks on its flow cut and operational limit rows, solved after the
+    /// stage's model was infeasible.
+    WithSlacks,
+    /// The model with slacks without its max swallowing rows, solved to name the max swallowing
+    /// rows that made it infeasible.
+    MaxSwallowingDiagnosis,
+}
+
+/// One solve of a run, failed ones included: which model it was, its size as loaded into the
+/// solver, how it ended and what the solver reported about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolveRecord {
+    pub stage: IterationStage,
+    pub iteration: usize,
+    pub kind: SolveKind,
+    /// Rows of the model as loaded into the solver.
+    pub rows: usize,
+    /// Columns of the model as loaded into the solver.
+    pub columns: usize,
+    /// Entries of the constraint matrix as labdessem builds it: an entry the model lists twice
+    /// counts twice, though the solver sums the two.
+    pub nonzeros: usize,
+    /// Integer (binary) columns.
+    pub integer_columns: usize,
+    /// How the solve ended: `OPTIMAL`, or the token of its solver error (`INFEASIBLE`,
+    /// `DETERMINISTIC_TIME_LIMIT`, ...).
+    pub status: &'static str,
+    /// What the solver reported about the solve.
+    pub report: SolveReport,
+}
+
 /// Complete result from an iterative simulation run.
 #[derive(Debug, Clone)]
 pub struct IterativeSimulationResult {
@@ -46,6 +82,8 @@ pub struct IterativeSimulationResult {
     pub flow_cut_mapping: Option<FlowCutMapping>,
     /// Max swallowing outcome of the run (ADR-011); `None` when max swallowing is disabled
     pub max_swallowing: Option<MaxSwallowingOutcome>,
+    /// Every solve of the run, in the order it ran
+    pub solves: Vec<SolveRecord>,
 }
 
 /// Max swallowing at the end of a run (ADR-011).

@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - HiGHS supplies the time only, which includes building the `good_lp` problem
   - CPLEX supplies every field: ticks from `CPXgetdettime` around each optimize call, nodes from `CPXgetnodecnt`, and the gap from `CPXgetmiprelgap` when the MIP has an incumbent, even when a limit stopped it. A presolve retry adds its time, ticks, iterations and nodes
   - Not yet run with CPLEX: the CPLEX report tests have to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
+- `labdessem-simulation`: `IterativeSimulationResult::solves`, one `SolveRecord` per solve of the run in the order it ran, the solves with slacks and the max swallowing diagnosis included, and failed solves the run recovered from: stage, iteration, `SolveKind`, rows, columns, nonzeros and integer columns of the model as loaded into the solver, a status token (`OPTIMAL`, `INFEASIBLE`, `DETERMINISTIC_TIME_LIMIT`, ...) and the solver's `SolveReport`
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -117,6 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before: an implementation without it compiled
   - Now it fails to compile until it has the method
   - To migrate a backend that measures nothing, return `SolveReport::default()`; one that measures its time returns it in `solve_time_seconds`
+- **BREAKING**: `IterativeSimulationResult` has a new public field, `solves: Vec<SolveRecord>`
+  - Before: a struct literal of `IterativeSimulationResult` outside the crate compiled
+  - Now it fails to compile until it sets `solves`
+  - To migrate, add `solves: Vec::new()`
 
 ## [0.13.0] - 2026-11-27
 

@@ -11,13 +11,14 @@ use labdessem_model::indexing::{ColumnOffsets, Indexing};
 use labdessem_model::{Model, SolveMode};
 use labdessem_network::{DcNetworkModel, FlowCutKey, detect_flow_violations};
 use labdessem_solver::{
-    LpSolution, SolverError, SolverInterface, StageProfiles, model_to_lp_template,
+    LpSolution, SolverError, SolverInterface, StageProfiles, VariableDomain, model_to_lp_template,
 };
 
 use crate::error::SimulationError;
 use crate::max_swallowing::MaxSwallowingState;
 use crate::results::{
-    FlowViolation, IterationReport, NetworkInfeasibilityRecord, OperationalLimitInfeasibilityRecord,
+    FlowViolation, IterationReport, NetworkInfeasibilityRecord,
+    OperationalLimitInfeasibilityRecord, SolveKind, SolveRecord,
 };
 use crate::workflow::IterationStage;
 
@@ -34,19 +35,6 @@ pub(crate) struct SolveLabel {
     pub(crate) stage: IterationStage,
     pub(crate) iteration: usize,
     pub(crate) kind: SolveKind,
-}
-
-/// Which model of a stage iteration a solve is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SolveKind {
-    /// The stage's model.
-    Stage,
-    /// The stage's model with slacks on its flow cut and operational limit rows, solved after the
-    /// stage's model was infeasible.
-    WithSlacks,
-    /// The model with slacks without its max swallowing rows, solved to name the max swallowing
-    /// rows that made it infeasible.
-    MaxSwallowingDiagnosis,
 }
 
 impl SolveLabel {
@@ -79,13 +67,15 @@ impl fmt::Display for SolveLabel {
 }
 
 /// The solver of a run and the profile of each kind of solve. Every stage solves through
-/// [`StageSolver::solve_model`], which names the solve in the solver log and applies the profile
-/// of the solve's stage first.
+/// [`StageSolver::solve_model`], which names the solve in the solver log, applies the profile
+/// of the solve's stage first and records the solve.
 pub(crate) struct StageSolver<S: SolverInterface> {
     solver: S,
     profiles: StageProfiles<S::Profile>,
     /// The log line of the current solve, reused from solve to solve.
     note: String,
+    /// Every solve so far, in the order it ran.
+    records: Vec<SolveRecord>,
 }
 
 impl<S: SolverInterface> StageSolver<S> {
@@ -94,12 +84,14 @@ impl<S: SolverInterface> StageSolver<S> {
             solver,
             profiles,
             note: String::new(),
+            records: Vec::new(),
         }
     }
 
     /// Solve `model` cold with the profile of `label`'s stage (`profiles.milp` for MILP,
     /// `profiles.cmo` for LP-CALC-CMO, `profiles.lp` for LP and LP-FIXED), returning the
-    /// solution. `label` goes to the solver log first.
+    /// solution. `label` goes to the solver log first, and the solve, failed or not, to the
+    /// records.
     pub(crate) fn solve_model(
         &mut self,
         model: &Model,
@@ -118,12 +110,62 @@ impl<S: SolverInterface> StageSolver<S> {
         self.solver.apply_profile(profile);
         let template = model_to_lp_template(model);
         self.solver.load_model(&template);
-        self.solver.solve(None).map(|view| view.to_owned())
+        let result = self.solver.solve(None).map(|view| view.to_owned());
+        self.records.push(SolveRecord {
+            stage: label.stage,
+            iteration: label.iteration,
+            kind: label.kind,
+            rows: template.num_rows,
+            columns: template.num_cols,
+            nonzeros: template.num_nz,
+            integer_columns: template
+                .col_domains
+                .iter()
+                .filter(|&&domain| domain == VariableDomain::Binary)
+                .count(),
+            status: solve_status(result.as_ref().err()),
+            report: self.solver.last_solve_report(),
+        });
+        result
+    }
+
+    /// The records of every solve, in the order they ran.
+    pub(crate) fn into_records(self) -> Vec<SolveRecord> {
+        self.records
     }
 
     #[cfg(test)]
     pub(crate) fn solver(&self) -> &S {
         &self.solver
+    }
+
+    #[cfg(test)]
+    pub(crate) fn records(&self) -> &[SolveRecord] {
+        &self.records
+    }
+}
+
+/// The status token of a solve that ended with `error`, or of an optimal one (`None`).
+fn solve_status(error: Option<&SolverError>) -> &'static str {
+    let Some(error) = error else {
+        return "OPTIMAL";
+    };
+    match error {
+        SolverError::Infeasible => "INFEASIBLE",
+        SolverError::Unbounded => "UNBOUNDED",
+        SolverError::NumericalDifficulty { .. } => "NUMERICAL_DIFFICULTY",
+        SolverError::TimeLimitExceeded { .. } => "TIME_LIMIT",
+        SolverError::DeterministicTimeLimitExceeded { .. } => "DETERMINISTIC_TIME_LIMIT",
+        SolverError::TreeMemoryLimitExceeded { .. } => "TREE_MEMORY_LIMIT",
+        SolverError::IterationLimit { .. } => "ITERATION_LIMIT",
+        SolverError::InternalError { .. } => "INTERNAL_ERROR",
+        SolverError::BasisInconsistent | SolverError::BasisRowCountMismatch { .. } => {
+            "BASIS_REJECTED"
+        }
+        SolverError::Io(_) => "IO_ERROR",
+        SolverError::UnsupportedLpMethod { .. }
+        | SolverError::UnsupportedPreset { .. }
+        | SolverError::UnsupportedCplexAdjustments { .. } => "UNSUPPORTED_OPTION",
     }
 }
 
@@ -825,6 +867,48 @@ mod tests {
         .expect("the slack re-solve makes the stage feasible");
 
         assert_term_1_floor_records(&limit_records);
+    }
+
+    #[test]
+    fn a_stage_solved_with_slacks_records_the_failed_solve_and_the_one_with_slacks() {
+        let mut system = uc_system();
+        system
+            .operational_limits
+            .push(term_1_generation_limit(Some(10_000.0), None));
+        let mut solver = stage_solver();
+
+        solve_stage_without_network(
+            &system,
+            SolveMode::MixedIntegerLinearProgramming,
+            None,
+            None,
+            IterationStage::MixedIntegerLinearProgramming,
+            1,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut solver,
+        )
+        .expect("the slack re-solve makes the stage feasible");
+
+        let records = solver.records();
+        let seen: Vec<_> = records
+            .iter()
+            .map(|record| (record.stage, record.iteration, record.kind, record.status))
+            .collect();
+        let milp = IterationStage::MixedIntegerLinearProgramming;
+        assert_eq!(
+            seen,
+            [
+                (milp, 1, SolveKind::Stage, "INFEASIBLE"),
+                (milp, 1, SolveKind::WithSlacks, "OPTIMAL"),
+            ]
+        );
+        let (failed, relaxed) = (&records[0], &records[1]);
+        assert!(failed.integer_columns > 0);
+        assert_eq!(relaxed.integer_columns, failed.integer_columns);
+        assert!(relaxed.columns > failed.columns);
+        assert!(relaxed.nonzeros > failed.nonzeros);
+        assert!(relaxed.report.solve_time_seconds > 0.0);
     }
 
     #[test]

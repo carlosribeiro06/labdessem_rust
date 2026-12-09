@@ -36,7 +36,7 @@ pub use error::SimulationError;
 pub use results::{
     AddedFlowCutLineResult, FlowViolation, IterationReport, IterativeSimulationResult,
     LineFlowResult, MaxSwallowingDiagnostic, MaxSwallowingOutcome, NetworkInfeasibilityRecord,
-    OperationalLimitInfeasibilityRecord,
+    OperationalLimitInfeasibilityRecord, SolveKind, SolveRecord,
 };
 pub use workflow::{ExecutionOption, IterationStage};
 
@@ -279,6 +279,39 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_run_records_each_of_its_solves_in_the_order_they_ran() {
+        use super::{ExecutionOption, IterationStage, SolveKind, run_simulation};
+
+        let system = build_system();
+        for network_enabled in [false, true] {
+            for option in [ExecutionOption::Iterative, ExecutionOption::SingleMilp] {
+                let result =
+                    run_simulation(&system, network_enabled, option).expect("the run solves");
+
+                let solves: Vec<_> = result
+                    .solves
+                    .iter()
+                    .map(|solve| (solve.stage, solve.iteration, solve.kind, solve.status))
+                    .collect();
+                let steps: Vec<_> = result
+                    .steps
+                    .iter()
+                    .map(|step| (step.stage, step.iteration, SolveKind::Stage, "OPTIMAL"))
+                    .collect();
+                assert_eq!(solves, steps);
+                for solve in &result.solves {
+                    assert_eq!(
+                        solve.integer_columns > 0,
+                        solve.stage == IterationStage::MixedIntegerLinearProgramming,
+                        "{solve:?}"
+                    );
+                    assert!(solve.rows > 0 && solve.columns > 0 && solve.nonzeros > 0);
+                }
+            }
+        }
     }
 
     #[test]
