@@ -55,6 +55,16 @@
       "format": "uint8",
       "minimum": 0.0
     },
+    "metodo_pl": {
+      "description": "LP method of the LP, LP-FIXED and LP-CALC-CMO stages: \"automatico\" (the solver's default), \"pontos_interiores_simplex\" (barrier, then crossover) or \"pontos_interiores\" (barrier without crossover). The barrier methods need the CPLEX build. The MILP stage keeps the solver's default method.",
+      "default": "automatico",
+      "type": "string",
+      "enum": [
+        "automatico",
+        "pontos_interiores_simplex",
+        "pontos_interiores"
+      ]
+    },
     "opcao_execucao": {
       "description": "Execution mode: 1 for iterative (LP→MILP→LP-FIXED→LP-CMO), 2 for single MILP.",
       "type": "integer",
