@@ -63,6 +63,11 @@ impl JsonSchema for FphaOption {
         "FphaOption".to_owned()
     }
 
+    /// Written inline in the `FPHA` property, not as a `definitions` entry.
+    fn is_referenceable() -> bool {
+        false
+    }
+
     fn json_schema(_gen: &mut SchemaGenerator) -> Schema {
         let schema = SchemaObject {
             instance_type: Some(SingleOrVec::Single(Box::new(InstanceType::String))),
@@ -97,7 +102,7 @@ pub struct StudyConfig {
     /// Enable hydro unit commitment (0 = disabled, 1 = enabled).
     #[serde(rename = "UCH")]
     pub uch: u8,
-    /// FPHA mode: 0 (disabled), 1 (precomputed), or "computed".
+    /// FPHA mode: "constant_productivity", "precomputed", or "computed".
     #[serde(rename = "FPHA")]
     pub fpha: FphaOption,
     /// Enable future cost function (0 = disabled, 1 = enabled).
@@ -108,7 +113,17 @@ pub struct StudyConfig {
     pub ton_residual: u8,
     /// Enable dynamic maximum swallowing constraint (0 = disabled, 1 = enabled).
     #[serde(rename = "EngMax", default)]
+    #[schemars(schema_with = "zero_or_one_schema")]
     pub max_swallowing: u8,
+}
+
+/// Schema of a flag that takes 0 or 1.
+fn zero_or_one_schema(_gen: &mut SchemaGenerator) -> Schema {
+    Schema::Object(SchemaObject {
+        instance_type: Some(SingleOrVec::Single(Box::new(InstanceType::Integer))),
+        enum_values: Some(vec![0.into(), 1.into()]),
+        ..Default::default()
+    })
 }
 
 pub fn read_study_config(config_path: impl AsRef<Path>) -> Result<StudyConfig, IoError> {
@@ -337,6 +352,17 @@ mod tests {
             ]
         );
         assert_eq!(unit1.shutdown_trajectory_mw, vec![255.0, 0.0]);
+    }
+
+    #[test]
+    fn committed_schema_is_the_generator_output() {
+        let committed = include_str!("../../../schemas/study_config.schema.json");
+        assert_eq!(
+            committed,
+            generate_study_config_schema(),
+            "schemas/study_config.schema.json is stale: run \
+             `cargo run -p labdessem-io --example generate_schema`"
+        );
     }
 
     #[test]
