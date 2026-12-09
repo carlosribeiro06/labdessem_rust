@@ -1,6 +1,7 @@
 //! Solver interaction and stage execution functions.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -26,21 +27,88 @@ use super::helpers::{
     collect_operational_limit_infeasibilities, extend_cut_set,
 };
 
+/// Which solve of the run a model is: the line the solver log gets before the solve's own lines,
+/// e.g. `==== labdessem: MILP #01 ====`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SolveLabel {
+    pub(crate) stage: IterationStage,
+    pub(crate) iteration: usize,
+    pub(crate) kind: SolveKind,
+}
+
+/// Which model of a stage iteration a solve is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SolveKind {
+    /// The stage's model.
+    Stage,
+    /// The stage's model with slacks on its flow cut and operational limit rows, solved after the
+    /// stage's model was infeasible.
+    WithSlacks,
+    /// The model with slacks without its max swallowing rows, solved to name the max swallowing
+    /// rows that made it infeasible.
+    MaxSwallowingDiagnosis,
+}
+
+impl SolveLabel {
+    pub(crate) fn new(stage: IterationStage, iteration: usize, kind: SolveKind) -> Self {
+        Self {
+            stage,
+            iteration,
+            kind,
+        }
+    }
+}
+
+impl fmt::Display for SolveLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "==== labdessem: {} #{:02}",
+            self.stage.label(),
+            self.iteration
+        )?;
+        match self.kind {
+            SolveKind::Stage => {}
+            SolveKind::WithSlacks => f.write_str(", com folgas")?,
+            SolveKind::MaxSwallowingDiagnosis => {
+                f.write_str(", diagnostico do engolimento maximo")?;
+            }
+        }
+        f.write_str(" ====")
+    }
+}
+
 /// The solver of a run and the profile of each kind of solve. Every stage solves through
-/// [`StageSolver::solve_model`], which applies the profile of the model's kind first.
+/// [`StageSolver::solve_model`], which names the solve in the solver log and applies the profile
+/// of the model's kind first.
 pub(crate) struct StageSolver<S: SolverInterface> {
     solver: S,
     profiles: StageProfiles<S::Profile>,
+    /// The log line of the current solve, reused from solve to solve.
+    note: String,
 }
 
 impl<S: SolverInterface> StageSolver<S> {
     pub(crate) fn new(solver: S, profiles: StageProfiles<S::Profile>) -> Self {
-        Self { solver, profiles }
+        Self {
+            solver,
+            profiles,
+            note: String::new(),
+        }
     }
 
     /// Solve `model` cold with `profiles.milp` when it is a MILP-stage model and `profiles.lp`
-    /// otherwise (LP, LP-FIXED and LP-CALC-CMO), returning the solution.
-    pub(crate) fn solve_model(&mut self, model: &Model) -> Result<LpSolution, SolverError> {
+    /// otherwise (LP, LP-FIXED and LP-CALC-CMO), returning the solution. `label` goes to the
+    /// solver log first.
+    pub(crate) fn solve_model(
+        &mut self,
+        model: &Model,
+        label: SolveLabel,
+    ) -> Result<LpSolution, SolverError> {
+        self.note.clear();
+        // Formatting into a `String` cannot fail.
+        let _ = write!(self.note, "{label}");
+        self.solver.log_note(&self.note);
         let profile = match model.solve_mode {
             SolveMode::MixedIntegerLinearProgramming => &self.profiles.milp,
             SolveMode::LinearProgramming | SolveMode::LinearProgrammingWithFixedCommitment => {
@@ -125,7 +193,8 @@ fn diagnose_max_swallowing_infeasibility<S: SolverInterface>(
     iteration: usize,
     error: SolverError,
 ) -> SimulationError {
-    let Ok(solution) = solver.solve_model(max_swallowing_free_model) else {
+    let label = SolveLabel::new(stage, iteration, SolveKind::MaxSwallowingDiagnosis);
+    let Ok(solution) = solver.solve_model(max_swallowing_free_model, label) else {
         return SimulationError::Solver(error);
     };
     let turbining: HashMap<&str, f64> = max_swallowing_free_model
@@ -258,7 +327,9 @@ pub(crate) fn solve_stage<S: SolverInterface>(
 
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let summary = match solver.solve_model(&model) {
+    let summary = match solver
+        .solve_model(&model, SolveLabel::new(stage, iteration, SolveKind::Stage))
+    {
         Ok(summary) => summary,
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !accumulated_cuts.is_empty() || !system.operational_limits.is_empty() =>
@@ -276,7 +347,10 @@ pub(crate) fn solve_stage<S: SolverInterface>(
                 true,
             )?;
 
-            let relaxed_summary = match solver.solve_model(&relaxed_model) {
+            let relaxed_summary = match solver.solve_model(
+                &relaxed_model,
+                SolveLabel::new(stage, iteration, SolveKind::WithSlacks),
+            ) {
                 Ok(summary) => summary,
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
@@ -397,7 +471,9 @@ pub(crate) fn solve_stage_without_network<S: SolverInterface>(
     let (variable_count, constraint_count) = model_dimensions(&model);
 
     let started_at = Instant::now();
-    let summary = match solver.solve_model(&model) {
+    let summary = match solver
+        .solve_model(&model, SolveLabel::new(stage, iteration, SolveKind::Stage))
+    {
         Ok(summary) => summary,
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !system.operational_limits.is_empty() =>
@@ -414,7 +490,10 @@ pub(crate) fn solve_stage_without_network<S: SolverInterface>(
                 true,
             )?;
 
-            let relaxed_summary = match solver.solve_model(&relaxed_model) {
+            let relaxed_summary = match solver.solve_model(
+                &relaxed_model,
+                SolveLabel::new(stage, iteration, SolveKind::WithSlacks),
+            ) {
                 Ok(summary) => summary,
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
@@ -507,7 +586,37 @@ mod tests {
     use labdessem_solver::{ActiveSolver, StageProfiles};
     use std::collections::BTreeSet;
 
-    use super::StageSolver;
+    use super::{SolveKind, SolveLabel, StageSolver};
+
+    #[test]
+    fn a_solve_label_names_the_stage_the_iteration_and_the_kind() {
+        let cases = [
+            (
+                IterationStage::MixedIntegerLinearProgramming,
+                1,
+                SolveKind::Stage,
+                "==== labdessem: MILP #01 ====",
+            ),
+            (
+                IterationStage::LinearProgrammingWithFixedCommitment,
+                3,
+                SolveKind::WithSlacks,
+                "==== labdessem: LP-FIXED #03, com folgas ====",
+            ),
+            (
+                IterationStage::LinearProgramming,
+                12,
+                SolveKind::MaxSwallowingDiagnosis,
+                "==== labdessem: LP #12, diagnostico do engolimento maximo ====",
+            ),
+        ];
+        for (stage, iteration, kind, expected) in cases {
+            assert_eq!(
+                SolveLabel::new(stage, iteration, kind).to_string(),
+                expected
+            );
+        }
+    }
 
     fn stage_solver() -> StageSolver<ActiveSolver> {
         StageSolver::new(

@@ -449,7 +449,9 @@ mod tests {
     };
 
     use super::{run_iterative_simulation_strategy, run_single_milp_simulation};
+    use crate::results::IterativeSimulationResult;
     use crate::stages::solve::StageSolver;
+    use crate::workflow::IterationStage;
 
     /// Stands in for the profile of one kind of solve.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -462,12 +464,14 @@ mod tests {
     }
 
     /// One solve as [`RecordingSolver`] saw it.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     struct RecordedSolve {
         /// Profile applied last before the solve.
         profile: ProfileTag,
         /// Whether the loaded model has binary columns, which only the MILP stage's has.
         binary_columns: bool,
+        /// The log note written since the previous solve, if any.
+        note: Option<String>,
     }
 
     /// Solves with `ActiveSolver` and records each solve.
@@ -475,6 +479,7 @@ mod tests {
         inner: ActiveSolver,
         applied: ProfileTag,
         binary_columns: bool,
+        note: Option<String>,
         solves: Vec<RecordedSolve>,
     }
 
@@ -484,6 +489,7 @@ mod tests {
                 inner: ActiveSolver::new().expect("solver instance"),
                 applied: ProfileTag::Unset,
                 binary_columns: false,
+                note: None,
                 solves: Vec::new(),
             }
         }
@@ -513,12 +519,15 @@ mod tests {
             self.inner.set_col_bounds(indices, lower, upper);
         }
 
-        fn log_note(&mut self, _note: &str) {}
+        fn log_note(&mut self, note: &str) {
+            self.note = Some(note.to_owned());
+        }
 
         fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
             self.solves.push(RecordedSolve {
                 profile: self.applied,
                 binary_columns: self.binary_columns,
+                note: self.note.take(),
             });
             self.inner.solve(basis)
         }
@@ -578,6 +587,58 @@ mod tests {
                 ProfileTag::Lp
             };
             assert_eq!(solve.profile, expected, "{solves:?}");
+        }
+    }
+
+    /// The log names every solve of `run`, first, as the stage and iteration of the step that
+    /// solve produced.
+    fn assert_each_solve_is_named_by_its_step(
+        run: impl FnOnce(&mut StageSolver<RecordingSolver>) -> Vec<(IterationStage, usize)>,
+    ) {
+        let mut solver = StageSolver::new(RecordingSolver::new(), StageProfiles::default());
+        let steps = run(&mut solver);
+
+        let notes: Vec<Option<String>> = solver
+            .solver()
+            .solves
+            .iter()
+            .map(|solve| solve.note.clone())
+            .collect();
+        let expected: Vec<Option<String>> = steps
+            .iter()
+            .map(|(stage, iteration)| {
+                Some(format!(
+                    "==== labdessem: {} #{iteration:02} ====",
+                    stage.label()
+                ))
+            })
+            .collect();
+        assert_eq!(notes, expected);
+    }
+
+    #[test]
+    fn every_solve_is_named_in_the_solver_log_before_it_runs() {
+        let system = uc_system();
+        let steps = |result: IterativeSimulationResult| {
+            result
+                .steps
+                .iter()
+                .map(|step| (step.stage, step.iteration))
+                .collect()
+        };
+        for network_enabled in [false, true] {
+            assert_each_solve_is_named_by_its_step(|solver| {
+                steps(
+                    run_iterative_simulation_strategy(&system, network_enabled, None, solver)
+                        .expect("iterative run solves"),
+                )
+            });
+            assert_each_solve_is_named_by_its_step(|solver| {
+                steps(
+                    run_single_milp_simulation(&system, network_enabled, None, solver)
+                        .expect("single-MILP run solves"),
+                )
+            });
         }
     }
 
