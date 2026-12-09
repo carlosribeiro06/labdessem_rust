@@ -40,6 +40,8 @@ pub use results::{
 };
 pub use workflow::{ExecutionOption, IterationStage};
 
+use std::path::Path;
+
 use labdessem_core::system::System;
 use labdessem_solver::{ActiveProfile, StageProfiles};
 
@@ -60,7 +62,8 @@ pub fn run_simulation(
     stages::run_simulation(system, network_enabled, execution_option)
 }
 
-/// Run simulation with specified execution option, optional max swallowing and
+/// Run simulation with specified execution option, optional max swallowing,
+/// the solver log of this build in `output_dir` and
 /// the profiles of the solver of this build ([`labdessem_solver::active_solver_name`]):
 /// `profiles.milp` for the MILP stage, `profiles.lp` for the LP, LP-FIXED and
 /// LP-CALC-CMO stages. [`StageProfiles::new`] builds them from a thread count and
@@ -78,12 +81,19 @@ pub fn run_simulation(
 /// - CPLEX: the default lets CPLEX choose (`CPXPARAM_Threads` = 0); each run
 ///   sets its own count. A count above `i32::MAX` fails the run with a
 ///   solver error.
+///
+/// `output_dir` is the run's output directory, which must exist. The solver log
+/// goes there as [`labdessem_solver::ActiveSolver::LOG_FILE`]: the CPLEX build
+/// writes `cplex.log`, created before the first solve and written as the run
+/// goes, with a line naming each solve before the solve's own lines; the
+/// `HiGHS` build writes nothing.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
     execution_option: ExecutionOption,
     max_swallowing_enabled: bool,
     profiles: &StageProfiles<ActiveProfile>,
+    output_dir: &Path,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     stages::run_simulation_with_max_swallowing(
         system,
@@ -91,6 +101,7 @@ pub fn run_simulation_with_max_swallowing(
         execution_option,
         max_swallowing_enabled,
         profiles,
+        output_dir,
     )
 }
 
@@ -344,6 +355,7 @@ mod tests {
         // dedicated thread turns that panic into a value the test can check.
         let worker = std::thread::spawn(|| {
             let system = build_system();
+            let output_dir = tempfile::tempdir().expect("temp dir");
             let run = |threads| {
                 run_simulation_with_max_swallowing(
                     &system,
@@ -352,6 +364,7 @@ mod tests {
                     false,
                     &StageProfiles::new(NonZeroU32::new(threads), LpMethod::Automatic)
                         .expect("HiGHS offers the automatic LP method"),
+                    output_dir.path(),
                 )
             };
             run(2).expect("a run with 2 threads should succeed");
@@ -476,12 +489,14 @@ mod tests {
         use super::{ExecutionOption, run_simulation_with_max_swallowing};
 
         let system = build_system();
+        let output_dir = tempfile::tempdir().expect("temp dir");
         let result = run_simulation_with_max_swallowing(
             &system,
             false,
             ExecutionOption::Iterative,
             true,
             &labdessem_solver::StageProfiles::default(),
+            output_dir.path(),
         )
         .expect("Simulation with max swallowing enabled should succeed");
 
@@ -508,12 +523,14 @@ mod tests {
         let result_regular = run_simulation(&system, false, ExecutionOption::Iterative)
             .expect("Regular simulation should succeed");
 
+        let output_dir = tempfile::tempdir().expect("temp dir");
         let result_max_swallowing_off = run_simulation_with_max_swallowing(
             &system,
             false,
             ExecutionOption::Iterative,
             false,
             &labdessem_solver::StageProfiles::default(),
+            output_dir.path(),
         )
         .expect("Simulation with max swallowing disabled should succeed");
 

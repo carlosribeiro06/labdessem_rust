@@ -1,6 +1,7 @@
 //! Simulation orchestration and strategy execution.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use labdessem_core::system::System;
 use labdessem_model::SolveMode;
@@ -21,23 +22,25 @@ pub fn run_simulation(
     network_enabled: bool,
     execution_option: ExecutionOption,
 ) -> Result<IterativeSimulationResult, SimulationError> {
-    run_simulation_with_max_swallowing(
+    run_simulation_with_state(
         system,
         network_enabled,
         execution_option,
-        false,
+        None,
         &StageProfiles::default(),
+        None,
     )
 }
 
 /// Run simulation with the specified execution option, optional max swallowing and the solver
-/// profile of each kind of solve.
+/// profile of each kind of solve, with the solver log of this build in `output_dir`.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
     execution_option: ExecutionOption,
     max_swallowing_enabled: bool,
     profiles: &StageProfiles<ActiveProfile>,
+    output_dir: &Path,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     let mut max_swallowing_state = max_swallowing_enabled
         .then(|| MaxSwallowingState::new(system))
@@ -48,18 +51,25 @@ pub fn run_simulation_with_max_swallowing(
         execution_option,
         max_swallowing_state.as_mut(),
         profiles,
+        Some(output_dir),
     )
 }
 
+/// Runs the simulation with a solver opened by [`ActiveSolver::for_run`] in `output_dir`, which
+/// writes the solver log of this build there, or by [`ActiveSolver::new`] without one.
 pub(super) fn run_simulation_with_state(
     system: &System,
     network_enabled: bool,
     execution_option: ExecutionOption,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
     profiles: &StageProfiles<ActiveProfile>,
+    output_dir: Option<&Path>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
-    let solver = ActiveSolver::new()
-        .map_err(|e| SimulationError::IterativeProcess(format!("Failed to create solver: {e}")))?;
+    let solver = match output_dir {
+        Some(dir) => ActiveSolver::for_run(dir),
+        None => ActiveSolver::new(),
+    }
+    .map_err(|e| SimulationError::IterativeProcess(format!("Failed to create solver: {e}")))?;
     let mut solver = StageSolver::new(solver, *profiles);
 
     let mut result = match execution_option {

@@ -316,6 +316,7 @@ fn cut_loop_feeds_each_lp_the_previous_lp_bounds() {
         ExecutionOption::Iterative,
         Some(&mut state),
         &StageProfiles::default(),
+        None,
     )
     .expect("fixture simulation solves");
     let trace = state.trace();
@@ -397,6 +398,7 @@ fn max_swallowing_trace_is_consistent_on_every_path() {
             option,
             Some(&mut state),
             &StageProfiles::default(),
+            None,
         )
         .map_err(|error| format!("{case}: {error}"))
         .expect("fixture simulation solves");
@@ -428,6 +430,7 @@ fn max_swallowing_outcome_matches_final_trace_entry() {
             option,
             Some(&mut state),
             &StageProfiles::default(),
+            None,
         )
         .map_err(|error| format!("{case}: {error}"))
         .expect("fixture simulation solves");
@@ -474,6 +477,7 @@ fn max_swallowing_bounds_match_between_network_and_no_network_paths() {
         ExecutionOption::Iterative,
         Some(&mut state_net),
         &StageProfiles::default(),
+        None,
     )
     .expect("network path solves");
     let plain = run_simulation_with_state(
@@ -482,6 +486,7 @@ fn max_swallowing_bounds_match_between_network_and_no_network_paths() {
         ExecutionOption::Iterative,
         Some(&mut state_plain),
         &StageProfiles::default(),
+        None,
     )
     .expect("no-network path solves");
 

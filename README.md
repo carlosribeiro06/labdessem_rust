@@ -283,6 +283,7 @@ Current outputs include:
 - `resultado_inviabilidade_lim.csv`
 - `resultado_fcf_eco.csv` when `FCF = 1`
 - `resultado_fpha_computed.csv` when `FPHA = "computed"`
+- `cplex.log` with the CPLEX binary: CPLEX's log, written as the run goes, not a result (see [The CPLEX log](#the-cplex-log))
 
 With `EngMax = 1`, `resultado_hidreletricas.csv` also holds the `EngMaxHM3` and `EngMaxM3s` columns. They are filled only on the `99;99` row of each plant and hold the plant bound that built the final `LP-CALC-CMO` model. The value is raw and may exceed `TurbinamentoMaxHM3`/`TurbinamentoMaxM3s`. The file's own preamble states this meaning.
 
@@ -480,6 +481,20 @@ A HiGHS binary prints `Solver:    HiGHS`. `labdessem --help` names the solver to
 - Without crossover there is no basis. A basis passed to a barrier solve is ignored, so the solve starts cold; labdessem passes none.
 - These values have not been measured on large cases. Choose one by running your case with each value and comparing time and results.
 
+### The CPLEX log
+
+Every run of the CPLEX binary writes CPLEX's own log to `RESULTADOS/cplex.log`. The file is created, or overwritten, before the first solve, and the run header names it:
+
+```text
+Solver log: examples/24Barras/RESULTADOS/cplex.log
+```
+
+- Each CPLEX message is written and flushed as it arrives, so `tail -f <case>/RESULTADOS/cplex.log` follows a running case.
+- Before each solve, a line names it: `==== labdessem: MILP #01 ====`. The stage and number are those of the `Process` list and of `resultado_processo_iter.csv`. `, com folgas` marks the solve with slacks after an infeasible stage, and `, diagnostico do engolimento maximo` the solve that finds the max swallowing rows of an infeasible model.
+- It is not a result file: it holds times and changes from run to run, so leave it out of any comparison of `RESULTADOS`.
+- When the file cannot be created, the run stops before the first solve. When a write fails later, a full disk for example, the run stops at the next solve. Both errors name the file.
+- The HiGHS binary writes no solver log.
+
 ### Check the code without CPLEX
 
 With `LABDESSEM_CPLEX_CHECK_ONLY=1` the build skips the C wrapper and the link to CPLEX, so `cargo check` and `cargo clippy` can check the CPLEX code on a machine without CPLEX:
@@ -553,6 +568,8 @@ Run these three steps in order on the machine with CPLEX, after the first build 
    |---|---|---|---|
    | `TOL_LP` | 1e-6 | `LP`; `LP-FIXED` and `LP-CALC-CMO` when no unit-period has a different `StatusOn` | Both binaries solve the same LP, and two optimal solutions of one LP have the same objective. 1e-6 is the order of the solvers' feasibility and optimality tolerances (HiGHS 1e-7, CPLEX 1e-6); a larger difference is not explained by them. |
    | `TOL_MIP` | 1e-4 | `MILP`; the stages after it when the commitment differs | Both solvers stop a MILP when the relative gap to the best bound is below 1e-4 (HiGHS `mip_rel_gap`, CPLEX `CPXPARAM_MIP_Tolerances_MIPGap`), so each MILP objective can be up to 1e-4 from the optimum, and each solver can stop at a different commitment. |
+
+   `$C/cplex.log` must hold a `==== labdessem:` line before each solve, each followed by CPLEX's own lines.
 
 #### What to expect
 

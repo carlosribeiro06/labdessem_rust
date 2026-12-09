@@ -784,6 +784,7 @@ dependencies = [
  "labdessem-model",
  "labdessem-network",
  "labdessem-solver",
+ "tempfile",
  "tracing",
 ]
 

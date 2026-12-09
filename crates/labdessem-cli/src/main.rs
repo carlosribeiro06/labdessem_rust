@@ -1,4 +1,9 @@
-use std::{env, fs, num::NonZeroU32, path::PathBuf, process::ExitCode};
+use std::{
+    env, fs,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use labdessem_io::{
     output::{write_all_results, write_fpha_computed},
@@ -7,7 +12,7 @@ use labdessem_io::{
 use labdessem_simulation::{
     ExecutionOption, MaxSwallowingDiagnostic, run_simulation_with_max_swallowing,
 };
-use labdessem_solver::{StageProfiles, active_solver_name};
+use labdessem_solver::{ActiveSolver, StageProfiles, active_solver_name};
 
 mod args;
 mod banner;
@@ -189,6 +194,13 @@ fn run_and_print(
         );
     }
 
+    // Created before the solve: the solver log is written there as the run goes.
+    let output_dir = case_path.join("RESULTADOS");
+    fs::create_dir_all(&output_dir)?;
+    if let Some(log_file) = ActiveSolver::LOG_FILE {
+        eprintln!("Solver log: {}", shown(&output_dir.join(log_file)));
+    }
+
     eprintln!("Solving...");
     let network_enabled = config.rede != 0;
     let max_swallowing_enabled = config.max_swallowing != 0;
@@ -198,12 +210,10 @@ fn run_and_print(
         execution_option,
         max_swallowing_enabled,
         &profiles,
+        &output_dir,
     )?;
 
     let output_data = conversions::convert_to_output_data(&system, &result);
-
-    let output_dir = case_path.join("RESULTADOS");
-    fs::create_dir_all(&output_dir)?;
 
     eprintln!("Writing output files...");
 
@@ -243,11 +253,16 @@ fn run_and_print(
             eprintln!("{line}");
         }
     }
-    eprintln!(
-        "  Output:      {}",
-        output_dir.display().to_string().trim_start_matches(r"\\?\")
-    );
+    eprintln!("  Output:      {}", shown(&output_dir));
     Ok(())
+}
+
+/// `path` as the run prints it, without Windows' verbatim `\\?\` prefix.
+fn shown(path: &Path) -> String {
+    path.display()
+        .to_string()
+        .trim_start_matches(r"\\?\")
+        .to_string()
 }
 
 /// The max swallowing lines of the Summary (ADR-011): how far the final turbining exceeds the max

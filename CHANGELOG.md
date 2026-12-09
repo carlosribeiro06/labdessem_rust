@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Not validated on large cases and not yet run with CPLEX: no speed claim. The CPLEX tests of the three values have to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
 - `labdessem-solver`: `LpMethod`, `StageProfiles` (one profile for the LP stages and one for the MILP stage), `HighsProfile::with_lp_method`, `CplexProfile::with_lp_method`, `CplexProfile::solution_type` with `CplexSolutionType`, and `SolverError::UnsupportedLpMethod`
 - `labdessem-io`: `LpMethodOption` and `StudyConfig::metodo_pl`; `schemas/study_config.schema.json` lists the key
+- The CPLEX binary always writes `RESULTADOS/cplex.log`, CPLEX's own log, as the run goes
+  - The file is created, or overwritten, before the first solve, and the run header names it (`Solver log:`). Each CPLEX message is written and flushed as it arrives, so `tail -f` follows a running case
+  - A line before each solve names it, such as `==== labdessem: MILP #01 ====`, with the stage and number of the `Process` list and of `resultado_processo_iter.csv`. `, com folgas` marks the solve with slacks after an infeasible stage, and `, diagnostico do engolimento maximo` the solve that finds the max swallowing rows of an infeasible model
+  - It is not a result file: it holds times and changes from run to run. A log that cannot be created stops the run before the first solve, and a write that fails later stops it at the next solve; both errors name the file
+  - The HiGHS binary writes no solver log, and its results do not change
+  - Not yet run with CPLEX: step 1 of "Validate a CPLEX build" in the README checks it
+- `labdessem-solver`: `SolverInterface::log_note`, a line of the caller's for the solver log; `HighsSolver::for_run` and `CplexSolver::for_run`, which open the solver of a run with its log in the run's output directory; `LOG_FILE`, the name of that log (`None` for HiGHS)
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -48,11 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SolverInterface::solve` documents the sign of the duals: each row's dual is the dual of its `a·x <= b` form, so in a minimization a binding `<=` row has a dual <= 0 and a binding `>=` row is reported negated; this is what `HighsSolver` already returned, and `CplexSolver` returns the same
 - `labdessem-simulation` solves through `ActiveSolver`; its stage functions take any `SolverInterface`. Before each solve it applies the profile of the stage: `profiles.milp` to the `MILP` stage, `profiles.lp` to the others
 - `SolutionView::iterations` and `SolverStatistics::total_iterations` count the iterations of the solve's algorithm: for an LP the simplex iterations plus the barrier iterations, for a MIP the solver's MIP iteration count. Before, they were documented as simplex iterations, which a barrier solve would have undercounted
-- **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the solver profiles of the run
+- **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the solver profiles and the output directory of the run
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
-  - Now: a fifth argument `profiles: &StageProfiles<ActiveProfile>`, the profile of the `MILP` stage and the profile of the other stages. `StageProfiles::new(threads, lp_method)` builds them from a thread count (`None` keeps the solver's automatic default) and an `LpMethod`; `StageProfiles::default()` keeps the previous behaviour. `run_simulation` and `run_iterative_simulation` keep their signatures and use the default
+  - Now: a fifth argument `profiles: &StageProfiles<ActiveProfile>`, the profile of the `MILP` stage and the profile of the other stages. `StageProfiles::new(threads, lp_method)` builds them from a thread count (`None` keeps the solver's automatic default) and an `LpMethod`; `StageProfiles::default()` keeps the previous behaviour
+  - And a sixth, `output_dir: &Path`, the run's output directory, which must exist: the CPLEX build writes `cplex.log` there, the HiGHS build nothing
+  - `run_simulation` and `run_iterative_simulation` keep their signatures, use the default profiles and write no solver log
   - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose thread count differs from that size (the automatic size included) panics inside the `highs` crate instead of returning an error; the automatic count never conflicts. A count above `i32::MAX` panics there too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
-  - To migrate, pass `&StageProfiles::default()` as the new last argument
+  - To migrate, pass `&StageProfiles::default()` and the output directory as the two new last arguments
 - **BREAKING**: `HighsProfile` has a new public field, `threads: u32`
   - Before: seven fields, so a struct literal that named all of them compiled
   - Now such a literal fails to compile for the missing `threads`
@@ -67,6 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A run changes when `FCF=1` and some plant with a nonzero coefficient in an active cut has `Vmin > 0`. With cuts of equal coefficients only the objective moves, by `Σ πᵢ × Vminᵢ`. With cuts of different coefficients the active cut can change, and with it the water value and the dispatch
   - `examples/24Barras`: the objective goes from 4,497,640.3859 to 4,497,678.4970 (+38.1111). Every other result file is identical, because its 20 cuts have the same coefficients
   - To migrate a file whose cuts were written over useful volume, convert each intercept with `π₀,total = π₀,useful − Σ πᵢ × Vminᵢ` before writing it. The coefficients do not change
+- `labdessem run` creates `RESULTADOS` before the first solve instead of after it, so that the solver log can be written there. A `RESULTADOS` that cannot be created now stops the run before it solves
+- **BREAKING**: `SolverInterface` has a new required method, `log_note(&mut self, note: &str)`
+  - Before: an implementation without it compiled
+  - Now it fails to compile until it has the method
+  - To migrate a backend that keeps no log, add `fn log_note(&mut self, _note: &str) {}`
 - `docs/design/future-cost-function.md` no longer says that `OPER_FCF.bin` is compatible with DECOMP/DESSEM cut files (audit NU-R04): it is a FlatBuffers layout of its own
 
 ## [0.13.0] - 2026-11-27

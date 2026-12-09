@@ -21,6 +21,7 @@ cplex = ["labdessem-solver/cplex"]
 
 [dev-dependencies]
 labdessem-core = { path = "../labdessem-core", features = ["test-support"] }
+tempfile = "3"
 
 [lints]
 workspace = true
