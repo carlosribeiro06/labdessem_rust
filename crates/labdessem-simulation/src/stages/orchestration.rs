@@ -471,6 +471,7 @@ mod tests {
         Unset,
         Lp,
         Milp,
+        Cmo,
     }
 
     /// One solve as [`RecordingSolver`] saw it.
@@ -568,7 +569,9 @@ mod tests {
         system
     }
 
-    /// Every solve of `run` applies `milp` to the MILP stage alone and `lp` to every other stage.
+    /// Every solve of `run` applies the profile of its stage, which the log line naming the solve
+    /// gives: `milp` to MILP, whose model alone has binary columns, `cmo` to LP-CALC-CMO, `lp`
+    /// to LP and LP-FIXED.
     fn assert_each_stage_solves_with_its_profile(
         run: impl FnOnce(&mut StageSolver<RecordingSolver>),
     ) {
@@ -577,26 +580,33 @@ mod tests {
             StageProfiles {
                 lp: ProfileTag::Lp,
                 milp: ProfileTag::Milp,
+                cmo: ProfileTag::Cmo,
             },
         );
         run(&mut solver);
 
         let solves = &solver.solver().solves;
-        assert!(
-            solves.iter().any(|solve| solve.binary_columns),
-            "{solves:?}"
-        );
-        assert!(
-            solves.iter().any(|solve| !solve.binary_columns),
-            "{solves:?}"
-        );
+        for expected in [ProfileTag::Milp, ProfileTag::Cmo] {
+            assert!(
+                solves.iter().any(|solve| solve.profile == expected),
+                "{solves:?}"
+            );
+        }
         for solve in solves {
-            let expected = if solve.binary_columns {
+            let note = solve.note.as_deref().expect("every solve is named");
+            let expected = if note.contains(" MILP #") {
                 ProfileTag::Milp
+            } else if note.contains(" LP-CALC-CMO #") {
+                ProfileTag::Cmo
             } else {
                 ProfileTag::Lp
             };
             assert_eq!(solve.profile, expected, "{solves:?}");
+            assert_eq!(
+                solve.binary_columns,
+                expected == ProfileTag::Milp,
+                "{solves:?}"
+            );
         }
     }
 
@@ -653,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn the_milp_stage_alone_solves_with_the_milp_profile() {
+    fn each_stage_solves_with_its_profile() {
         let system = uc_system();
         for network_enabled in [false, true] {
             assert_each_stage_solves_with_its_profile(|solver| {

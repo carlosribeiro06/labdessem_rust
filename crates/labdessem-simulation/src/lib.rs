@@ -65,9 +65,10 @@ pub fn run_simulation(
 /// Run simulation with specified execution option, optional max swallowing,
 /// the solver log of this build in `output_dir` and
 /// the profiles of the solver of this build ([`labdessem_solver::active_solver_name`]):
-/// `profiles.milp` for the MILP stage, `profiles.lp` for the LP, LP-FIXED and
-/// LP-CALC-CMO stages. [`StageProfiles::new`] builds them from a thread count and
-/// an LP method; [`StageProfiles::default`] is the solver's default for every stage.
+/// `profiles.milp` for the MILP stage, `profiles.cmo` for the LP-CALC-CMO stage and
+/// `profiles.lp` for the LP and LP-FIXED stages. [`StageProfiles::new`] builds them
+/// from a run's [`labdessem_solver::SolverOptions`]; [`StageProfiles::default`] is
+/// the solver's default for every stage.
 ///
 /// A `threads` of 0 keeps the solver's automatic default. Both solvers take the
 /// count as a C `int`.
@@ -346,7 +347,7 @@ mod tests {
     #[cfg(feature = "highs")]
     fn threads_reach_highs() {
         use super::{ExecutionOption, run_simulation_with_max_swallowing};
-        use labdessem_solver::{LpMethod, StageProfiles};
+        use labdessem_solver::{SolverOptions, StageProfiles};
         use std::num::NonZeroU32;
 
         // HiGHS fixes its thread pool on the first solve of an OS thread and the
@@ -362,8 +363,11 @@ mod tests {
                     true,
                     ExecutionOption::Iterative,
                     false,
-                    &StageProfiles::new(NonZeroU32::new(threads), LpMethod::Automatic)
-                        .expect("HiGHS offers the automatic LP method"),
+                    &StageProfiles::new(SolverOptions {
+                        threads: NonZeroU32::new(threads),
+                        ..SolverOptions::default()
+                    })
+                    .expect("HiGHS takes the default options"),
                     output_dir.path(),
                 )
             };

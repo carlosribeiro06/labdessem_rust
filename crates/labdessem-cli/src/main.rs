@@ -12,7 +12,7 @@ use labdessem_io::{
 use labdessem_simulation::{
     ExecutionOption, MaxSwallowingDiagnostic, run_simulation_with_max_swallowing,
 };
-use labdessem_solver::{ActiveSolver, StageProfiles, active_solver_name};
+use labdessem_solver::{ActiveSolver, LpMethods, SolverOptions, StageProfiles, active_solver_name};
 
 mod args;
 mod banner;
@@ -148,7 +148,12 @@ fn run_and_print(
 
     let config = read_study_config(&config_path)?;
     // Before the case is read: a `metodo_pl` this build's solver cannot honor fails at once.
-    let profiles = StageProfiles::new(threads, config.metodo_pl.into()).map_err(|error| {
+    let profiles = StageProfiles::new(SolverOptions {
+        threads,
+        lp_methods: LpMethods::uniform(config.metodo_pl.into()),
+        ..SolverOptions::default()
+    })
+    .map_err(|error| {
         format!(
             "{}: metodo_pl \"{}\": {error}",
             config_path.display(),

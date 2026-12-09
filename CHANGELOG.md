@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The model can list a (row, column) entry more than once: every UC model of `examples/24Barras` repeats 2752 of them. HiGHS, through `good_lp`, sums them. CPLEX rejects them, so the CPLEX backend sums them before loading the model or appending rows. The HiGHS path does not change
   - The backend sets every `CplexProfile` field explicitly before the first solve: CPLEX's own defaults for the tolerances (1e-6), the MIP gap (1e-4), presolve, the LP method and the solution type, deterministic parallel mode and no screen output; `--threads N` sets `CPXPARAM_Threads`
   - The CPLEX build is checked here without CPLEX only. Validate a build with the three steps of the README ("Validate a CPLEX build") before using its results
-- `labdessem-solver`: `CplexSolver`, `CplexProfile`, `CplexParallelMode` and `CplexLpMethod` (feature `cplex`); `ActiveSolver` and `ActiveProfile`, the solver and profile of the build; `active_solver_name()` and `active_solver_version()`
+- `labdessem-solver`: `CplexSolver`, `CplexProfile` and `CplexParallelMode` (feature `cplex`), and `CplexLpMethod`; `ActiveSolver` and `ActiveProfile`, the solver and profile of the build; `active_solver_name()` and `active_solver_version()`
 - Features `highs` (default) and `cplex` on `labdessem-solver`, `labdessem-simulation` and `labdessem-cli`; the last two forward theirs to `labdessem-solver`. Enabling both, or none in `labdessem-simulation`, is a compile error that says so
 - `crates/labdessem-solver/tests/conformance.rs` checks the `SolverInterface` contract on the solver of the build. The tests HiGHS fails because of its known departures (a basis passed to `solve` is ignored, `get_basis` returns the slack basis, a ranged row keeps only its upper bound, a row with no finite bound is dropped, a binary column ignores its bounds, iteration counts and reduced costs are zero) are ignored under `highs`, each naming the departure
 - README states the minimum Rust version, 1.88, which the workspace already needed for its `let` chains
@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The barrier values need a CPLEX binary, which sets `CPXPARAM_LPMethod` to barrier and `CPXPARAM_SolutionType` to basic or non-basic. A HiGHS binary stops on them with exit code 1, right after reading `study_config.json` and before reading the case
   - With `"pontos_interiores"` the duals of `LP-CALC-CMO`, and so the CMOs, can change where they are not unique: the barrier without crossover returns a point inside the set of optimal duals, not one of its vertices
   - Not validated on large cases and not yet run with CPLEX: no speed claim. The CPLEX tests of the three values have to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
-- `labdessem-solver`: `LpMethod`, `StageProfiles` (one profile for the LP stages and one for the MILP stage), `HighsProfile::with_lp_method`, `CplexProfile::with_lp_method`, `CplexProfile::solution_type` with `CplexSolutionType`, and `SolverError::UnsupportedLpMethod`
+- `labdessem-solver`: `LpMethod`, `StageProfiles` (one profile for the `LP` and `LP-FIXED` stages, one for the `MILP` stage and one for the `LP-CALC-CMO` stage), `HighsProfile::with_lp_method`, `CplexProfile::with_lp_method`, `CplexProfile::solution_type` with `CplexSolutionType`, and `SolverError::UnsupportedLpMethod`
 - `labdessem-io`: `LpMethodOption` and `StudyConfig::metodo_pl`; `schemas/study_config.schema.json` lists the key
 - The CPLEX binary always writes `RESULTADOS/cplex.log`, CPLEX's own log, as the run goes
   - The file is created, or overwritten, before the first solve, and the run header names it (`Solver log:`). Each CPLEX message is written and flushed as it arrives, so `tail -f` follows a running case
@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Not yet run with CPLEX: `every_profile_field_reaches_cplex` reads every field back from CPLEX and has to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
 - `labdessem-solver`: `SolverError::DeterministicTimeLimitExceeded` (with the limit in ticks) and `SolverError::TreeMemoryLimitExceeded` (with the limit in MB). The CPLEX backend returns them when `CplexProfile::deterministic_time_limit` or `CplexProfile::tree_memory_limit` stops a solve; before, the first would have been reported as `TimeLimitExceeded` and the second as `InternalError`. No profile set either limit, so no run changes
   - Not yet run with CPLEX: `a_deterministic_time_limit_of_zero_stops_a_mip_with_its_own_error` has to pass on a machine with CPLEX
+- `labdessem-solver`: `SolverOptions`, what a run asks of its solver whatever the backend (threads, `LpMethods`, `SolverPreset`, `CplexAdjustments`), from which `StageProfiles::new` builds the profile of each stage
+  - `LpMethods` gives the `LP` and `LP-FIXED` stages one `LpMethod` and the `LP-CALC-CMO` stage another; `LpMethods::uniform` gives both the same
+  - `SolverPreset::Standard` (the default) keeps the backend's defaults. `SolverPreset::LargeScale`, CPLEX only, solves the root relaxation of the `MILP` by barrier (`CPXPARAM_MIP_Strategy_StartAlgorithm` = 4) and leaves every other option at its default. It is a hypothesis drawn from one DESSEM CPLEX log, whose MILP root relaxation took 48.6 s of 116.2 s: not validated on any case, and no speed claim
+  - `CplexAdjustments` sets, over the preset and on every stage, the CPLEX options a case may want to measure one at a time: MIP root and node algorithms, MIP emphasis, probing, aggregator, scaling, numerical emphasis and dual presolve. The MIP options act on the `MILP` stage only
+  - `HighsProfile::with_milp_preset` and `HighsProfile::with_cplex_adjustments` reject, with `SolverError::UnsupportedPreset` and `SolverError::UnsupportedCplexAdjustments`, every preset but the standard one and any adjustment; `CplexProfile::with_milp_preset` and `CplexProfile::with_cplex_adjustments` take them all
+  - `CplexLpMethod`, `CplexNodeAlgorithm`, `CplexMipEmphasis`, `CplexProbing`, `CplexAggregator`, `CplexScaling` and `CplexDualPresolve` are built without the `cplex` feature too, so a study configuration can name them and a HiGHS build can reject them
+  - With the default options every stage gets the default profile, so no run changes
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -61,11 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - To migrate, start `col_starts` and `row_starts` at 0
 - `LpTemplate` and `RowBatch` document that a repeated (row, column) entry adds up, which is what HiGHS already did
 - `SolverInterface::solve` documents the sign of the duals: each row's dual is the dual of its `a·x <= b` form, so in a minimization a binding `<=` row has a dual <= 0 and a binding `>=` row is reported negated; this is what `HighsSolver` already returned, and `CplexSolver` returns the same
-- `labdessem-simulation` solves through `ActiveSolver`; its stage functions take any `SolverInterface`. Before each solve it applies the profile of the stage: `profiles.milp` to the `MILP` stage, `profiles.lp` to the others
+- `labdessem-simulation` solves through `ActiveSolver`; its stage functions take any `SolverInterface`. Before each solve it applies the profile of the stage: `profiles.milp` to the `MILP` stage, `profiles.cmo` to the `LP-CALC-CMO` stage, `profiles.lp` to the `LP` and `LP-FIXED` stages
 - `SolutionView::iterations` and `SolverStatistics::total_iterations` count the iterations of the solve's algorithm: for an LP the simplex iterations plus the barrier iterations, for a MIP the solver's MIP iteration count. Before, they were documented as simplex iterations, which a barrier solve would have undercounted
 - **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the solver profiles and the output directory of the run
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
-  - Now: a fifth argument `profiles: &StageProfiles<ActiveProfile>`, the profile of the `MILP` stage and the profile of the other stages. `StageProfiles::new(threads, lp_method)` builds them from a thread count (`None` keeps the solver's automatic default) and an `LpMethod`; `StageProfiles::default()` keeps the previous behaviour
+  - Now: a fifth argument `profiles: &StageProfiles<ActiveProfile>`, the profile of each stage. `StageProfiles::new(options)` builds them from a `SolverOptions`: a thread count (`None` keeps the solver's automatic default), the `LpMethods` of the LP stages, a `SolverPreset` and `CplexAdjustments`; `StageProfiles::default()` keeps the previous behaviour
   - And a sixth, `output_dir: &Path`, the run's output directory, which must exist: the CPLEX build writes `cplex.log` there, the HiGHS build nothing
   - `run_simulation` and `run_iterative_simulation` keep their signatures, use the default profiles and write no solver log
   - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose thread count differs from that size (the automatic size included) panics inside the `highs` crate instead of returning an error; the automatic count never conflicts. A count above `i32::MAX` panics there too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
@@ -90,13 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now it fails to compile until it has the method
   - To migrate a backend that keeps no log, add `fn log_note(&mut self, _note: &str) {}`
 - `docs/design/future-cost-function.md` no longer says that `OPER_FCF.bin` is compatible with DECOMP/DESSEM cut files (audit NU-R04): it is a FlatBuffers layout of its own
-- **BREAKING**: `CplexProfile` has 14 new public fields
-  - Before: nine fields, so a struct literal that named all of them compiled
-  - Now such a literal fails to compile for the missing fields
-  - To migrate, end the literal with `..CplexProfile::default()`
-- **BREAKING**: `SolverError` has two new variants, `DeterministicTimeLimitExceeded` and `TreeMemoryLimitExceeded`
+- **BREAKING**: `SolverError` has five new variants: `UnsupportedLpMethod`, `DeterministicTimeLimitExceeded`, `TreeMemoryLimitExceeded`, `UnsupportedPreset` and `UnsupportedCplexAdjustments`
   - Before: a `match` that listed every variant compiled
-  - Now it fails to compile for the two missing variants
+  - Now it fails to compile for the missing variants
   - To migrate, add an arm for each, or a wildcard arm
 
 ## [0.13.0] - 2026-11-27

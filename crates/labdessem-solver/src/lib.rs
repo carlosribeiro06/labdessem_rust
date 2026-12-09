@@ -47,12 +47,13 @@ pub use conversion::model_to_lp_template;
 pub use error::SolverError;
 #[cfg(feature = "highs")]
 pub use profile::HighsProfile;
-#[cfg(feature = "cplex")]
 pub use profile::{
-    CplexAggregator, CplexDualPresolve, CplexLpMethod, CplexMipEmphasis, CplexNodeAlgorithm,
-    CplexParallelMode, CplexProbing, CplexProfile, CplexScaling, CplexSolutionType,
+    CplexAdjustments, CplexAggregator, CplexDualPresolve, CplexLpMethod, CplexMipEmphasis,
+    CplexNodeAlgorithm, CplexProbing, CplexScaling, LpMethod, LpMethods, SolverOptions,
+    SolverPreset, StageProfiles,
 };
-pub use profile::{LpMethod, StageProfiles};
+#[cfg(feature = "cplex")]
+pub use profile::{CplexParallelMode, CplexProfile, CplexSolutionType};
 pub use statistics::SolverStatistics;
 pub use trait_def::SolverInterface;
 pub use types::{Basis, LpSolution, LpTemplate, RowBatch, SolutionView, VariableDomain};

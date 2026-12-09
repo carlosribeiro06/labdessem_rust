@@ -2,7 +2,7 @@
 
 use std::{error::Error, fmt};
 
-use crate::LpMethod;
+use crate::{LpMethod, SolverPreset};
 
 /// Terminal failure modes from a solve attempt.
 #[derive(Debug, Clone)]
@@ -73,6 +73,20 @@ pub enum SolverError {
         /// Name of the backend.
         backend: &'static str,
     },
+
+    /// The backend of this build has no such solver preset.
+    UnsupportedPreset {
+        /// The requested preset.
+        preset: SolverPreset,
+        /// Name of the backend.
+        backend: &'static str,
+    },
+
+    /// CPLEX adjustments that set an option were given to a backend other than CPLEX.
+    UnsupportedCplexAdjustments {
+        /// Name of the backend.
+        backend: &'static str,
+    },
 }
 
 impl fmt::Display for SolverError {
@@ -115,6 +129,12 @@ impl fmt::Display for SolverError {
             Self::Io(message) => write!(f, "I/O error: {message}"),
             Self::UnsupportedLpMethod { method, backend } => {
                 write!(f, "the {backend} backend cannot solve LPs by {method}")
+            }
+            Self::UnsupportedPreset { preset, backend } => {
+                write!(f, "the {backend} backend has no {preset} solver preset")
+            }
+            Self::UnsupportedCplexAdjustments { backend } => {
+                write!(f, "the {backend} backend takes no CPLEX adjustments")
             }
         }
     }
@@ -241,6 +261,27 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "the HiGHS backend cannot solve LPs by barrier without crossover"
+        );
+    }
+
+    #[test]
+    fn solver_error_display_unsupported_preset() {
+        let err = SolverError::UnsupportedPreset {
+            preset: SolverPreset::LargeScale,
+            backend: "HiGHS",
+        };
+        assert_eq!(
+            err.to_string(),
+            "the HiGHS backend has no large-scale solver preset"
+        );
+    }
+
+    #[test]
+    fn solver_error_display_unsupported_cplex_adjustments() {
+        let err = SolverError::UnsupportedCplexAdjustments { backend: "HiGHS" };
+        assert_eq!(
+            err.to_string(),
+            "the HiGHS backend takes no CPLEX adjustments"
         );
     }
 

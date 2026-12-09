@@ -80,7 +80,7 @@ impl fmt::Display for SolveLabel {
 
 /// The solver of a run and the profile of each kind of solve. Every stage solves through
 /// [`StageSolver::solve_model`], which names the solve in the solver log and applies the profile
-/// of the model's kind first.
+/// of the solve's stage first.
 pub(crate) struct StageSolver<S: SolverInterface> {
     solver: S,
     profiles: StageProfiles<S::Profile>,
@@ -97,9 +97,9 @@ impl<S: SolverInterface> StageSolver<S> {
         }
     }
 
-    /// Solve `model` cold with `profiles.milp` when it is a MILP-stage model and `profiles.lp`
-    /// otherwise (LP, LP-FIXED and LP-CALC-CMO), returning the solution. `label` goes to the
-    /// solver log first.
+    /// Solve `model` cold with the profile of `label`'s stage (`profiles.milp` for MILP,
+    /// `profiles.cmo` for LP-CALC-CMO, `profiles.lp` for LP and LP-FIXED), returning the
+    /// solution. `label` goes to the solver log first.
     pub(crate) fn solve_model(
         &mut self,
         model: &Model,
@@ -109,11 +109,11 @@ impl<S: SolverInterface> StageSolver<S> {
         // Formatting into a `String` cannot fail.
         let _ = write!(self.note, "{label}");
         self.solver.log_note(&self.note);
-        let profile = match model.solve_mode {
-            SolveMode::MixedIntegerLinearProgramming => &self.profiles.milp,
-            SolveMode::LinearProgramming | SolveMode::LinearProgrammingWithFixedCommitment => {
-                &self.profiles.lp
-            }
+        let profile = match label.stage {
+            IterationStage::MixedIntegerLinearProgramming => &self.profiles.milp,
+            IterationStage::LinearProgrammingCalculateCmo => &self.profiles.cmo,
+            IterationStage::LinearProgramming
+            | IterationStage::LinearProgrammingWithFixedCommitment => &self.profiles.lp,
         };
         self.solver.apply_profile(profile);
         let template = model_to_lp_template(model);
