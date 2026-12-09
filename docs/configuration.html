@@ -44,6 +44,7 @@
             <div class="docs-nav-title">Parameters</div>
             <a href="#execution-mode">Execution Mode</a>
             <a href="#model-flags">Model Flags</a>
+            <a href="#lp-method">LP Method</a>
           </div>
         </nav>
       </aside>
@@ -337,6 +338,41 @@
           <li><code>EngMax=0</code>: Use static maximum turbining from registration data.</li>
         </ul>
         <p>When geometry data is not available for a plant, max swallowing falls back to the effective head from registration.</p>
+
+        <h2 id="lp-method">LP Method</h2>
+        <p>The optional key <code>metodo_pl</code> selects how the solver solves the LP, LP-FIXED and LP-CALC-CMO stages. The MILP stage always keeps the solver's default method.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Value</th>
+              <th>Method</th>
+              <th>Solver</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>"automatico"</code></td>
+              <td>The solver's default method. This is the default: the run is the same as without the key.</td>
+              <td>HiGHS, CPLEX</td>
+            </tr>
+            <tr>
+              <td><code>"pontos_interiores_simplex"</code></td>
+              <td>Interior point (barrier), then crossover to a basic solution. CPLEX: <code>CPXPARAM_LPMethod</code> barrier, <code>CPXPARAM_SolutionType</code> basic.</td>
+              <td>CPLEX</td>
+            </tr>
+            <tr>
+              <td><code>"pontos_interiores"</code></td>
+              <td>Interior point (barrier) without crossover. CPLEX: <code>CPXPARAM_LPMethod</code> barrier, <code>CPXPARAM_SolutionType</code> non-basic.</td>
+              <td>CPLEX</td>
+            </tr>
+          </tbody>
+        </table>
+        <ul>
+          <li>A HiGHS binary stops on either interior-point value with exit code 1, right after reading <code>study_config.json</code> and before reading the case: <code>Error: .../study_config.json: metodo_pl "pontos_interiores": the HiGHS backend cannot solve LPs by barrier without crossover</code>.</li>
+          <li>The objective of every LP stage is the same for the three values, within the barrier's tolerance.</li>
+          <li>With <code>"pontos_interiores"</code>, the CMOs and the other duals of LP-CALC-CMO can change. When an LP has more than one optimal dual solution, the simplex returns one vertex of that set and the barrier without crossover a point inside it; both are optimal. When the dual solution is unique, the three values give the same duals.</li>
+          <li>These values have not been measured on large cases. Choose one by running your case with each value and comparing time and results.</li>
+        </ul>
       </article>
     </div>
   </main>

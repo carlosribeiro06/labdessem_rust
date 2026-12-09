@@ -20,12 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The run header (`Solver:` line) and `labdessem --help` name the solver of the binary; for CPLEX the header adds the version of the CPLEX headers it was compiled against
   - CPLEX is called through a thin C wrapper (`crates/labdessem-solver/csrc/`) compiled against the installed `cplex.h` and linked statically with `libcplex.a`; with `LABDESSEM_CPLEX_CHECK_ONLY=1` the build skips both, so the CPLEX code can be checked on a machine without CPLEX
   - The model can list a (row, column) entry more than once: every UC model of `examples/24Barras` repeats 2752 of them. HiGHS, through `good_lp`, sums them. CPLEX rejects them, so the CPLEX backend sums them before loading the model or appending rows. The HiGHS path does not change
-  - The backend sets every `CplexProfile` field explicitly before the first solve: CPLEX's own defaults for the tolerances (1e-6), the MIP gap (1e-4), presolve and the LP method, deterministic parallel mode and no screen output; `--threads N` sets `CPXPARAM_Threads`
+  - The backend sets every `CplexProfile` field explicitly before the first solve: CPLEX's own defaults for the tolerances (1e-6), the MIP gap (1e-4), presolve, the LP method and the solution type, deterministic parallel mode and no screen output; `--threads N` sets `CPXPARAM_Threads`
   - The CPLEX build is checked here without CPLEX only. Validate a build with the three steps of the README ("Validate a CPLEX build") before using its results
 - `labdessem-solver`: `CplexSolver`, `CplexProfile`, `CplexParallelMode` and `CplexLpMethod` (feature `cplex`); `ActiveSolver` and `ActiveProfile`, the solver and profile of the build; `active_solver_name()` and `active_solver_version()`
 - Features `highs` (default) and `cplex` on `labdessem-solver`, `labdessem-simulation` and `labdessem-cli`; the last two forward theirs to `labdessem-solver`. Enabling both, or none in `labdessem-simulation`, is a compile error that says so
 - `crates/labdessem-solver/tests/conformance.rs` checks the `SolverInterface` contract on the solver of the build. The tests HiGHS fails because of its known departures (a basis passed to `solve` is ignored, `get_basis` returns the slack basis, a ranged row keeps only its upper bound, a row with no finite bound is dropped, a binary column ignores its bounds, iteration counts and reduced costs are zero) are ignored under `highs`, each naming the departure
 - README states the minimum Rust version, 1.88, which the workspace already needed for its `let` chains
+- `metodo_pl` in `study_config.json` selects how the `LP`, `LP-FIXED` and `LP-CALC-CMO` stages are solved: `"automatico"` (default), `"pontos_interiores_simplex"` (barrier, then crossover) or `"pontos_interiores"` (barrier without crossover)
+  - The key is optional. Without it, or with `"automatico"`, the run does not change: with HiGHS every result file of `examples/24Barras` (options 1 and 2, with and without network) is byte-identical apart from `TempoResolucaoSeg`, so no golden capture changes
+  - The `MILP` stage keeps the solver's default method whatever the value
+  - The barrier values need a CPLEX binary, which sets `CPXPARAM_LPMethod` to barrier and `CPXPARAM_SolutionType` to basic or non-basic. A HiGHS binary stops on them with exit code 1, right after reading `study_config.json` and before reading the case
+  - With `"pontos_interiores"` the duals of `LP-CALC-CMO`, and so the CMOs, can change where they are not unique: the barrier without crossover returns a point inside the set of optimal duals, not one of its vertices
+  - Not validated on large cases and not yet run with CPLEX: no speed claim. The CPLEX tests of the three values have to pass on a machine with CPLEX ("Validate a CPLEX build" in the README)
+- `labdessem-solver`: `LpMethod`, `StageProfiles` (one profile for the LP stages and one for the MILP stage), `HighsProfile::with_lp_method`, `CplexProfile::with_lp_method`, `CplexProfile::solution_type` with `CplexSolutionType`, and `SolverError::UnsupportedLpMethod`
+- `labdessem-io`: `LpMethodOption` and `StudyConfig::metodo_pl`; `schemas/study_config.schema.json` lists the key
 
 ### Changed
 - **BREAKING**: `HighsSolver` and `HighsProfile` exist only with the `highs` feature of `labdessem-solver`, which is on by default
@@ -38,12 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - To migrate, start `col_starts` and `row_starts` at 0
 - `LpTemplate` and `RowBatch` document that a repeated (row, column) entry adds up, which is what HiGHS already did
 - `SolverInterface::solve` documents the sign of the duals: each row's dual is the dual of its `a·x <= b` form, so in a minimization a binding `<=` row has a dual <= 0 and a binding `>=` row is reported negated; this is what `HighsSolver` already returned, and `CplexSolver` returns the same
-- `labdessem-simulation` solves through `ActiveSolver`; its stage functions take any `SolverInterface`. Its public functions keep their signatures, and `run_simulation_with_max_swallowing` passes `threads` to the solver of the build
-- **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count
+- `labdessem-simulation` solves through `ActiveSolver`; its stage functions take any `SolverInterface`. Before each solve it applies the profile of the stage: `profiles.milp` to the `MILP` stage, `profiles.lp` to the others
+- `SolutionView::iterations` and `SolverStatistics::total_iterations` count the iterations of the solve's algorithm: for an LP the simplex iterations plus the barrier iterations, for a MIP the solver's MIP iteration count. Before, they were documented as simplex iterations, which a barrier solve would have undercounted
+- **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the solver profiles of the run
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
-  - Now: a fifth argument `threads: Option<NonZeroU32>`. `None` keeps HiGHS's automatic default and the previous behaviour; `Some(n)` makes every solve of the run use `n` threads. `run_simulation` and `run_iterative_simulation` keep their signatures and use `None`
-  - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose `Some(n)` differs from that size (the automatic size included) panics inside the `highs` crate instead of returning an error; `None` never conflicts. A `Some(n)` above `i32::MAX` panics there too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
-  - To migrate, pass `None` as the new last argument
+  - Now: a fifth argument `profiles: &StageProfiles<ActiveProfile>`, the profile of the `MILP` stage and the profile of the other stages. `StageProfiles::new(threads, lp_method)` builds them from a thread count (`None` keeps the solver's automatic default) and an `LpMethod`; `StageProfiles::default()` keeps the previous behaviour. `run_simulation` and `run_iterative_simulation` keep their signatures and use the default
+  - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose thread count differs from that size (the automatic size included) panics inside the `highs` crate instead of returning an error; the automatic count never conflicts. A count above `i32::MAX` panics there too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
+  - To migrate, pass `&StageProfiles::default()` as the new last argument
 - **BREAKING**: `HighsProfile` has a new public field, `threads: u32`
   - Before: seven fields, so a struct literal that named all of them compiled
   - Now such a literal fails to compile for the missing `threads`

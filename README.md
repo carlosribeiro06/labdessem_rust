@@ -163,6 +163,14 @@ Current keys:
 
   Design notes and limitations: [docs/design/max-swallowing-formulation.md](docs/design/max-swallowing-formulation.md).
 
+- `metodo_pl` (optional)
+  Selects how the solver solves the `LP`, `LP-FIXED` and `LP-CALC-CMO` stages. The `MILP` stage always keeps the solver's default method.
+  - `"automatico"`: the solver's default method (default; the run is the same as without the key)
+  - `"pontos_interiores_simplex"`: interior point (barrier), then crossover to a basic solution. CPLEX binaries only
+  - `"pontos_interiores"`: interior point (barrier) without crossover. CPLEX binaries only
+
+  A HiGHS binary stops with exit code 1 on either barrier value, right after reading `study_config.json` and before reading the case. Effects on the results and the CPLEX settings behind each value: [Solve the LPs by interior point](#solve-the-lps-by-interior-point).
+
 Example:
 
 ```json
@@ -455,6 +463,22 @@ Execution
 ```
 
 A HiGHS binary prints `Solver:    HiGHS`. `labdessem --help` names the solver too.
+
+### Solve the LPs by interior point
+
+`metodo_pl` in `study_config.json` (see [Study Configuration](#study-configuration)) chooses the CPLEX algorithm of the `LP`, `LP-FIXED` and `LP-CALC-CMO` stages. The `MILP` stage keeps CPLEX's defaults whatever its value, and the run header adds `metodo_pl=<value>` to its `Flags:` line when the value is not `"automatico"`.
+
+| Value | `CPXPARAM_LPMethod` | `CPXPARAM_SolutionType` | Solution of each LP |
+|---|---|---|---|
+| `"automatico"` (default) | automatic | automatic | as before this option existed |
+| `"pontos_interiores_simplex"` | barrier | basic (the barrier runs crossover) | a basic solution, as with the simplex |
+| `"pontos_interiores"` | barrier | non-basic (no crossover) | an interior solution, without a basis |
+
+- The objective of every LP stage is the same for the three values, within the barrier's tolerance.
+- With `"pontos_interiores"` the CMOs and the other duals of `LP-CALC-CMO` can change. When an LP has more than one optimal dual solution (a degenerate LP), the simplex returns one vertex of that set and the barrier without crossover a point inside it, both optimal. When the dual solution is unique, the three values give the same duals, within the barrier's tolerance.
+- The iteration count of an LP solve is its simplex iterations plus its barrier iterations; after the barrier the simplex ones are the crossover's.
+- Without crossover there is no basis. A basis passed to a barrier solve is ignored, so the solve starts cold; labdessem passes none.
+- These values have not been measured on large cases. Choose one by running your case with each value and comparing time and results.
 
 ### Check the code without CPLEX
 
