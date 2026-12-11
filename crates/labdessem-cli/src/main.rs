@@ -1,12 +1,11 @@
-use std::{env, fs, num::NonZeroU32, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
-use labdessem_io::{
-    output::{write_all_results, write_fpha_computed},
-    read_study_config, read_study_from_path,
-};
-use labdessem_simulation::{
-    ExecutionOption, MaxSwallowingDiagnostic, run_simulation_with_max_swallowing,
-};
+use labdessem_simulation::MaxSwallowingDiagnostic;
 
 mod args;
 mod banner;
@@ -14,6 +13,7 @@ mod conversions;
 mod fpha_integration;
 mod logging;
 mod output_prep;
+mod run;
 
 use crate::args::{RunArgs, parse_run_args};
 
@@ -116,90 +116,12 @@ fn print_run_help() {
 }
 
 fn run_and_print(
-    case_path: &PathBuf,
+    case_path: &Path,
     threads: Option<NonZeroU32>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let config_path = case_path.join("study_config.json");
-
-    if !config_path.exists() {
-        return Err(format!(
-            "Configuration file not found.\n\
-             Expected: {}\n\n\
-             Each study case must contain a study_config.json file in its root directory.",
-            config_path.display()
-        )
-        .into());
-    }
-
-    let config = read_study_config(&config_path)?;
-    let display_path = fs::canonicalize(case_path).unwrap_or_else(|_| case_path.clone());
-    let execution_option = ExecutionOption::from_config_value(config.opcao_execucao)?;
-
-    banner::print_banner();
-    banner::print_execution_info(&banner::ExecutionInfo {
-        case_path: &display_path.display().to_string(),
-        execution_mode: execution_option.description(),
-        network_enabled: config.rede != 0,
-        uct_enabled: config.uct != 0,
-        uch_enabled: config.uch != 0,
-        fpha_mode: config.fpha,
-        fcf_enabled: config.fcf != 0,
-        ton_residual_enabled: config.ton_residual != 0,
-        max_swallowing_enabled: config.max_swallowing != 0,
-        threads,
-    });
-
-    eprintln!("Reading input data...");
-    let mut system = read_study_from_path(case_path)?;
-
-    eprintln!(
-        "Loaded: {} submarkets, {} thermal plants, {} hydro plants",
-        system.submarkets.len(),
-        system.thermal_plants.len(),
-        system.hydro_plants.len(),
-    );
-
-    if config.fpha.is_computed() {
-        eprintln!("Computing FPHA hyperplanes from VHA geometry...");
-        let fpha_result = fpha_integration::compute_fpha(case_path, &system)?;
-        fpha_integration::finalize_fpha_injection(&mut system, &fpha_result.plant_results)?;
-        write_fpha_computed(case_path, &system, &fpha_result.plant_results)?;
-        eprintln!(
-            "  Processed {} plants, {} skipped",
-            fpha_result.plants_processed, fpha_result.plants_skipped
-        );
-    }
-
-    eprintln!("Solving...");
-    let network_enabled = config.rede != 0;
-    let max_swallowing_enabled = config.max_swallowing != 0;
-    let result = run_simulation_with_max_swallowing(
-        &system,
-        network_enabled,
-        execution_option,
-        max_swallowing_enabled,
-        threads,
-    )?;
-
-    let output_data = conversions::convert_to_output_data(&system, &result);
-
-    let output_dir = case_path.join("RESULTADOS");
-    fs::create_dir_all(&output_dir)?;
-
-    eprintln!("Writing output files...");
-
-    let variable_values = output_prep::build_variable_values(&system, &result.cmo_solution);
-    let constraint_duals = output_prep::build_constraint_duals(&system, &result.cmo_solution);
-
-    write_all_results(
-        &system,
-        &output_data,
-        &variable_values,
-        &constraint_duals,
-        &output_dir,
-        network_enabled,
-        result.max_swallowing.as_ref().map(|outcome| &outcome.used),
-    )?;
+    let outcome = run::run_case(case_path, threads)?;
+    let result = &outcome.result;
+    let output_dir = &outcome.output_dir;
 
     eprintln!();
     eprintln!("Process");
