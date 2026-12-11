@@ -3,11 +3,12 @@
 //! Provides builders for creating minimal entities and systems in tests.
 
 use crate::entities::{
-    Bus, HydroFphaSegment, HydroGroup, HydroInitialCondition, HydroPlant, HydroUnit, Reservoir,
-    Submarket, ThermalInitialCondition, ThermalPlant, ThermalUnit, TurbineType,
+    Branch, Bus, HydroFphaSegment, HydroGroup, HydroInitialCondition, HydroPlant, HydroUnit,
+    Reservoir, Submarket, ThermalInitialCondition, ThermalPlant, ThermalUnit, TurbineType,
 };
 use crate::ids::{
-    BusId, HydroGroupId, HydroPlantId, HydroUnitId, SubmarketId, ThermalPlantId, ThermalUnitId,
+    BranchId, BusId, HydroGroupId, HydroPlantId, HydroUnitId, SubmarketId, ThermalPlantId,
+    ThermalUnitId,
 };
 use crate::system::{StudyHorizon, System};
 
@@ -40,6 +41,24 @@ pub fn minimal_bus(id: usize, submarket_id: usize, demand_mw: f64, periods: usiz
         submarket_id: SubmarketId(submarket_id),
         angle_reference: id == 1,
         demand_mw: vec![demand_mw; periods],
+    }
+}
+
+/// Create a minimal branch between two buses.
+pub fn minimal_branch(
+    id: usize,
+    from_bus: usize,
+    to_bus: usize,
+    reactance_pu: f64,
+    thermal_limit_mw: f64,
+) -> Branch {
+    Branch {
+        id: BranchId(id),
+        name: format!("BRANCH-{id}"),
+        from_bus_id: BusId(from_bus),
+        to_bus_id: BusId(to_bus),
+        reactance_pu,
+        thermal_limit_mw,
     }
 }
 
@@ -189,6 +208,46 @@ pub fn minimal_system_with_hydro() -> System {
     system
 }
 
+/// Create a two-bus system whose only branch is congested at the optimum.
+///
+/// Two internal periods of 0.5 h map to one original period of 1 h. Submarket 1 demands
+/// 200 MW, split 50 MW on the angle-reference bus 1 and 150 MW on bus 2. Thermal 1 (bus 1,
+/// 50 R$/MWh) could serve everything, but branch 1 (limit 100 MW) caps the import of bus 2,
+/// so thermal 2 (bus 2, 200 R$/MWh) is marginal there: 50 MW at 200 R$/MWh in each period.
+/// The branch is declared from bus 1 to bus 2 when `branch_from_reference` is true (the
+/// upper flow cut binds) and from bus 2 to bus 1 otherwise (the lower flow cut binds).
+pub fn two_bus_congested_system(branch_from_reference: bool) -> System {
+    let horizon = StudyHorizon {
+        periods: 2,
+        period_duration_hours: 0.5,
+        original_periods: 1,
+        original_period_durations_hours: vec![1.0],
+        internal_to_original_period: vec![1, 1],
+        internal_subperiod_index: vec![1, 2],
+    };
+    let periods = horizon.periods;
+    let (from_bus, to_bus) = if branch_from_reference {
+        (1, 2)
+    } else {
+        (2, 1)
+    };
+
+    System {
+        horizon,
+        submarkets: vec![minimal_submarket(1, 200.0, periods)],
+        buses: vec![
+            minimal_bus(1, 1, 50.0, periods),
+            minimal_bus(2, 1, 150.0, periods),
+        ],
+        branches: vec![minimal_branch(1, from_bus, to_bus, 0.01, 100.0)],
+        thermal_plants: vec![
+            minimal_thermal(1, 1, 1, 50.0, 300.0),
+            minimal_thermal(2, 1, 2, 200.0, 300.0),
+        ],
+        ..minimal_system()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +262,13 @@ mod tests {
     fn minimal_system_with_hydro_validates() {
         let system = minimal_system_with_hydro();
         assert!(system.validate().is_ok());
+    }
+
+    #[test]
+    fn two_bus_congested_system_validates() {
+        for branch_from_reference in [true, false] {
+            let system = two_bus_congested_system(branch_from_reference);
+            assert!(system.validate().is_ok());
+        }
     }
 }

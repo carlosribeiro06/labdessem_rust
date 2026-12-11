@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HighsProfile::threads` (0 = automatic, the default), the first `HighsProfile` field that `HighsSolver` passes to HiGHS; the other fields are still stored and not applied
 
 ### Changed
+- **BREAKING**: `resultado_cmobar.csv` and the `CMO` column of `resultado_cmosist.csv` have the right sign when the lower flow limit of a line binds
+  - Before: good_lp stores a `>=` row as `-expr <= -rhs`, and `HighsSolver` returned the HiGHS dual of that negated row, so the network term of the CMB had the wrong sign whenever the lower flow-cut row (`flow >= -limit`) was the binding one, and the price depended on the from/to order of the line in `OPER_LINHA.csv`. On `examples/24Barras` with only LINHA-11 limited to 50 MW and declared 7→8 (`opcao_execucao 2, rede 1, UCT 0, EngMax 0`), bus 7 published a CMB of 96.3300 in period 0 and Fic1 a CMO of 292.844000 in period 1
+  - Now `SolutionView::dual` and `LpSolution::dual` are ∂objective/∂rhs in the sense the row was declared (`<=`, `>=` or `==`), the CMB equals the change of the objective per MW of bus load in both flow directions, and it no longer depends on the line orientation: the same case publishes 203.6700 for bus 7 and 307.156000 for Fic1, as with the line declared 8→7
+  - Only runs where a lower flow-cut row binds change, and only in `resultado_cmobar.csv` and in the `CMO` column of `resultado_cmosist.csv`; `examples/24Barras` as shipped binds none and is unchanged
+  - To migrate, code that read `HighsSolver` duals of a `>=` row and negated them must stop negating
 - **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
   - Now: a fifth argument `threads: Option<NonZeroU32>`. `None` keeps HiGHS's automatic default and the previous behaviour; `Some(n)` makes every solve of the run use `n` threads. `run_simulation` and `run_iterative_simulation` keep their signatures and use `None`

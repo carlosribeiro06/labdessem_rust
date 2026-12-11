@@ -322,6 +322,9 @@ pub struct SolutionView<'a> {
     pub primal: &'a [f64],
 
     /// Dual multipliers (shadow prices) for constraints (length: `num_rows`).
+    ///
+    /// ∂objective/∂rhs in the declared sense of the row: ≤ 0 for a binding `<=` row and ≥ 0
+    /// for a binding `>=` row of a minimization; every backend publishes this convention.
     pub dual: &'a [f64],
 
     /// Reduced costs for variables (length: `num_cols`).
@@ -359,6 +362,9 @@ pub struct LpSolution {
     pub primal: Vec<f64>,
 
     /// Dual multipliers (shadow prices) for constraints (length: `num_rows`).
+    ///
+    /// ∂objective/∂rhs in the declared sense of the row: ≤ 0 for a binding `<=` row and ≥ 0
+    /// for a binding `>=` row of a minimization; every backend publishes this convention.
     pub dual: Vec<f64>,
 
     /// Reduced costs for variables (length: `num_cols`).

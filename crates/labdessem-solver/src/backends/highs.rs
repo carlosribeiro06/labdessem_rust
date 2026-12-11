@@ -25,6 +25,10 @@ pub struct HighsSolver {
     /// Constraint references for dual extraction
     constraints: Vec<ConstraintRef>,
 
+    /// Aligned with `constraints`: `good_lp` stores a `>=` row as `-expr <= -rhs`, so the
+    /// `HiGHS` dual of that row has the opposite sign and is negated on extraction
+    row_dual_negated: Vec<bool>,
+
     /// Current column count
     num_cols: usize,
 
@@ -84,6 +88,7 @@ impl HighsSolver {
         Ok(Self {
             variables: Vec::new(),
             constraints: Vec::new(),
+            row_dual_negated: Vec::new(),
             num_cols: 0,
             num_rows: 0,
             template_cache: None,
@@ -143,6 +148,7 @@ impl HighsSolver {
 
         // Build constraints from CSC format
         self.constraints.clear();
+        self.row_dual_negated.clear();
         for row in 0..cache.num_rows {
             let mut row_terms = Vec::new();
 
@@ -168,6 +174,7 @@ impl HighsSolver {
             let has_lower = row_lb > f64::NEG_INFINITY;
             let has_upper = row_ub < f64::INFINITY;
 
+            let mut negated = false;
             let constraint_ref = if is_equal {
                 problem.add_constraint(constraint!(expr == row_lb))
             } else if has_lower && has_upper {
@@ -178,6 +185,7 @@ impl HighsSolver {
             } else if has_upper {
                 problem.add_constraint(constraint!(expr <= row_ub))
             } else if has_lower {
+                negated = true;
                 problem.add_constraint(constraint!(expr >= row_lb))
             } else {
                 // Unbounded row - skip (shouldn't happen in practice)
@@ -185,6 +193,7 @@ impl HighsSolver {
             };
 
             self.constraints.push(constraint_ref);
+            self.row_dual_negated.push(negated);
         }
 
         // Solve
@@ -218,7 +227,12 @@ impl HighsSolver {
                     let dual_values = solution.compute_dual();
                     for (i, constraint_ref) in self.constraints.iter().enumerate() {
                         if i < self.dual_buffer.len() {
-                            self.dual_buffer[i] = dual_values.dual(constraint_ref.clone());
+                            let dual = dual_values.dual(constraint_ref.clone());
+                            self.dual_buffer[i] = if self.row_dual_negated[i] {
+                                -dual
+                            } else {
+                                dual
+                            };
                         }
                     }
                 }
@@ -466,6 +480,94 @@ mod tests {
             row_upper: vec![f64::INFINITY],
             col_domains: vec![VariableDomain::Continuous; 2],
         }
+    }
+
+    /// Half-width of the rhs shift of the finite difference.
+    const DUAL_FD_STEP: f64 = 0.5;
+
+    /// The objective is piecewise linear in the rhs, so the central difference over a step
+    /// that crosses no breakpoint is exact up to solver tolerance: HiGHS's default primal and
+    /// dual feasibility tolerance (1e-7) divided by `2 * DUAL_FD_STEP`, with margin.
+    const DUAL_FD_TOLERANCE: f64 = 1e-6;
+
+    /// Solves the loaded model with row 0 bounded by `bounds_at(rhs)` and returns the objective.
+    fn objective_at(solver: &mut HighsSolver, bounds_at: fn(f64) -> (f64, f64), rhs: f64) -> f64 {
+        let (lower, upper) = bounds_at(rhs);
+        solver.set_row_bounds(&[0], &[lower], &[upper]);
+        solver.solve(None).expect("should solve").objective
+    }
+
+    /// Checks that `dual[0]` is `expected` and the central finite difference of the objective
+    /// with respect to the declared rhs of row 0.
+    fn assert_row_dual_matches_finite_difference(
+        template: &LpTemplate,
+        bounds_at: fn(f64) -> (f64, f64),
+        rhs: f64,
+        expected: f64,
+    ) {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(template);
+        let dual = solver.solve(None).expect("should solve").dual[0];
+
+        let upper = objective_at(&mut solver, bounds_at, rhs + DUAL_FD_STEP);
+        let lower = objective_at(&mut solver, bounds_at, rhs - DUAL_FD_STEP);
+        let finite_difference = (upper - lower) / (2.0 * DUAL_FD_STEP);
+
+        assert!(
+            (finite_difference - expected).abs() < DUAL_FD_TOLERANCE,
+            "fixture is wrong: finite difference {finite_difference}, expected {expected}"
+        );
+        assert!(
+            (dual - finite_difference).abs() < DUAL_FD_TOLERANCE,
+            "dual {dual} differs from the finite difference {finite_difference}"
+        );
+    }
+
+    #[test]
+    fn ge_row_dual_matches_finite_difference() {
+        // min x + 2y s.t. x + y >= 1: d(objective)/d(rhs) = 1
+        assert_row_dual_matches_finite_difference(
+            &two_var_lp(),
+            |rhs| (rhs, f64::INFINITY),
+            1.0,
+            1.0,
+        );
+    }
+
+    #[test]
+    fn le_row_dual_matches_finite_difference() {
+        // min -x s.t. x <= 3: d(objective)/d(rhs) = -1
+        let template = LpTemplate {
+            num_cols: 1,
+            num_rows: 1,
+            num_nz: 1,
+            col_starts: vec![0, 1],
+            row_indices: vec![0],
+            values: vec![1.0],
+            col_lower: vec![0.0],
+            col_upper: vec![10.0],
+            objective: vec![-1.0],
+            row_lower: vec![f64::NEG_INFINITY],
+            row_upper: vec![3.0],
+            col_domains: vec![VariableDomain::Continuous],
+        };
+        assert_row_dual_matches_finite_difference(
+            &template,
+            |rhs| (f64::NEG_INFINITY, rhs),
+            3.0,
+            -1.0,
+        );
+    }
+
+    #[test]
+    fn eq_row_dual_matches_finite_difference() {
+        // min x + 2y s.t. x + y == 2: d(objective)/d(rhs) = 1
+        let template = LpTemplate {
+            row_lower: vec![2.0],
+            row_upper: vec![2.0],
+            ..two_var_lp()
+        };
+        assert_row_dual_matches_finite_difference(&template, |rhs| (rhs, rhs), 2.0, 1.0);
     }
 
     #[test]
