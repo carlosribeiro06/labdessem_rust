@@ -11,6 +11,8 @@ mod args;
 mod banner;
 mod conversions;
 mod fpha_integration;
+#[cfg(test)]
+mod golden_tests;
 mod logging;
 mod output_prep;
 mod run;

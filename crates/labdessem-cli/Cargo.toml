@@ -23,5 +23,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 labdessem-core = { path = "../labdessem-core", features = ["test-support"] }
 tempfile = "3"
 
+[features]
+slow-tests = []
+
 [lints]
 workspace = true

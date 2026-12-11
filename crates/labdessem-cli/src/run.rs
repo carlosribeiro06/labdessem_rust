@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
 use labdessem_core::system::System;
 use labdessem_io::{
     output::{write_all_results, write_fpha_computed},
@@ -18,7 +19,7 @@ use crate::{banner, conversions, fpha_integration, output_prep};
 /// What `run_case` produced: the system used in the solve (with the computed FPHA injected), the
 /// simulation result and the `RESULTADOS` directory the files were written to.
 pub(crate) struct RunOutcome {
-    #[expect(dead_code, reason = "read by the golden harness of ticket-012")]
+    #[cfg(test)]
     pub(crate) system: System,
     pub(crate) result: IterativeSimulationResult,
     pub(crate) output_dir: PathBuf,
@@ -113,6 +114,7 @@ pub(crate) fn run_case(
     )?;
 
     Ok(RunOutcome {
+        #[cfg(test)]
         system,
         result,
         output_dir,
