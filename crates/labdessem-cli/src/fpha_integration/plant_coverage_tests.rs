@@ -18,7 +18,7 @@ use labdessem_io::read_study_from_path;
 use labdessem_model::constraints::LinearConstraint;
 use labdessem_model::{Model, SolveMode};
 
-use super::probe::{DerivedCase, computed_system};
+use super::probe::{DerivedCase, computed_system, fast_case};
 use super::{
     FitFailureReason, FphaComputeError, PlantFitFailure, compute_fpha, finalize_fpha_injection,
 };
@@ -115,8 +115,8 @@ fn unit_coupling_row_count(
 #[test]
 fn plant_without_geometry_fails_with_typed_error() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
-    let removed = case.remove_plant_rows(GEOMETRY_FILE, SKIPPED_PLANT_CODE)?;
+    let case = fast_case("computed")?;
+    let removed = case.remove_rows(GEOMETRY_FILE, |row| row.code() == Some(SKIPPED_PLANT_CODE))?;
     eprintln!("a2[without_geometry] removed_geometry_rows={removed}");
     assert!(
         removed >= 1,
@@ -162,7 +162,7 @@ fn plant_without_geometry_fails_with_typed_error() -> Result<(), Box<dyn Error>>
 #[test]
 fn missing_geometry_file_lists_every_plant_with_units() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
+    let case = fast_case("computed")?;
     case.remove_file(GEOMETRY_FILE)?;
     let system = read_study_from_path(case.path())?;
 
@@ -196,9 +196,11 @@ fn missing_geometry_file_lists_every_plant_with_units() -> Result<(), Box<dyn Er
 #[test]
 fn plant_without_units_is_excluded_from_fitting() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
-    let removed_units = case.remove_plant_rows(UNITS_FILE, SKIPPED_PLANT_CODE)?;
-    let removed_geometry = case.remove_plant_rows(GEOMETRY_FILE, SKIPPED_PLANT_CODE)?;
+    let case = fast_case("computed")?;
+    let removed_units =
+        case.remove_rows(UNITS_FILE, |row| row.code() == Some(SKIPPED_PLANT_CODE))?;
+    let removed_geometry =
+        case.remove_rows(GEOMETRY_FILE, |row| row.code() == Some(SKIPPED_PLANT_CODE))?;
     eprintln!(
         "a2[without_units] removed_unit_rows={removed_units} removed_geometry_rows={removed_geometry}"
     );
@@ -241,8 +243,8 @@ fn plant_without_units_is_excluded_from_fitting() -> Result<(), Box<dyn Error>> 
 #[test]
 fn fpha_rows_for_plant_without_units_are_rejected() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("precomputed")?;
-    let removed = case.remove_plant_rows(UNITS_FILE, SKIPPED_PLANT_CODE)?;
+    let case = fast_case("precomputed")?;
+    let removed = case.remove_rows(UNITS_FILE, |row| row.code() == Some(SKIPPED_PLANT_CODE))?;
     assert!(
         removed >= 1,
         "plant {SKIPPED_PLANT_CODE} has no rows in {UNITS_FILE}: the case would not be derived"
@@ -271,8 +273,8 @@ fn fpha_rows_for_plant_without_units_are_rejected() -> Result<(), Box<dyn Error>
 #[test]
 fn control_plant_without_units_and_no_fpha_rows_reads() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("precomputed")?;
-    let removed = case.remove_plant_rows(UNITS_FILE, SKIPPED_PLANT_CODE)?;
+    let case = fast_case("precomputed")?;
+    let removed = case.remove_rows(UNITS_FILE, |row| row.code() == Some(SKIPPED_PLANT_CODE))?;
     assert!(
         removed >= 1,
         "plant {SKIPPED_PLANT_CODE} has no rows in {UNITS_FILE}: the case would not be derived"
@@ -311,7 +313,7 @@ fn control_plant_without_units_and_no_fpha_rows_reads() -> Result<(), Box<dyn Er
 #[test]
 fn control_a2_full_geometry_links_every_plant() {
     // Arrange
-    let case = DerivedCase::new("computed").expect("derived case from examples/24Barras");
+    let case = fast_case("computed").expect("derived case from examples/24Barras");
 
     // Act
     let (system, result) =
@@ -384,7 +386,7 @@ fn control_a2_full_geometry_links_every_plant() {
 #[test]
 fn finalize_accepts_complete_results() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
+    let case = fast_case("computed")?;
     let mut system = read_study_from_path(case.path())?;
     let result = compute_fpha(case.path(), &system)?;
 
@@ -408,7 +410,7 @@ fn finalize_accepts_complete_results() -> Result<(), Box<dyn Error>> {
 #[test]
 fn finalize_rejects_plant_with_units_without_segments() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
+    let case = fast_case("computed")?;
     let mut system = read_study_from_path(case.path())?;
     let mut result = compute_fpha(case.path(), &system)?;
     let before = result.plant_results.len();

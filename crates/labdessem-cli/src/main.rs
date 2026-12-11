@@ -181,7 +181,7 @@ mod tests {
     use labdessem_simulation::MaxSwallowingDiagnostic;
 
     use super::{render_max_swallowing_summary, run_and_print};
-    use crate::fpha_integration::probe::DerivedCase;
+    use crate::fpha_integration::probe::fast_case;
 
     #[test]
     #[allow(clippy::expect_used)]
@@ -190,8 +190,7 @@ mod tests {
         // panics when a later solve on that thread asks for a different count, so the panic proves
         // `run_and_print` hands `threads` to the simulation, not only to the banner. Running on a
         // dedicated thread turns that panic into a value the test can check.
-        let case =
-            DerivedCase::new("constant_productivity").expect("derived case from examples/24Barras");
+        let case = fast_case("constant_productivity").expect("derived case from examples/24Barras");
         let case_path = case.path().to_path_buf();
         let worker = std::thread::spawn(move || {
             run_and_print(&case_path, NonZeroU32::new(2))

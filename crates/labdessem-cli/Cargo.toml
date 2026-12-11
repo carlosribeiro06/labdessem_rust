@@ -20,6 +20,7 @@ labdessem-solver = { path = "../labdessem-solver" }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "tracing-log"] }
 
 [dev-dependencies]
+labdessem-core = { path = "../labdessem-core", features = ["test-support"] }
 tempfile = "3"
 
 [lints]
