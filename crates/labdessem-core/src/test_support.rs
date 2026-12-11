@@ -2,6 +2,7 @@
 //!
 //! Provides builders for creating minimal entities and systems in tests.
 
+pub mod derived_case;
 pub mod golden;
 
 use crate::entities::{
