@@ -71,7 +71,7 @@ pub fn write_all_results(
         write_network_csv(&data.final_line_flows, output_dir)?;
         write_added_flow_cut_lines_csv(&data.added_flow_cut_lines, output_dir)?;
         write_network_infeasibility_csv(&data.network_infeasibilities, output_dir)?;
-        write_cmb_csv(&data.cmb_records, output_dir)?;
+        write_cmb_csv(system, &data.cmb_records, output_dir)?;
     }
 
     Ok(())
