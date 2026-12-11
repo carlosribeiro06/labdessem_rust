@@ -404,6 +404,28 @@ labdessem run examples/24Barras
 cargo run -p labdessem-cli -- run examples/24Barras
 ```
 
+## Result contract
+
+Bit-identical results are a project contract (see `CHANGELOG.md`). The golden
+comparison holds only while the points below stay fixed.
+
+- The Rust toolchain is pinned to 1.100.0 by `rust-toolchain.toml`.
+- `Cargo.lock` pins `good_lp` 1.15.0, `highs` 2.0.0 and `highs-sys` 1.12.1
+  (HiGHS 1.11.0).
+- A `cargo update` of those crates, or a toolchain bump, is a result change: the
+  golden is recaptured with operator approval and a `CHANGELOG.md` entry.
+- No profile, `.cargo/config.toml`, `build.rs` or `cc` invocation uses
+  `-ffast-math`, `-ffp-contract=fast`, `-march=native` or
+  `-C target-cpu=native`.
+- The golden also assumes what the pin does not cover: the system glibc libm
+  (`f64::powf` calls the glibc `pow`, which picks its routine by CPU at run
+  time), the system C/C++ compiler that builds HiGHS and qhull, and the CPU
+  class (with or without FMA) of the capture machine. None of `CFLAGS`,
+  `CXXFLAGS` or `RUSTFLAGS` is set in the build; the `cc` and `cmake` crates
+  read the first two. A glibc or C/C++ compiler update, or a CPU of another
+  class, can change bits, and a golden failure with the same toolchain and lock
+  points to these assumptions first.
+
 ## Known follow-ups
 
 Deferred items, recorded but not scheduled, from the move of the FPHA engine into
