@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now `Periodo` is the original period counted from 1, as in `resultado_cmosist.csv`, and `CMB` is in R$/MWh: the raw value divided by the internal period duration and averaged over the internal periods of the original period with duration weights, the aggregation that `PiDemanda` and `CMO` already use. Where no flow-cut row binds, `CMB` equals the `PiDemanda` of the bus's submarket
   - `labdessem_io::output::CmbRecordDto::original_period` is renamed `period` and holds the 0-based internal period; `labdessem_io::output::write_cmb_csv` takes `&System` as its first argument
   - To migrate, read `Periodo` as 1-based, drop any conversion of `CMB` to R$/MWh, and pass the `System` to `write_cmb_csv`
+- **BREAKING**: `resultado_cmobar.csv` lists the angle reference (swing) bus, and the `CMO` of `resultado_cmosist.csv` weights it by its load
+  - Before: the swing bus had no row in `resultado_cmobar.csv` and was left out of the demand-weighted average that gives the `CMO` of its submarket, while MM 22.3.0 eq. 29.2 sums every bus of the submarket: on `examples/24Barras` with only LINHA-11 limited to 50 MW, Fic1 published a CMO of 307.156000 in period 1
+  - Now the swing bus has a row in every period, with a CMB equal to the demand balance price of its submarket (its PTDF column is zero), and the `CMO` average includes it: the same case publishes 306.7088 for Fic1
+  - With the network on, `resultado_cmobar.csv` gains one row per period; the `CMO` changes only where the CMB is not uniform within the swing bus's submarket
+  - To migrate, expect the swing bus row in `resultado_cmobar.csv`
 - **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
   - Now: a fifth argument `threads: Option<NonZeroU32>`. `None` keeps HiGHS's automatic default and the previous behaviour; `Some(n)` makes every solve of the run use `n` threads. `run_simulation` and `run_iterative_simulation` keep their signatures and use `None`

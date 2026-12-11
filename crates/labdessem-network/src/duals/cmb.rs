@@ -20,6 +20,9 @@ pub struct CmbRecord {
 
 /// Compute CMB per bus for given periods.
 ///
+/// One record per period and, within it, per bus in `system.buses` order. The angle reference
+/// (swing) bus has no PTDF column, so its CMB is λ_DS of its submarket.
+///
 /// # Arguments
 ///
 /// * `system` - System with bus and branch data
@@ -27,7 +30,6 @@ pub struct CmbRecord {
 /// * `demand_duals` - λ_DS per (submarket_id, period)
 /// * `flow_duals` - λ_L per (branch_idx, period)
 /// * `periods` - List of periods to compute (0-based internal)
-#[allow(clippy::expect_used)]
 pub fn compute_cmb_per_bus(
     system: &System,
     dc_network: &DcNetworkModel,
@@ -35,36 +37,32 @@ pub fn compute_cmb_per_bus(
     flow_duals: &HashMap<(usize, usize), f64>,
     periods: &[usize],
 ) -> Vec<CmbRecord> {
-    let mut records = Vec::with_capacity(dc_network.non_slack_bus_ids().len() * periods.len());
+    let mut records = Vec::with_capacity(system.buses.len() * periods.len());
 
     for &period in periods {
-        for (bus_pos, &bus_id) in dc_network.non_slack_bus_ids().iter().enumerate() {
-            let bus = system
-                .buses
-                .iter()
-                .find(|b| b.id == bus_id)
-                .expect("bus_id from dc_network must exist in system");
-
+        for bus in &system.buses {
             let lambda_ds = demand_duals
                 .get(&(bus.submarket_id, period))
                 .copied()
                 .unwrap_or(0.0);
 
             let mut network_component = 0.0;
-            for (&(branch_idx, flow_period), &lambda_l) in flow_duals {
-                if flow_period != period {
-                    continue;
-                }
-                let ptdf_row = dc_network.ptdf_row_for_branch(branch_idx);
-                if bus_pos < ptdf_row.len() {
-                    network_component += ptdf_row[bus_pos] * lambda_l;
+            if let Some(bus_pos) = dc_network.position_of_bus(bus.id) {
+                for (&(branch_idx, flow_period), &lambda_l) in flow_duals {
+                    if flow_period != period {
+                        continue;
+                    }
+                    let ptdf_row = dc_network.ptdf_row_for_branch(branch_idx);
+                    if bus_pos < ptdf_row.len() {
+                        network_component += ptdf_row[bus_pos] * lambda_l;
+                    }
                 }
             }
 
             let cmb = lambda_ds + network_component;
 
             records.push(CmbRecord {
-                bus_id,
+                bus_id: bus.id,
                 period,
                 cmb,
                 submarket_id: bus.submarket_id,

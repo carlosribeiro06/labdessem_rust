@@ -22,6 +22,8 @@ Where:
 - `λ_L(l,t)` is the flow constraint dual for branch _l_ at period _t_
 - `NL` is the number of branches with flow constraints
 
+The sum covers every bus of the system, in `System` order. The angle reference (swing) bus has no column in the reduced PTDF, because its column is zero by definition of the reference, so its CMB is `CMB(swing,t) = λ_DS(Sb_swing, t)`.
+
 The PTDF matrix is computed as:
 
 ```
@@ -60,7 +62,7 @@ CMO(s,t) = Σ [CMB(k,t) × d(k,t)] / Σ [d(k,t)]  for k ∈ Sb_s
 
 Where:
 - `d(k,t)` is the demand at bus _k_ in period _t_ (MW)
-- `Sb_s` is the set of buses in submarket _s_
+- `Sb_s` is the set of buses in submarket _s_, the swing bus included (MM 22.3.0 eq. 29.2)
 
 When total demand in a submarket is zero, the simple average of CMBs is used:
 
@@ -79,6 +81,8 @@ CMO(s,t) = Σ CMB(k,t) / |Sb_s|  when Σ d(k,t) = 0
 ## Output Files
 
 ### resultado_cmobar.csv (only when rede=1)
+
+One row per bus, swing included, for each original period.
 
 | Column | Description |
 |--------|-------------|
