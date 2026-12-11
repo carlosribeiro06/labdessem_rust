@@ -12,6 +12,7 @@ labdessem-core = { path = "../labdessem-core" }
 thiserror = "2.0"
 
 [dev-dependencies]
+labdessem-core = { path = "../labdessem-core", features = ["test-support"] }
 
 [lints]
 workspace = true

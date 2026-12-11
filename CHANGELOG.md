@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `examples/24Barras`: the objective goes from 4,497,640.3859 to 4,497,678.4970 (+38.1111). Every other result file is identical, because its 20 cuts have the same coefficients
   - To migrate a file whose cuts were written over useful volume, convert each intercept with `π₀,total = π₀,useful − Σ πᵢ × Vminᵢ` before writing it. The coefficients do not change
 - `docs/design/future-cost-function.md` no longer says that `OPER_FCF.bin` is compatible with DECOMP/DESSEM cut files (audit NU-R04): it is a FlatBuffers layout of its own
+- The network term of the CMB is summed in ascending branch order instead of hash map order, so repeated runs of the same case give bit-identical `resultado_cmobar.csv` and `CMO` values; compared with earlier runs only the last bits can differ
 
 ## [0.13.0] - 2026-11-27
 
