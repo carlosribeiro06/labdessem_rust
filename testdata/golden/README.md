@@ -9,12 +9,25 @@ copies `examples/24Barras` into a temporary directory, applies the variant's edi
 calls `run_case` (the same composition `labdessem run` executes) and compares the outcome with the
 files of `testdata/golden/<variant>/`. `examples/` is only read.
 
+Reference commit: fc74a1c4edcf424befbf6911dc230b3641d14449
+
+Debug and release builds give identical bits (ticket-016)
+
 ## Variants
 
 | Variant | Tier | Case |
 | --- | --- | --- |
 | `v0_oficial` | slow | `examples/24Barras` without edits |
 | `v4b_sem_rede_lp` | fast | network 0, execution option 2, UCT 0, UCH 0, EngMax 0, FCF 0: a plain LP of about one second |
+| `v1_congestao_dois_sentidos` | slow | the capacity of the 34 lines set to 200 MW: flow cuts bind in both directions |
+| `v2_laco_de_cortes` | slow | execution option 1 and the capacity of the 34 lines set to 200 MW: the flow-cut loop, with LP steps and network infeasibility records |
+| `v3_lp_fixed` | slow | execution option 1 and the capacity of line 10 set to 380 MW: network infeasibility records in the LP-FIXED step |
+| `v4a_sem_rede_modo1` | slow | network 0, execution option 1: the LP, MILP and LP-CALC-CMO steps without a network |
+| `r77_engmax0` | slow | EngMax 0: no max swallowing bounds |
+| `r77_fpha_calculada` | slow | FPHA computed, EngMax 0: `resultado_fpha_computed.csv` has data rows |
+| `r77_uch1` | slow | UCH 1: hydro unit commitment, with a MILP step |
+| `g6_erro_engolimento` | slow | FPHA computed with EngMax on: the run fails with `MaxSwallowingInfeasible`, and the golden stores the error instead of results |
+| `g8_familias` | slow | appended rows: one pumping plant (`EEL-G8`), one renewable plant (`EOL-G8`, 30 MW in 48 periods) and two operational limits |
 
 The variants are one table, `VARIANTS`, in `golden_tests.rs`. Each has a test `golden_<id>`, and the
 test `golden_directories_match_the_variant_table` fails when the subdirectories of this directory

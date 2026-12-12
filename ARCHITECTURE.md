@@ -388,6 +388,11 @@ the unsafe boundary of `hull`. The FPHA end-to-end cases live in
 a unit test in `src/main.rs` checks in-process that `run` passes the
 thread count to the simulation.
 
+The in-process golden harness lives in `crates/labdessem-cli/src/golden_tests.rs` and its reference
+files in `testdata/golden/`. A plain `cargo test` runs the fast variant, and
+`cargo test -p labdessem-cli --features slow-tests golden` runs all 11. The rule for recapturing a
+golden is in `testdata/golden/README.md`.
+
 ## Building
 
 ```bash

@@ -58,3 +58,57 @@ Before/after proof (PAD of the E0 overview):
   (`TempoResolucaoSeg`) of `resultado_processo_iter.csv` is masked, because it is wall time.
 - Result: no DIFF. No FILESET line either: both sides wrote the same 13 files on every variant,
   and no CSV changed, `resultado_cmobar.csv` included.
+
+## Golden stability
+
+Checks that `testdata/golden/` gives the same bits on repeated runs, in the Debug and Release
+profiles, and records whether the automatic HiGHS thread count changes them. No golden file was
+recaptured and the bless mode was never used.
+
+- Reference commit: `fc74a1c4edcf424befbf6911dc230b3641d14449` (`git rev-parse HEAD`; the tree was clean).
+- Header versions (identical in the 11 `bits.golden` files): `labdessem golden v2`,
+  `lock=rustc 1.100.0, good_lp 1.15.0, highs 2.0.0, highs-sys 1.12.1`, `profile=debug`, `threads=1`.
+- repeat: 3/3 pass
+- release: pass
+- Scope of each run: 15 tests (the 11 variants, `golden_directories_match_the_variant_table` and 3
+  helper tests of the harness), all passed; `git status --porcelain testdata` was empty after every run.
+- Threads `auto`: see the table below. A failure there would not be a gate.
+- Wall times, from `/usr/bin/time -f %e`:
+
+| Run | Command | Wall (s) | Test binary (s) |
+|-----|---------|----------|-----------------|
+| repeat 1 | `cargo test -p labdessem-cli --features slow-tests golden` | 66.85 | 61.65 |
+| repeat 2 | same | 66.54 | 61.60 |
+| repeat 3 | same | 139.26 | 56.29 |
+| release | `cargo test --release -p labdessem-cli --features slow-tests golden` | 11.80 | 11.70 |
+| threads auto | `LABDESSEM_GOLDEN_THREADS=auto cargo test -p labdessem-cli --features slow-tests -- golden_v0_oficial golden_v2_laco_de_cortes` | 15.50 | 15.43 |
+
+- Repeat 3 is slower because cargo rebuilt `highs-sys`, `highs`, `good_lp` and the three crates above
+  them (1m12s) before running; the sources were unchanged, and the cause was not investigated (a
+  `rust-analyzer` server of the editor was running in the same workspace). The golden still matched
+  after that rebuild.
+- The release time excludes the compilation: the same command was first run with `--no-run`
+  (79.79 s, a cold `target/release`), then timed. The Debug runs were already compiled, except for
+  the rebuild of repeat 3.
+
+Threads `auto` (Debug, `LABDESSEM_GOLDEN_THREADS=auto`, record only):
+
+| Variant | Result | First differing key |
+|---------|--------|---------------------|
+| `v0_oficial` | pass | none |
+| `v2_laco_de_cortes` | pass | none |
+
+CMake build type of HiGHS, from `find target/debug target/release -path '*highs-sys*' -name CMakeCache.txt -exec grep -h '^CMAKE_BUILD_TYPE:' {} + | sort | uniq -c`:
+
+```text
+     20 CMAKE_BUILD_TYPE:STRING=Debug
+     10 CMAKE_BUILD_TYPE:STRING=Release
+```
+
+The 20 `Debug` lines are not HiGHS: they come from the `CMakeFiles/_CMakeLTOTest-C/bin` and
+`CMakeFiles/_CMakeLTOTest-CXX/bin` probe projects that CMake creates inside each HiGHS build (2 per
+build, 10 builds). Restricted to the cache of the HiGHS build itself,
+`find target/debug target/release -path '*highs-sys*' -path '*/out/build/CMakeCache.txt' -exec grep -h '^CMAKE_BUILD_TYPE:' {} + | sort | uniq -c`
+prints `10 CMAKE_BUILD_TYPE:STRING=Release`: 9 caches in `target/debug` and 1 in `target/release`,
+none `Debug`. HiGHS is built in Release by both cargo profiles (`highs_release` is a default feature
+of `highs-sys 1.12.1`), which agrees with the identical bits of the Debug and Release golden runs.
