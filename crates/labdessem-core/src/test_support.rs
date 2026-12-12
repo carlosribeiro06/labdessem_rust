@@ -4,6 +4,7 @@
 
 pub mod derived_case;
 pub mod golden;
+pub mod synthetic;
 
 use crate::entities::{
     Branch, Bus, HydroFphaSegment, HydroGroup, HydroInitialCondition, HydroPlant, HydroUnit,
