@@ -16,7 +16,8 @@ use labdessem_solver::{
 use crate::error::SimulationError;
 use crate::max_swallowing::MaxSwallowingState;
 use crate::results::{
-    FlowViolation, IterationReport, NetworkInfeasibilityRecord, OperationalLimitInfeasibilityRecord,
+    FlowViolation, IterationReport, NetworkInfeasibilityRecord,
+    OperationalLimitInfeasibilityRecord, PhaseTimes,
 };
 use crate::workflow::IterationStage;
 
@@ -26,14 +27,26 @@ use super::helpers::{
     collect_operational_limit_infeasibilities, extend_cut_set,
 };
 
-/// Solve a model using the HiGHS solver, returning LpSolution directly.
+/// Solve a model using the HiGHS solver, returning LpSolution directly. Adds the wall time of the
+/// template build, the solver call and the solution extraction to `times`.
 pub(crate) fn solve_model_direct(
     solver: &mut HighsSolver,
     model: &Model,
+    times: &mut PhaseTimes,
 ) -> Result<LpSolution, SolverError> {
+    let started_at = Instant::now();
     let template = model_to_lp_template(model);
+    times.template += started_at.elapsed();
+
+    let started_at = Instant::now();
     solver.load_model(&template);
-    solver.solve(None).map(|view| view.to_owned())
+    let solved = solver.solve(None);
+    times.solver += started_at.elapsed();
+
+    let started_at = Instant::now();
+    let solution = solved.map(|view| view.to_owned());
+    times.extraction += started_at.elapsed();
+    solution
 }
 
 /// Apply commitment fixes from a previous MILP solution.
@@ -102,7 +115,12 @@ fn diagnose_max_swallowing_infeasibility(
     iteration: usize,
     error: SolverError,
 ) -> SimulationError {
-    let Ok(solution) = solve_model_direct(solver, max_swallowing_free_model) else {
+    // The error path produces no report, so its phase times are discarded.
+    let Ok(solution) = solve_model_direct(
+        solver,
+        max_swallowing_free_model,
+        &mut PhaseTimes::default(),
+    ) else {
         return SimulationError::Solver(error);
     };
     let turbining: HashMap<&str, f64> = max_swallowing_free_model
@@ -205,6 +223,8 @@ pub(crate) fn solve_stage(
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
     solver: &mut HighsSolver,
 ) -> Result<(LpSolution, Vec<FlowViolation>, bool), SimulationError> {
+    let stage_started_at = Instant::now();
+    let mut times = PhaseTimes::default();
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
     io::stdout().flush().ok();
 
@@ -227,15 +247,17 @@ pub(crate) fn solve_stage(
             }
             Ok(model)
         };
+    let build_started_at = Instant::now();
     let model = build_model(
         max_swallowing.as_deref().map(MaxSwallowingState::bounds),
         false,
     )?;
+    times.model_build += build_started_at.elapsed();
     let (variable_count, constraint_count) = model_dimensions(&model);
 
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let summary = match solve_model_direct(solver, &model) {
+    let summary = match solve_model_direct(solver, &model, &mut times) {
         Ok(summary) => summary,
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !accumulated_cuts.is_empty() || !system.operational_limits.is_empty() =>
@@ -248,12 +270,15 @@ pub(crate) fn solve_stage(
             );
             io::stdout().flush().ok();
 
+            times.relaxed_resolves += 1;
+            let build_started_at = Instant::now();
             let relaxed_model = build_model(
                 max_swallowing.as_deref().map(MaxSwallowingState::bounds),
                 true,
             )?;
+            times.model_build += build_started_at.elapsed();
 
-            let relaxed_summary = match solve_model_direct(solver, &relaxed_model) {
+            let relaxed_summary = match solve_model_direct(solver, &relaxed_model, &mut times) {
                 Ok(summary) => summary,
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
@@ -314,6 +339,7 @@ pub(crate) fn solve_stage(
     );
     io::stdout().flush().ok();
 
+    times.stage_total = stage_started_at.elapsed();
     steps.push(IterationReport {
         stage,
         iteration,
@@ -327,6 +353,7 @@ pub(crate) fn solve_stage(
         },
         solve_time,
         violation_count: violations.len(),
+        phase_times: times,
     });
 
     Ok((summary, violations, used_slacks))
@@ -346,6 +373,8 @@ pub(crate) fn solve_stage_without_network(
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
     solver: &mut HighsSolver,
 ) -> Result<LpSolution, SimulationError> {
+    let stage_started_at = Instant::now();
+    let mut times = PhaseTimes::default();
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
     io::stdout().flush().ok();
 
@@ -367,14 +396,16 @@ pub(crate) fn solve_stage_without_network(
             }
             Ok(model)
         };
+    let build_started_at = Instant::now();
     let model = build_model(
         max_swallowing.as_deref().map(MaxSwallowingState::bounds),
         false,
     )?;
+    times.model_build += build_started_at.elapsed();
     let (variable_count, constraint_count) = model_dimensions(&model);
 
     let started_at = Instant::now();
-    let summary = match solve_model_direct(solver, &model) {
+    let summary = match solve_model_direct(solver, &model, &mut times) {
         Ok(summary) => summary,
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !system.operational_limits.is_empty() =>
@@ -386,12 +417,15 @@ pub(crate) fn solve_stage_without_network(
             );
             io::stdout().flush().ok();
 
+            times.relaxed_resolves += 1;
+            let build_started_at = Instant::now();
             let relaxed_model = build_model(
                 max_swallowing.as_deref().map(MaxSwallowingState::bounds),
                 true,
             )?;
+            times.model_build += build_started_at.elapsed();
 
-            let relaxed_summary = match solve_model_direct(solver, &relaxed_model) {
+            let relaxed_summary = match solve_model_direct(solver, &relaxed_model, &mut times) {
                 Ok(summary) => summary,
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
@@ -442,6 +476,7 @@ pub(crate) fn solve_stage_without_network(
     );
     io::stdout().flush().ok();
 
+    times.stage_total = stage_started_at.elapsed();
     steps.push(IterationReport {
         stage,
         iteration,
@@ -458,6 +493,7 @@ pub(crate) fn solve_stage_without_network(
         },
         solve_time,
         violation_count: 0,
+        phase_times: times,
     });
 
     Ok(summary)
@@ -658,6 +694,68 @@ mod tests {
 
         assert_term_1_floor_records(&limit_records);
         assert_eq!(steps[0].solution_status, "OPTIMAL_WITH_SLACK");
+    }
+
+    #[test]
+    fn phase_times_are_measured_and_fit_in_the_stage_total() {
+        let system = uc_system();
+        let mut steps = Vec::new();
+        let mut limit_records = Vec::new();
+        let mut solver = HighsSolver::new().expect("HiGHS instance");
+
+        solve_stage_without_network(
+            &system,
+            SolveMode::LinearProgramming,
+            None,
+            None,
+            IterationStage::LinearProgramming,
+            1,
+            &mut steps,
+            &mut limit_records,
+            &mut solver,
+        )
+        .expect("the stage is feasible");
+
+        let step = &steps[0];
+        let times = step.phase_times;
+        assert_eq!(step.solution_status, "OPTIMAL");
+        for (phase, time) in [
+            ("model_build", times.model_build),
+            ("template", times.template),
+            ("solver", times.solver),
+            ("extraction", times.extraction),
+        ] {
+            assert!(!time.is_zero(), "{phase} was not measured: {times:?}");
+        }
+        let phases = times.model_build + times.template + times.solver + times.extraction;
+        assert!(phases <= times.stage_total, "{times:?}");
+        assert_eq!(times.relaxed_resolves, 0);
+    }
+
+    #[test]
+    fn phase_times_count_the_relaxed_resolve() {
+        let mut system = uc_system();
+        system
+            .operational_limits
+            .push(term_1_generation_limit(Some(10_000.0), Some(20_000.0)));
+        let mut steps = Vec::new();
+        let mut limit_records = Vec::new();
+        let mut solver = HighsSolver::new().expect("HiGHS instance");
+
+        solve_stage_without_network(
+            &system,
+            SolveMode::LinearProgramming,
+            None,
+            None,
+            IterationStage::LinearProgramming,
+            1,
+            &mut steps,
+            &mut limit_records,
+            &mut solver,
+        )
+        .expect("the slack re-solve makes the stage feasible");
+
+        assert_eq!(steps[0].phase_times.relaxed_resolves, 1);
     }
 
     #[test]

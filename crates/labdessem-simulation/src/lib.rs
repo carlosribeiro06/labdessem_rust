@@ -24,7 +24,7 @@ pub use error::SimulationError;
 pub use results::{
     AddedFlowCutLineResult, FlowViolation, IterationReport, IterativeSimulationResult,
     LineFlowResult, MaxSwallowingDiagnostic, MaxSwallowingOutcome, NetworkInfeasibilityRecord,
-    OperationalLimitInfeasibilityRecord,
+    OperationalLimitInfeasibilityRecord, PhaseTimes,
 };
 pub use workflow::{ExecutionOption, IterationStage};
 

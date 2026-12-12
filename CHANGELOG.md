@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Only the solver uses threads; reading the case, fitting FPHA, building each LP/MILP and writing the results stay serial
   - What it changes: on `examples/24Barras` (14 logical CPUs) the HiGHS pool takes the requested size and every result is identical for 1, 2, 4 and 8 threads, but the run time does not change (median 1.37 s to 1.41 s, CPU time equal to wall time), because HiGHS keeps its serial dual simplex for LPs under its default `parallel` option. The option caps the CPUs a run takes; it does not speed this case up
 - `HighsProfile::threads` (0 = automatic, the default), the first `HighsProfile` field that `HighsSolver` passes to HiGHS; the other fields are still stored and not applied
+- `IterationReport::phase_times` (model build, LP template, solver, extraction and stage total wall times, plus the count of relaxed re-solves), printed under each step of the Process block
 
 ### Changed
 - **BREAKING**: `resultado_cmobar.csv` and the `CMO` column of `resultado_cmosist.csv` have the right sign when the lower flow limit of a line binds
@@ -53,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - To migrate a file whose cuts were written over useful volume, convert each intercept with `π₀,total = π₀,useful − Σ πᵢ × Vminᵢ` before writing it. The coefficients do not change
 - `docs/design/future-cost-function.md` no longer says that `OPER_FCF.bin` is compatible with DECOMP/DESSEM cut files (audit NU-R04): it is a FlatBuffers layout of its own
 - The network term of the CMB is summed in ascending branch order instead of hash map order, so repeated runs of the same case give bit-identical `resultado_cmobar.csv` and `CMO` values; compared with earlier runs only the last bits can differ
+- **BREAKING**: `IterationReport` has the public field `phase_times`; code that builds an `IterationReport` with a struct literal must set it (`PhaseTimes::default()` keeps the old behaviour)
 
 ## [0.13.0] - 2026-11-27
 

@@ -14,6 +14,26 @@ pub use labdessem_network::{
     AddedFlowCutLineResult, CmbRecord, FlowCutMapping, FlowViolation, LineFlowResult,
 };
 
+/// Wall time of the phases of one stage solve. `solver` covers `load_model` + `solve`: the
+/// row assembly in `HighsSolver::build_and_solve` (labdessem code, the O(rows x nnz) scan that
+/// E1 removes), good_lp building the HiGHS problem and HiGHS solving it. The last two run
+/// inside one good_lp call and cannot be split without forking good_lp (ADR-001).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PhaseTimes {
+    /// `build_model` calls (stage model + flow cuts + slacks).
+    pub model_build: Duration,
+    /// `model_to_lp_template`.
+    pub template: Duration,
+    /// `load_model` + `solve`.
+    pub solver: Duration,
+    /// `SolutionView::to_owned`.
+    pub extraction: Duration,
+    /// The `solve_stage` body, from entry to the `IterationReport` push.
+    pub stage_total: Duration,
+    /// Re-solves on the relaxed (slack) model.
+    pub relaxed_resolves: u32,
+}
+
 /// Report for a single iteration step in the simulation.
 #[derive(Debug, Clone)]
 pub struct IterationReport {
@@ -25,6 +45,7 @@ pub struct IterationReport {
     pub solution_status: String,
     pub solve_time: Duration,
     pub violation_count: usize,
+    pub phase_times: PhaseTimes,
 }
 
 /// Complete result from an iterative simulation run.

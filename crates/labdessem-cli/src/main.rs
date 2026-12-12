@@ -136,6 +136,15 @@ fn run_and_print(
             step.violation_count,
             step.solve_time.as_secs_f64()
         );
+        let phases = &step.phase_times;
+        eprintln!(
+            "    phases: build {:.3}s | template {:.3}s | solver {:.3}s | extract {:.3}s | relaxed {}",
+            phases.model_build.as_secs_f64(),
+            phases.template.as_secs_f64(),
+            phases.solver.as_secs_f64(),
+            phases.extraction.as_secs_f64(),
+            phases.relaxed_resolves
+        );
     }
 
     eprintln!();
