@@ -14,7 +14,7 @@ use labdessem_core::test_support::{
     },
 };
 
-use labdessem_simulation::IterationStage;
+use labdessem_simulation::{IterationStage, SimulationError};
 
 use crate::run::{RunOutcome, run_case};
 
@@ -29,11 +29,16 @@ enum Tier {
     Slow,
 }
 
+enum Expect {
+    Run(fn(&RunOutcome) -> Result<(), String>),
+    Error(fn(&(dyn Error + 'static)) -> Result<GoldenRecord, String>),
+}
+
 struct VariantSpec {
     id: &'static str,
     edits: fn(&DerivedCase) -> io::Result<()>,
     tier: Tier,
-    coverage: fn(&RunOutcome) -> Result<(), String>,
+    expect: Expect,
 }
 
 const VARIANTS: &[VariantSpec] = &[
@@ -41,31 +46,61 @@ const VARIANTS: &[VariantSpec] = &[
         id: "v0_oficial",
         edits: |_| Ok(()),
         tier: Tier::Slow,
-        coverage: cover_v0_oficial,
+        expect: Expect::Run(cover_v0_oficial),
     },
     VariantSpec {
         id: "v4b_sem_rede_lp",
         edits: edit_v4b_sem_rede_lp,
         tier: Tier::Fast,
-        coverage: cover_v4b_sem_rede_lp,
+        expect: Expect::Run(cover_v4b_sem_rede_lp),
     },
     VariantSpec {
         id: "v1_congestao_dois_sentidos",
         edits: edit_v1_congestao_dois_sentidos,
         tier: Tier::Slow,
-        coverage: cover_v1_congestao_dois_sentidos,
+        expect: Expect::Run(cover_v1_congestao_dois_sentidos),
     },
     VariantSpec {
         id: "v2_laco_de_cortes",
         edits: edit_v2_laco_de_cortes,
         tier: Tier::Slow,
-        coverage: cover_v2_laco_de_cortes,
+        expect: Expect::Run(cover_v2_laco_de_cortes),
     },
     VariantSpec {
         id: "v3_lp_fixed",
         edits: edit_v3_lp_fixed,
         tier: Tier::Slow,
-        coverage: cover_v3_lp_fixed,
+        expect: Expect::Run(cover_v3_lp_fixed),
+    },
+    VariantSpec {
+        id: "v4a_sem_rede_modo1",
+        edits: edit_v4a_sem_rede_modo1,
+        tier: Tier::Slow,
+        expect: Expect::Run(cover_v4a_sem_rede_modo1),
+    },
+    VariantSpec {
+        id: "r77_engmax0",
+        edits: edit_r77_engmax0,
+        tier: Tier::Slow,
+        expect: Expect::Run(cover_r77_engmax0),
+    },
+    VariantSpec {
+        id: "r77_fpha_calculada",
+        edits: edit_r77_fpha_calculada,
+        tier: Tier::Slow,
+        expect: Expect::Run(cover_r77_fpha_calculada),
+    },
+    VariantSpec {
+        id: "r77_uch1",
+        edits: edit_r77_uch1,
+        tier: Tier::Slow,
+        expect: Expect::Run(cover_r77_uch1),
+    },
+    VariantSpec {
+        id: "g6_erro_engolimento",
+        edits: edit_g6_erro_engolimento,
+        tier: Tier::Slow,
+        expect: Expect::Error(error_record_g6),
     },
 ];
 
@@ -97,6 +132,28 @@ fn edit_v2_laco_de_cortes(case: &DerivedCase) -> io::Result<()> {
 fn edit_v3_lp_fixed(case: &DerivedCase) -> io::Result<()> {
     case.set_config("opcao_execucao", "1")?;
     set_line_capacity(case, "380", |row| row.get("CodigoLinha") == Some("10"), 1)
+}
+
+fn edit_v4a_sem_rede_modo1(case: &DerivedCase) -> io::Result<()> {
+    case.set_config("rede", "0")?;
+    case.set_config("opcao_execucao", "1")
+}
+
+fn edit_r77_engmax0(case: &DerivedCase) -> io::Result<()> {
+    case.set_config("EngMax", "0")
+}
+
+fn edit_r77_fpha_calculada(case: &DerivedCase) -> io::Result<()> {
+    case.set_config("FPHA", "\"computed\"")?;
+    case.set_config("EngMax", "0")
+}
+
+fn edit_r77_uch1(case: &DerivedCase) -> io::Result<()> {
+    case.set_config("UCH", "1")
+}
+
+fn edit_g6_erro_engolimento(case: &DerivedCase) -> io::Result<()> {
+    case.set_config("FPHA", "\"computed\"")
 }
 
 fn edit_v4b_sem_rede_lp(case: &DerivedCase) -> io::Result<()> {
@@ -187,6 +244,90 @@ fn cover_v3_lp_fixed(outcome: &RunOutcome) -> Result<(), String> {
         return Err("no network infeasibility record in LP-FIXED".to_owned());
     }
     Ok(())
+}
+
+fn cover_v4a_sem_rede_modo1(outcome: &RunOutcome) -> Result<(), String> {
+    if !outcome.result.cmb_records.is_empty() {
+        return Err("cmb_records is not empty".to_owned());
+    }
+    let labels: Vec<&str> = outcome
+        .result
+        .steps
+        .iter()
+        .map(|step| step.stage.label())
+        .collect();
+    for expected in ["LP", "MILP", "LP-CALC-CMO"] {
+        if !labels.contains(&expected) {
+            return Err(format!("no {expected} step; step labels: {labels:?}"));
+        }
+    }
+    if labels.contains(&"LP-FIXED") {
+        return Err(format!(
+            "unexpected LP-FIXED step in the no-network path; step labels: {labels:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn cover_r77_engmax0(outcome: &RunOutcome) -> Result<(), String> {
+    if outcome.result.max_swallowing.is_some() {
+        return Err("max_swallowing is Some".to_owned());
+    }
+    Ok(())
+}
+
+fn cover_r77_fpha_calculada(outcome: &RunOutcome) -> Result<(), String> {
+    let path = outcome.output_dir.join("resultado_fpha_computed.csv");
+    let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let data_rows = text
+        .lines()
+        .skip_while(|line| !line.starts_with("codigo_usina;"))
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    if data_rows == 0 {
+        return Err("resultado_fpha_computed.csv has no data row".to_owned());
+    }
+    Ok(())
+}
+
+fn cover_r77_uch1(outcome: &RunOutcome) -> Result<(), String> {
+    if !outcome.system.hydro_unit_commitment_enabled {
+        return Err("hydro_unit_commitment_enabled is false".to_owned());
+    }
+    let milp_steps = outcome
+        .result
+        .steps
+        .iter()
+        .filter(|step| step.stage == IterationStage::MixedIntegerLinearProgramming)
+        .count();
+    if milp_steps == 0 {
+        return Err("no MILP step".to_owned());
+    }
+    Ok(())
+}
+
+fn error_record_g6(error: &(dyn Error + 'static)) -> Result<GoldenRecord, String> {
+    let Some(SimulationError::MaxSwallowingInfeasible {
+        stage,
+        iteration,
+        rows,
+    }) = error.downcast_ref::<SimulationError>()
+    else {
+        return Err(format!(
+            "expected SimulationError::MaxSwallowingInfeasible, got: {}",
+            error_chain(error)
+        ));
+    };
+    let mut record = GoldenRecord::new();
+    record.text("error/kind", "MaxSwallowingInfeasible");
+    record.text("error/stage", stage.label());
+    record.text("error/iteration", iteration.to_string());
+    record.text("error/rows/len", rows.len().to_string());
+    for (index, row) in rows.iter().enumerate() {
+        record.text(format!("error/rows/{index:03}"), row.as_str());
+    }
+    Ok(record)
 }
 
 fn threads() -> Option<NonZeroU32> {
@@ -383,14 +524,33 @@ fn error_chain(error: &dyn Error) -> String {
 fn capture(spec: &VariantSpec) -> GoldenCapture {
     let case = DerivedCase::from_example("24Barras").expect("derived case from examples/24Barras");
     (spec.edits)(&case).unwrap_or_else(|error| panic!("edits: {}: {error}", spec.id));
-    let outcome = run_case(case.path(), threads())
-        .unwrap_or_else(|error| panic!("run_case: {}: {}", spec.id, error_chain(&*error)));
-    if let Err(reason) = (spec.coverage)(&outcome) {
-        panic!("coverage: {}: {reason}", spec.id);
-    }
-    GoldenCapture {
-        record: record_of(&outcome),
-        csv: csv_bundle(&outcome.output_dir),
+    match (&spec.expect, run_case(case.path(), threads())) {
+        (Expect::Run(coverage), Ok(outcome)) => {
+            if let Err(reason) = coverage(&outcome) {
+                panic!("coverage: {}: {reason}", spec.id);
+            }
+            GoldenCapture {
+                record: record_of(&outcome),
+                csv: csv_bundle(&outcome.output_dir),
+            }
+        }
+        (Expect::Run(_), Err(error)) => {
+            panic!("run_case: {}: {}", spec.id, error_chain(&*error))
+        }
+        (Expect::Error(_), Ok(_)) => {
+            panic!("coverage: {}: expected an error, run succeeded", spec.id)
+        }
+        (Expect::Error(record_of_error), Err(error)) => {
+            let record = record_of_error(&*error)
+                .unwrap_or_else(|reason| panic!("coverage: {}: {reason}", spec.id));
+            let output_dir = case.path().join("RESULTADOS");
+            let csv = if output_dir.is_dir() {
+                csv_bundle(&output_dir)
+            } else {
+                CsvBundle::new()
+            };
+            GoldenCapture { record, csv }
+        }
     }
 }
 
@@ -449,6 +609,51 @@ fn golden_v2_laco_de_cortes() {
 )]
 fn golden_v3_lp_fixed() {
     check_variant("v3_lp_fixed");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_v4a_sem_rede_modo1() {
+    check_variant("v4a_sem_rede_modo1");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_r77_engmax0() {
+    check_variant("r77_engmax0");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_r77_fpha_calculada() {
+    check_variant("r77_fpha_calculada");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_r77_uch1() {
+    check_variant("r77_uch1");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_g6_erro_engolimento() {
+    check_variant("g6_erro_engolimento");
 }
 
 #[test]

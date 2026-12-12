@@ -1,0 +1,30 @@
+# labdessem golden v2
+# lock=rustc 1.100.0, good_lp 1.15.0, highs 2.0.0, highs-sys 1.12.1
+# profile=debug
+# threads=1
+error/iteration	text	1
+error/kind	text	MaxSwallowingInfeasible
+error/rows/000	text	engmax[p=FURNAS,t=1]
+error/rows/001	text	engmax[p=FURNAS,t=2]
+error/rows/002	text	engmax[p=FURNAS,t=17]
+error/rows/003	text	engmax[p=FURNAS,t=30]
+error/rows/004	text	engmax[p=FURNAS,t=31]
+error/rows/005	text	engmax[p=FURNAS,t=32]
+error/rows/006	text	engmax[p=FURNAS,t=33]
+error/rows/007	text	engmax[p=FURNAS,t=34]
+error/rows/008	text	engmax[p=FURNAS,t=35]
+error/rows/009	text	engmax[p=FURNAS,t=36]
+error/rows/010	text	engmax[p=FURNAS,t=37]
+error/rows/011	text	engmax[p=FURNAS,t=38]
+error/rows/012	text	engmax[p=FURNAS,t=39]
+error/rows/013	text	engmax[p=FURNAS,t=40]
+error/rows/014	text	engmax[p=FURNAS,t=41]
+error/rows/015	text	engmax[p=FURNAS,t=42]
+error/rows/016	text	engmax[p=FURNAS,t=43]
+error/rows/017	text	engmax[p=FURNAS,t=44]
+error/rows/018	text	engmax[p=FURNAS,t=45]
+error/rows/019	text	engmax[p=FURNAS,t=46]
+error/rows/020	text	engmax[p=FURNAS,t=47]
+error/rows/021	text	engmax[p=FURNAS,t=48]
+error/rows/len	text	22
+error/stage	text	MILP
