@@ -102,6 +102,12 @@ const VARIANTS: &[VariantSpec] = &[
         tier: Tier::Slow,
         expect: Expect::Error(error_record_g6),
     },
+    VariantSpec {
+        id: "g8_familias",
+        edits: edit_g8_familias,
+        tier: Tier::Slow,
+        expect: Expect::Run(cover_g8_familias),
+    },
 ];
 
 fn set_line_capacity(
@@ -154,6 +160,70 @@ fn edit_r77_uch1(case: &DerivedCase) -> io::Result<()> {
 
 fn edit_g6_erro_engolimento(case: &DerivedCase) -> io::Result<()> {
     case.set_config("FPHA", "\"computed\"")
+}
+
+/// FURNAS (3) pumps into CAMARGOS (0). The water returns to FURNAS through CAMARGOS, ITUTINGA and
+/// FUNIL-GRANDE, whose constant productivity is 1.0 MW/(m3/s) each, so a consumption above
+/// 3.0 MW/(m3/s) keeps the closed cycle from creating energy: 3.75 is an 80% round trip.
+const G8_PUMPING_PLANT: &[&str] = &["10;EEL-G8;Fic2;3;0;0;50;3.75;16"];
+const G8_RENEWABLE_PLANT: &[&str] = &["20;EOL-G8;20;Fic2"];
+const G8_RENEWABLE_GENERATION: &[&str] = &[
+    "1;20;EOL-G8;30",
+    "2;20;EOL-G8;30",
+    "3;20;EOL-G8;30",
+    "4;20;EOL-G8;30",
+    "5;20;EOL-G8;30",
+    "6;20;EOL-G8;30",
+    "7;20;EOL-G8;30",
+    "8;20;EOL-G8;30",
+    "9;20;EOL-G8;30",
+    "10;20;EOL-G8;30",
+    "11;20;EOL-G8;30",
+    "12;20;EOL-G8;30",
+    "13;20;EOL-G8;30",
+    "14;20;EOL-G8;30",
+    "15;20;EOL-G8;30",
+    "16;20;EOL-G8;30",
+    "17;20;EOL-G8;30",
+    "18;20;EOL-G8;30",
+    "19;20;EOL-G8;30",
+    "20;20;EOL-G8;30",
+    "21;20;EOL-G8;30",
+    "22;20;EOL-G8;30",
+    "23;20;EOL-G8;30",
+    "24;20;EOL-G8;30",
+    "25;20;EOL-G8;30",
+    "26;20;EOL-G8;30",
+    "27;20;EOL-G8;30",
+    "28;20;EOL-G8;30",
+    "29;20;EOL-G8;30",
+    "30;20;EOL-G8;30",
+    "31;20;EOL-G8;30",
+    "32;20;EOL-G8;30",
+    "33;20;EOL-G8;30",
+    "34;20;EOL-G8;30",
+    "35;20;EOL-G8;30",
+    "36;20;EOL-G8;30",
+    "37;20;EOL-G8;30",
+    "38;20;EOL-G8;30",
+    "39;20;EOL-G8;30",
+    "40;20;EOL-G8;30",
+    "41;20;EOL-G8;30",
+    "42;20;EOL-G8;30",
+    "43;20;EOL-G8;30",
+    "44;20;EOL-G8;30",
+    "45;20;EOL-G8;30",
+    "46;20;EOL-G8;30",
+    "47;20;EOL-G8;30",
+    "48;20;EOL-G8;30",
+];
+const G8_OPERATIONAL_LIMITS: &[&str] = &["1;48;0;CAMARGOS;TURB;;100", "1;48;10;EEL-G8;QBOM;;40"];
+
+fn edit_g8_familias(case: &DerivedCase) -> io::Result<()> {
+    case.append_rows("CAD/CAD_USIE.csv", G8_PUMPING_PLANT)?;
+    case.append_rows("CAD/CAD_REN.csv", G8_RENEWABLE_PLANT)?;
+    case.append_rows("OPER/OPER_REN.csv", G8_RENEWABLE_GENERATION)?;
+    case.append_rows("OPER/OPER_REST_LIM.csv", G8_OPERATIONAL_LIMITS)
 }
 
 fn edit_v4b_sem_rede_lp(case: &DerivedCase) -> io::Result<()> {
@@ -276,16 +346,25 @@ fn cover_r77_engmax0(outcome: &RunOutcome) -> Result<(), String> {
     Ok(())
 }
 
-fn cover_r77_fpha_calculada(outcome: &RunOutcome) -> Result<(), String> {
-    let path = outcome.output_dir.join("resultado_fpha_computed.csv");
+/// Non-blank lines after the header line, which is the first line starting with `header_prefix`.
+fn data_rows(output_dir: &Path, file: &str, header_prefix: &str) -> Result<usize, String> {
+    let path = output_dir.join(file);
     let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let data_rows = text
+    Ok(text
         .lines()
-        .skip_while(|line| !line.starts_with("codigo_usina;"))
+        .skip_while(|line| !line.starts_with(header_prefix))
         .skip(1)
         .filter(|line| !line.trim().is_empty())
-        .count();
-    if data_rows == 0 {
+        .count())
+}
+
+fn cover_r77_fpha_calculada(outcome: &RunOutcome) -> Result<(), String> {
+    if data_rows(
+        &outcome.output_dir,
+        "resultado_fpha_computed.csv",
+        "codigo_usina;",
+    )? == 0
+    {
         return Err("resultado_fpha_computed.csv has no data row".to_owned());
     }
     Ok(())
@@ -303,6 +382,32 @@ fn cover_r77_uch1(outcome: &RunOutcome) -> Result<(), String> {
         .count();
     if milp_steps == 0 {
         return Err("no MILP step".to_owned());
+    }
+    Ok(())
+}
+
+fn cover_g8_familias(outcome: &RunOutcome) -> Result<(), String> {
+    for (file, header_prefix) in [
+        ("resultado_elevatorias.csv", "Periodo;"),
+        ("resultado_renovaveis.csv", "Periodo;"),
+        ("resultado_rest_lim.csv", "TipoUsina;"),
+    ] {
+        if data_rows(&outcome.output_dir, file, header_prefix)? == 0 {
+            return Err(format!("{file} has no data rows"));
+        }
+    }
+    let system = &outcome.system;
+    let counts = (
+        system.pumping_plants.len(),
+        system.renewable_plants.len(),
+        system.operational_limits.len(),
+    );
+    if counts != (1, 1, 2) {
+        return Err(format!(
+            "system has {} pumping plants, {} renewable plants and {} operational limits; \
+             expected 1, 1 and 2",
+            counts.0, counts.1, counts.2
+        ));
     }
     Ok(())
 }
@@ -654,6 +759,15 @@ fn golden_r77_uch1() {
 )]
 fn golden_g6_erro_engolimento() {
     check_variant("g6_erro_engolimento");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_g8_familias() {
+    check_variant("g8_familias");
 }
 
 #[test]
