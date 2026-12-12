@@ -7,18 +7,21 @@
 use std::{collections::BTreeSet, env, error::Error, fs, io, num::NonZeroU32, path::Path};
 
 use labdessem_core::test_support::{
-    derived_case::DerivedCase,
+    derived_case::{CsvRow, DerivedCase},
     golden::{
         CsvBundle, GoldenCapture, GoldenHeader, GoldenRecord, bless_requested,
         check_or_bless_capture, fnv1a64, golden_path,
     },
 };
 
+use labdessem_simulation::IterationStage;
+
 use crate::run::{RunOutcome, run_case};
 
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
 const THREADS_ENV: &str = "LABDESSEM_GOLDEN_THREADS";
 const RUN_MARKERS: &[&str] = &["execucao_completa.json", "execucao.partial"];
+const LINES_CSV: &str = "OPER/OPER_LINHA.csv";
 const MASKS: &[(&str, &str)] = &[("resultado_processo_iter.csv", "TempoResolucaoSeg")];
 
 enum Tier {
@@ -46,7 +49,55 @@ const VARIANTS: &[VariantSpec] = &[
         tier: Tier::Fast,
         coverage: cover_v4b_sem_rede_lp,
     },
+    VariantSpec {
+        id: "v1_congestao_dois_sentidos",
+        edits: edit_v1_congestao_dois_sentidos,
+        tier: Tier::Slow,
+        coverage: cover_v1_congestao_dois_sentidos,
+    },
+    VariantSpec {
+        id: "v2_laco_de_cortes",
+        edits: edit_v2_laco_de_cortes,
+        tier: Tier::Slow,
+        coverage: cover_v2_laco_de_cortes,
+    },
+    VariantSpec {
+        id: "v3_lp_fixed",
+        edits: edit_v3_lp_fixed,
+        tier: Tier::Slow,
+        coverage: cover_v3_lp_fixed,
+    },
 ];
+
+fn set_line_capacity(
+    case: &DerivedCase,
+    capacity_mw: &str,
+    select: fn(&CsvRow<'_>) -> bool,
+    expected_rows: usize,
+) -> io::Result<()> {
+    let changed = case.set_cells(LINES_CSV, "Capacidade.mw", capacity_mw, select)?;
+    if changed == expected_rows {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{LINES_CSV}: set {changed} rows, expected {expected_rows}"
+        )))
+    }
+}
+
+fn edit_v1_congestao_dois_sentidos(case: &DerivedCase) -> io::Result<()> {
+    set_line_capacity(case, "200", |_| true, 34)
+}
+
+fn edit_v2_laco_de_cortes(case: &DerivedCase) -> io::Result<()> {
+    case.set_config("opcao_execucao", "1")?;
+    set_line_capacity(case, "200", |_| true, 34)
+}
+
+fn edit_v3_lp_fixed(case: &DerivedCase) -> io::Result<()> {
+    case.set_config("opcao_execucao", "1")?;
+    set_line_capacity(case, "380", |row| row.get("CodigoLinha") == Some("10"), 1)
+}
 
 fn edit_v4b_sem_rede_lp(case: &DerivedCase) -> io::Result<()> {
     for (key, value) in [
@@ -81,6 +132,59 @@ fn cover_v4b_sem_rede_lp(outcome: &RunOutcome) -> Result<(), String> {
     }
     if outcome.result.max_swallowing.is_some() {
         return Err("max_swallowing is Some".to_owned());
+    }
+    Ok(())
+}
+
+fn cover_v1_congestao_dois_sentidos(outcome: &RunOutcome) -> Result<(), String> {
+    let mapping = outcome
+        .result
+        .flow_cut_mapping
+        .as_ref()
+        .ok_or_else(|| "flow_cut_mapping is None".to_owned())?;
+    let dual = &outcome.result.cmo_solution.dual;
+    let base_constraint_count = dual.len().saturating_sub(mapping.indices.len() * 2);
+    let (mut upper, mut lower) = (0, 0);
+    for &(upper_idx, lower_idx) in mapping.indices.values() {
+        upper += usize::from(dual[base_constraint_count + upper_idx] != 0.0);
+        lower += usize::from(dual[base_constraint_count + lower_idx] != 0.0);
+    }
+    if upper == 0 || lower == 0 {
+        return Err(format!(
+            "cuts with a nonzero dual: upper {upper}, lower {lower} of {}; both must be at least 1",
+            mapping.indices.len()
+        ));
+    }
+    Ok(())
+}
+
+fn cover_v2_laco_de_cortes(outcome: &RunOutcome) -> Result<(), String> {
+    // The two conditions are independent: at 200 MW no LP step carries slack records, they come
+    // from the MILP and LP-CALC-CMO steps, so this does not prove an LP step ran the relaxed model.
+    let result = &outcome.result;
+    let lp_steps = result
+        .steps
+        .iter()
+        .filter(|step| step.stage == IterationStage::LinearProgramming)
+        .count();
+    if lp_steps < 2 {
+        return Err(format!("LP steps: {lp_steps}, expected at least 2"));
+    }
+    if result.network_infeasibilities.is_empty() {
+        return Err("network_infeasibilities is empty".to_owned());
+    }
+    Ok(())
+}
+
+fn cover_v3_lp_fixed(outcome: &RunOutcome) -> Result<(), String> {
+    let relaxed_records = outcome
+        .result
+        .network_infeasibilities
+        .iter()
+        .filter(|record| record.stage == IterationStage::LinearProgrammingWithFixedCommitment)
+        .count();
+    if relaxed_records == 0 {
+        return Err("no network infeasibility record in LP-FIXED".to_owned());
     }
     Ok(())
 }
@@ -318,6 +422,33 @@ fn golden_v0_oficial() {
 #[test]
 fn golden_v4b_sem_rede_lp() {
     check_variant("v4b_sem_rede_lp");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_v1_congestao_dois_sentidos() {
+    check_variant("v1_congestao_dois_sentidos");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_v2_laco_de_cortes() {
+    check_variant("v2_laco_de_cortes");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_v3_lp_fixed() {
+    check_variant("v3_lp_fixed");
 }
 
 #[test]
