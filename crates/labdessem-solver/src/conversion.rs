@@ -1,6 +1,7 @@
 //! Model to `LpTemplate` conversion.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use labdessem_model::{
     Model,
@@ -157,12 +158,57 @@ fn collect_variables(model: &Model) -> Vec<&Variable> {
     all
 }
 
+/// Silent behaviours of [`model_to_lp_template`], counted without changing it (ADR-011, Q8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConversionDiagnostics {
+    /// Constraint terms whose variable name is no column: left out of the matrix.
+    pub dropped_terms: usize,
+    /// Objective terms whose variable name is no column: left out of the objective.
+    pub dropped_objective_terms: usize,
+    /// Objective terms for a column that already had one: the earlier coefficient is overwritten.
+    pub overwritten_objective_terms: usize,
+    /// Variables whose name repeats an earlier variable's: every term goes to the last of them.
+    pub duplicate_names: usize,
+}
+
+pub fn conversion_diagnostics(model: &Model) -> ConversionDiagnostics {
+    let mut diagnostics = ConversionDiagnostics::default();
+
+    let mut names: HashSet<&str> = HashSet::new();
+    for variable in collect_variables(model) {
+        if !names.insert(variable.name.as_str()) {
+            diagnostics.duplicate_names += 1;
+        }
+    }
+
+    let mut objective_names: HashSet<&str> = HashSet::new();
+    for term in &model.objective.terms {
+        if !names.contains(term.variable.as_str()) {
+            diagnostics.dropped_objective_terms += 1;
+        } else if !objective_names.insert(term.variable.as_str()) {
+            diagnostics.overwritten_objective_terms += 1;
+        }
+    }
+
+    for constraint in &model.constraints.linear_constraints {
+        for term in &constraint.terms {
+            if !names.contains(term.variable.as_str()) {
+                diagnostics.dropped_terms += 1;
+            }
+        }
+    }
+
+    diagnostics
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use labdessem_io::read_study_from_path;
     use labdessem_model::SolveMode;
+    use labdessem_model::constraints::LinearTerm;
+    use labdessem_model::objective::ObjectiveTerm;
     use std::path::PathBuf;
 
     fn examples_24barras_path() -> PathBuf {
@@ -193,5 +239,86 @@ mod tests {
         assert!(template.num_cols > 0, "should have columns");
         assert!(template.num_rows > 0, "should have rows");
         assert!(template.num_nz > 0, "should have non-zeros");
+    }
+
+    fn lp_model_24barras() -> Model {
+        let system = read_study_from_path(examples_24barras_path()).expect("should read case");
+        Model::from_system(&system, SolveMode::LinearProgramming)
+    }
+
+    #[test]
+    fn conversion_diagnostics_are_zero_for_24barras() {
+        let model = lp_model_24barras();
+
+        assert_eq!(
+            conversion_diagnostics(&model),
+            ConversionDiagnostics::default()
+        );
+    }
+
+    #[test]
+    fn conversion_diagnostics_count_an_unknown_constraint_term() {
+        let mut model = lp_model_24barras();
+        model.constraints.linear_constraints[0]
+            .terms
+            .push(LinearTerm {
+                variable: "no_such_variable".to_owned(),
+                coefficient: 1.0,
+            });
+
+        assert_eq!(
+            conversion_diagnostics(&model),
+            ConversionDiagnostics {
+                dropped_terms: 1,
+                ..ConversionDiagnostics::default()
+            }
+        );
+    }
+
+    #[test]
+    fn conversion_diagnostics_count_an_unknown_objective_term() {
+        let mut model = lp_model_24barras();
+        model.objective.terms.push(ObjectiveTerm {
+            variable: "no_such_variable".to_owned(),
+            coefficient: 1.0,
+        });
+
+        assert_eq!(
+            conversion_diagnostics(&model),
+            ConversionDiagnostics {
+                dropped_objective_terms: 1,
+                ..ConversionDiagnostics::default()
+            }
+        );
+    }
+
+    #[test]
+    fn conversion_diagnostics_count_a_repeated_objective_term() {
+        let mut model = lp_model_24barras();
+        let first = model.objective.terms[0].clone();
+        model.objective.terms.push(first);
+
+        assert_eq!(
+            conversion_diagnostics(&model),
+            ConversionDiagnostics {
+                overwritten_objective_terms: 1,
+                ..ConversionDiagnostics::default()
+            }
+        );
+    }
+
+    #[test]
+    fn conversion_diagnostics_count_a_duplicate_variable_name() {
+        let mut model = lp_model_24barras();
+        let copy = model.variables.thermal_generation[0].clone();
+        model.variables.thermal_generation.push(copy);
+
+        assert_eq!(
+            conversion_diagnostics(&model),
+            ConversionDiagnostics {
+                duplicate_names: 1,
+                ..ConversionDiagnostics::default()
+            }
+        );
     }
 }

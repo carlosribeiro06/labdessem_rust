@@ -112,3 +112,23 @@ build, 10 builds). Restricted to the cache of the HiGHS build itself,
 prints `10 CMAKE_BUILD_TYPE:STRING=Release`: 9 caches in `target/debug` and 1 in `target/release`,
 none `Debug`. HiGHS is built in Release by both cargo profiles (`highs_release` is a default feature
 of `highs-sys 1.12.1`), which agrees with the identical bits of the Debug and Release golden runs.
+
+## Conversion diagnostics (Q8)
+
+`labdessem_solver::conversion::conversion_diagnostics` counts what `model_to_lp_template` drops or overwrites
+in silence. The golden harness sums it over the models each `Run` variant solved, one per distinct solve mode of its
+steps, plus the max swallowing rows when the run has them (`engmax=yes`). `modes` names the first step of each mode.
+The lines below are the harness's stderr output (`cargo test -p labdessem-cli --features slow-tests golden -- --nocapture`).
+
+- v0_oficial: modes=MILP,LP-CALC-CMO engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- v4b_sem_rede_lp: modes=MILP,LP-CALC-CMO engmax=no dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- v1_congestao_dois_sentidos: modes=MILP,LP-CALC-CMO engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- v2_laco_de_cortes: modes=LP,MILP,LP-CALC-CMO engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- v3_lp_fixed: modes=LP,MILP,LP-FIXED engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- v4a_sem_rede_modo1: modes=LP,MILP,LP-CALC-CMO engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- r77_engmax0: modes=MILP,LP-CALC-CMO engmax=no dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- r77_fpha_calculada: modes=MILP,LP-CALC-CMO engmax=no dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- r77_uch1: modes=MILP,LP-CALC-CMO engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- g8_familias: modes=MILP,LP-CALC-CMO engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
+- not covered: flow cut rows, network flow slack columns and operational limit slack rows (built by pub(crate) helpers of labdessem-simulation); g6_erro_engolimento (the run ends in an error)
+- verdict: zero

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - What it changes: on `examples/24Barras` (14 logical CPUs) the HiGHS pool takes the requested size and every result is identical for 1, 2, 4 and 8 threads, but the run time does not change (median 1.37 s to 1.41 s, CPU time equal to wall time), because HiGHS keeps its serial dual simplex for LPs under its default `parallel` option. The option caps the CPUs a run takes; it does not speed this case up
 - `HighsProfile::threads` (0 = automatic, the default), the first `HighsProfile` field that `HighsSolver` passes to HiGHS; the other fields are still stored and not applied
 - `IterationReport::phase_times` (model build, LP template, solver, extraction and stage total wall times, plus the count of relaxed re-solves), printed under each step of the Process block
+- `labdessem_solver::conversion::conversion_diagnostics` counts the constraint and objective terms that the LP template conversion drops or overwrites and the repeated variable names; the golden harness requires zero for every variant
 
 ### Changed
 - **BREAKING**: `resultado_cmobar.csv` and the `CMO` column of `resultado_cmosist.csv` have the right sign when the lower flow limit of a line binds
