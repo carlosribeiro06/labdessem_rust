@@ -16,7 +16,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - What it changes: on `examples/24Barras` (14 logical CPUs) the HiGHS pool takes the requested size and every result is identical for 1, 2, 4 and 8 threads, but the run time does not change (median 1.37 s to 1.41 s, CPU time equal to wall time), because HiGHS keeps its serial dual simplex for LPs under its default `parallel` option. The option caps the CPUs a run takes; it does not speed this case up
 - `HighsProfile::threads` (0 = automatic, the default), the first `HighsProfile` field that `HighsSolver` passes to HiGHS; the other fields are still stored and not applied
 - `IterationReport::phase_times` (model build, LP template, solver, extraction and stage total wall times, plus the count of relaxed re-solves), printed under each step of the Process block
-- `labdessem_solver::conversion::conversion_diagnostics` counts the constraint and objective terms that the LP template conversion drops or overwrites and the repeated variable names; the golden harness requires zero for every variant
 
 ### Changed
 - **BREAKING**: `resultado_cmobar.csv` and the `CMO` column of `resultado_cmosist.csv` have the right sign when the lower flow limit of a line binds
@@ -91,6 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now: `detect_flow_violations(system, dc_network, primal_values, col_offsets, buffers, out)` clears `out` and writes the violations into it, keeping injections and flows in a `FlowBuffers` built once with `FlowBuffers::new(system, dc_network)`; `FlowViolation` has a new field `branch_idx`, the position of the branch in `system.branches`
   - No run changes (golden comparison without recapture); `compute_line_flows` keeps its signature
   - To migrate, create one `FlowBuffers` and one output `Vec` per run, pass them on every call, and set `branch_idx` where a `FlowViolation` is built
+- **BREAKING**: `model_to_lp_template` returns a `Result` and rejects names that are no column or that repeat
+  - Before: `fn model_to_lp_template(&Model) -> LpTemplate`; a constraint or objective term whose variable name is no column was left out without a message, and two variables with the same name shared one column
+  - Now: `fn model_to_lp_template(&Model) -> Result<LpTemplate, SolverError>`; it checks the columns first, then the objective terms, then the constraint terms, and returns the first error found: `SolverError::DuplicateVariable { name }`, `SolverError::UnknownObjectiveVariable { name }` or `SolverError::UnknownVariable { constraint, name }`
+  - No run changes: no model the simulation builds meets any of the three (golden comparison without recapture); an error stops the run as `SimulationError::Solver`
+  - To migrate, handle the returned `Result` (`model_to_lp_template(&model)?`) and add the three new variants to exhaustive matches on `SolverError`
 
 ## [0.13.0] - 2026-11-27
 

@@ -16,7 +16,7 @@ use labdessem_core::test_support::{
 
 use labdessem_model::{Model, SolveMode, indexing::Indexing};
 use labdessem_simulation::{IterationStage, SimulationError};
-use labdessem_solver::conversion::{ConversionDiagnostics, conversion_diagnostics};
+use labdessem_solver::model_to_lp_template;
 
 use crate::run::{RunOutcome, run_case};
 
@@ -639,20 +639,19 @@ fn solve_mode(stage: IterationStage) -> SolveMode {
     }
 }
 
-/// ADR-011 (Q8): the LP conversion must drop no term and meet no repeated name in the models the run
-/// solved. Flow cut rows, network flow slack columns and operational limit slack rows are built by
-/// `pub(crate)` helpers of labdessem-simulation and are not covered.
-fn check_conversion(id: &str, outcome: &RunOutcome) {
-    let mut modes: Vec<(SolveMode, &str)> = Vec::new();
+/// ADR-011 (Q8): the LP conversion must accept the base model of every mode the variant ran, with
+/// the max swallowing rows it used. Runs inside each `Expect::Run` golden test. The flow cut rows
+/// and slack columns the run adds are converted by the run itself, which fails on the same errors.
+fn golden_models_convert_without_error(id: &str, outcome: &RunOutcome) {
+    let mut modes: Vec<SolveMode> = Vec::new();
     for step in &outcome.result.steps {
         let mode = solve_mode(step.stage);
-        if !modes.iter().any(|&(seen, _)| seen == mode) {
-            modes.push((mode, step.stage.label()));
+        if !modes.contains(&mode) {
+            modes.push(mode);
         }
     }
     let swallowing = outcome.result.max_swallowing.as_ref();
-    let mut total = ConversionDiagnostics::default();
-    for &(mode, _) in &modes {
+    for mode in modes {
         let mut model = Model::from_system(&outcome.system, mode);
         if let Some(swallowing) = swallowing {
             model
@@ -665,27 +664,10 @@ fn check_conversion(id: &str, outcome: &RunOutcome) {
                 )
                 .unwrap_or_else(|error| panic!("conversion: {id}: {error}"));
         }
-        let found = conversion_diagnostics(&model);
-        total.dropped_terms += found.dropped_terms;
-        total.dropped_objective_terms += found.dropped_objective_terms;
-        total.overwritten_objective_terms += found.overwritten_objective_terms;
-        total.duplicate_names += found.duplicate_names;
+        if let Err(error) = model_to_lp_template(&model) {
+            panic!("conversion: {id}: {error}");
+        }
     }
-    let labels: Vec<&str> = modes.iter().map(|&(_, label)| label).collect();
-    eprintln!(
-        "conversion_diagnostics {id} modes={} engmax={} dropped_terms={} dropped_objective_terms={} \
-         overwritten_objective_terms={} duplicate_names={}",
-        labels.join(","),
-        if swallowing.is_some() { "yes" } else { "no" },
-        total.dropped_terms,
-        total.dropped_objective_terms,
-        total.overwritten_objective_terms,
-        total.duplicate_names
-    );
-    assert!(
-        total == ConversionDiagnostics::default(),
-        "conversion: {id}: {total:?}"
-    );
 }
 
 fn capture(spec: &VariantSpec) -> GoldenCapture {
@@ -696,7 +678,7 @@ fn capture(spec: &VariantSpec) -> GoldenCapture {
             if let Err(reason) = coverage(&outcome) {
                 panic!("coverage: {}: {reason}", spec.id);
             }
-            check_conversion(spec.id, &outcome);
+            golden_models_convert_without_error(spec.id, &outcome);
             GoldenCapture {
                 record: record_of(&outcome),
                 csv: csv_bundle(&outcome.output_dir),

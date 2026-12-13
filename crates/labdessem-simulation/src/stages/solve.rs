@@ -35,7 +35,7 @@ pub(crate) fn solve_model_direct(
     times: &mut PhaseTimes,
 ) -> Result<LpSolution, SolverError> {
     let started_at = Instant::now();
-    let template = model_to_lp_template(model);
+    let template = model_to_lp_template(model)?;
     times.template += started_at.elapsed();
 
     let started_at = Instant::now();

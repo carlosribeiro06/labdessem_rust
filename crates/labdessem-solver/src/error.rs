@@ -73,6 +73,26 @@ pub enum SolverError {
         /// What is wrong with the row.
         kind: UnsupportedRowKind,
     },
+
+    /// A constraint term names a variable that is no column.
+    UnknownVariable {
+        /// Name of the constraint holding the term.
+        constraint: String,
+        /// Name of the variable.
+        name: String,
+    },
+
+    /// An objective term names a variable that is no column.
+    UnknownObjectiveVariable {
+        /// Name of the variable.
+        name: String,
+    },
+
+    /// Two columns share a name.
+    DuplicateVariable {
+        /// The repeated name.
+        name: String,
+    },
 }
 
 impl fmt::Display for SolverError {
@@ -120,6 +140,13 @@ impl fmt::Display for SolverError {
                 row,
                 kind: UnsupportedRowKind::Free,
             } => write!(f, "row {row} has no usable bound (free row)"),
+            Self::UnknownVariable { constraint, name } => {
+                write!(f, "unknown variable '{name}' in constraint '{constraint}'")
+            }
+            Self::UnknownObjectiveVariable { name } => {
+                write!(f, "unknown variable '{name}' in the objective")
+            }
+            Self::DuplicateVariable { name } => write!(f, "two columns share the name '{name}'"),
         }
     }
 }

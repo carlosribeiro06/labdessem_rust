@@ -1,6 +1,6 @@
 //! Model to `LpTemplate` conversion.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use labdessem_model::{
     Model,
@@ -8,22 +8,32 @@ use labdessem_model::{
     variables::{Variable, VariableDomain as ModelVariableDomain},
 };
 
-use crate::{LpTemplate, VariableDomain};
+use crate::{LpTemplate, SolverError, VariableDomain};
 
 /// Convert a `Model` to a pre-assembled `LpTemplate` in CSC format.
 ///
 /// The template is ready to be loaded into a `SolverInterface` implementation.
-pub fn model_to_lp_template(model: &Model) -> LpTemplate {
+///
+/// # Errors
+///
+/// Returns the first of these, checked in this order: [`SolverError::DuplicateVariable`] for two
+/// columns with one name, [`SolverError::UnknownObjectiveVariable`] for an objective term whose
+/// name is no column, and [`SolverError::UnknownVariable`] for a constraint term whose name is no
+/// column.
+pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
     let all_variables = collect_variables(model);
     let num_cols = all_variables.len();
     let num_rows = model.constraints.linear_constraints.len();
 
     // Build name → column index mapping
-    let var_name_to_col: HashMap<&str, usize> = all_variables
-        .iter()
-        .enumerate()
-        .map(|(idx, var)| (var.name.as_str(), idx))
-        .collect();
+    let mut var_name_to_col: HashMap<&str, usize> = HashMap::with_capacity(num_cols);
+    for (idx, var) in all_variables.iter().enumerate() {
+        if var_name_to_col.insert(var.name.as_str(), idx).is_some() {
+            return Err(SolverError::DuplicateVariable {
+                name: var.name.clone(),
+            });
+        }
+    }
 
     // Build column bounds and domains
     let mut col_lower = Vec::with_capacity(num_cols);
@@ -48,9 +58,12 @@ pub fn model_to_lp_template(model: &Model) -> LpTemplate {
 
     // Fill objective coefficients
     for term in &model.objective.terms {
-        if let Some(&col) = var_name_to_col.get(term.variable.as_str()) {
-            objective[col] = term.coefficient;
-        }
+        let Some(&col) = var_name_to_col.get(term.variable.as_str()) else {
+            return Err(SolverError::UnknownObjectiveVariable {
+                name: term.variable.clone(),
+            });
+        };
+        objective[col] = term.coefficient;
     }
 
     // Build row bounds from constraints
@@ -72,9 +85,13 @@ pub fn model_to_lp_template(model: &Model) -> LpTemplate {
 
     for (row_idx, constraint) in model.constraints.linear_constraints.iter().enumerate() {
         for term in &constraint.terms {
-            if let Some(&col_idx) = var_name_to_col.get(term.variable.as_str()) {
-                coo_entries.push((row_idx, col_idx, term.coefficient));
-            }
+            let Some(&col_idx) = var_name_to_col.get(term.variable.as_str()) else {
+                return Err(SolverError::UnknownVariable {
+                    constraint: constraint.name.clone(),
+                    name: term.variable.clone(),
+                });
+            };
+            coo_entries.push((row_idx, col_idx, term.coefficient));
         }
     }
 
@@ -119,7 +136,7 @@ pub fn model_to_lp_template(model: &Model) -> LpTemplate {
         }
     }
 
-    LpTemplate {
+    Ok(LpTemplate {
         num_cols,
         num_rows,
         num_nz,
@@ -132,7 +149,7 @@ pub fn model_to_lp_template(model: &Model) -> LpTemplate {
         row_lower,
         row_upper,
         col_domains,
-    }
+    })
 }
 
 fn collect_variables(model: &Model) -> Vec<&Variable> {
@@ -157,49 +174,6 @@ fn collect_variables(model: &Model) -> Vec<&Variable> {
     all
 }
 
-/// Silent behaviours of [`model_to_lp_template`], counted without changing it (ADR-011, Q8).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ConversionDiagnostics {
-    /// Constraint terms whose variable name is no column: left out of the matrix.
-    pub dropped_terms: usize,
-    /// Objective terms whose variable name is no column: left out of the objective.
-    pub dropped_objective_terms: usize,
-    /// Objective terms for a column that already had one: the earlier coefficient is overwritten.
-    pub overwritten_objective_terms: usize,
-    /// Variables whose name repeats an earlier variable's: every term goes to the last of them.
-    pub duplicate_names: usize,
-}
-
-pub fn conversion_diagnostics(model: &Model) -> ConversionDiagnostics {
-    let mut diagnostics = ConversionDiagnostics::default();
-
-    let mut names: HashSet<&str> = HashSet::new();
-    for variable in collect_variables(model) {
-        if !names.insert(variable.name.as_str()) {
-            diagnostics.duplicate_names += 1;
-        }
-    }
-
-    let mut objective_names: HashSet<&str> = HashSet::new();
-    for term in &model.objective.terms {
-        if !names.contains(term.variable.as_str()) {
-            diagnostics.dropped_objective_terms += 1;
-        } else if !objective_names.insert(term.variable.as_str()) {
-            diagnostics.overwritten_objective_terms += 1;
-        }
-    }
-
-    for constraint in &model.constraints.linear_constraints {
-        for term in &constraint.terms {
-            if !names.contains(term.variable.as_str()) {
-                diagnostics.dropped_terms += 1;
-            }
-        }
-    }
-
-    diagnostics
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -216,10 +190,9 @@ mod tests {
 
     #[test]
     fn model_to_template_validates() {
-        let system = read_study_from_path(examples_24barras_path()).expect("should read case");
-        let model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let model = lp_model_24barras();
 
-        let template = model_to_lp_template(&model);
+        let template = model_to_lp_template(&model).expect("should convert");
 
         assert!(
             template.validate().is_ok(),
@@ -230,10 +203,9 @@ mod tests {
 
     #[test]
     fn model_to_template_dimensions() {
-        let system = read_study_from_path(examples_24barras_path()).expect("should read case");
-        let model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let model = lp_model_24barras();
 
-        let template = model_to_lp_template(&model);
+        let template = model_to_lp_template(&model).expect("should convert");
 
         assert!(template.num_cols > 0, "should have columns");
         assert!(template.num_rows > 0, "should have rows");
@@ -245,79 +217,107 @@ mod tests {
         Model::from_system(&system, SolveMode::LinearProgramming)
     }
 
-    #[test]
-    fn conversion_diagnostics_are_zero_for_24barras() {
-        let model = lp_model_24barras();
+    fn unknown_constraint_term() -> LinearTerm {
+        LinearTerm {
+            variable: "nao_existe".to_owned(),
+            coefficient: 1.0,
+        }
+    }
 
-        assert_eq!(
-            conversion_diagnostics(&model),
-            ConversionDiagnostics::default()
-        );
+    fn unknown_objective_term() -> ObjectiveTerm {
+        ObjectiveTerm {
+            variable: "nao_existe".to_owned(),
+            coefficient: 1.0,
+        }
+    }
+
+    fn push_duplicate_column(model: &mut Model, thermal_idx: usize) -> String {
+        let copy = model.variables.thermal_generation[thermal_idx].clone();
+        let name = copy.name.clone();
+        model.variables.network_flow_slack.push(copy);
+        name
     }
 
     #[test]
-    fn conversion_diagnostics_count_an_unknown_constraint_term() {
+    fn unknown_constraint_term_is_typed_error() {
         let mut model = lp_model_24barras();
         model.constraints.linear_constraints[0]
             .terms
-            .push(LinearTerm {
-                variable: "no_such_variable".to_owned(),
-                coefficient: 1.0,
-            });
+            .push(unknown_constraint_term());
+        let first_row = model.constraints.linear_constraints[0].name.clone();
 
+        let error = model_to_lp_template(&model).expect_err("unknown term must fail");
+
+        assert!(
+            matches!(
+                &error,
+                SolverError::UnknownVariable { constraint, name }
+                    if *constraint == first_row && name == "nao_existe"
+            ),
+            "{error:?}"
+        );
         assert_eq!(
-            conversion_diagnostics(&model),
-            ConversionDiagnostics {
-                dropped_terms: 1,
-                ..ConversionDiagnostics::default()
-            }
+            error.to_string(),
+            format!("unknown variable 'nao_existe' in constraint '{first_row}'")
         );
     }
 
     #[test]
-    fn conversion_diagnostics_count_an_unknown_objective_term() {
+    fn duplicate_column_name_is_typed_error() {
         let mut model = lp_model_24barras();
-        model.objective.terms.push(ObjectiveTerm {
-            variable: "no_such_variable".to_owned(),
-            coefficient: 1.0,
-        });
+        let copied = push_duplicate_column(&mut model, 0);
 
+        let error = model_to_lp_template(&model).expect_err("repeated name must fail");
+
+        assert!(
+            matches!(&error, SolverError::DuplicateVariable { name } if *name == copied),
+            "{error:?}"
+        );
         assert_eq!(
-            conversion_diagnostics(&model),
-            ConversionDiagnostics {
-                dropped_objective_terms: 1,
-                ..ConversionDiagnostics::default()
-            }
+            error.to_string(),
+            format!("two columns share the name '{copied}'")
         );
     }
 
     #[test]
-    fn conversion_diagnostics_count_a_repeated_objective_term() {
+    fn unknown_objective_term_is_typed_error() {
         let mut model = lp_model_24barras();
-        let first = model.objective.terms[0].clone();
-        model.objective.terms.push(first);
+        model.objective.terms.push(unknown_objective_term());
 
+        let error = model_to_lp_template(&model).expect_err("unknown term must fail");
+
+        assert!(
+            matches!(
+                &error,
+                SolverError::UnknownObjectiveVariable { name } if name == "nao_existe"
+            ),
+            "{error:?}"
+        );
         assert_eq!(
-            conversion_diagnostics(&model),
-            ConversionDiagnostics {
-                overwritten_objective_terms: 1,
-                ..ConversionDiagnostics::default()
-            }
+            error.to_string(),
+            "unknown variable 'nao_existe' in the objective"
         );
     }
 
     #[test]
-    fn conversion_diagnostics_count_a_duplicate_variable_name() {
+    fn conversion_checks_duplicates_then_objective_then_constraints() {
         let mut model = lp_model_24barras();
-        let copy = model.variables.thermal_generation[0].clone();
-        model.variables.thermal_generation.push(copy);
+        model.constraints.linear_constraints[0]
+            .terms
+            .push(unknown_constraint_term());
+        model.objective.terms.push(unknown_objective_term());
 
-        assert_eq!(
-            conversion_diagnostics(&model),
-            ConversionDiagnostics {
-                duplicate_names: 1,
-                ..ConversionDiagnostics::default()
-            }
+        let error = model_to_lp_template(&model).expect_err("objective term must fail");
+        assert!(
+            matches!(&error, SolverError::UnknownObjectiveVariable { .. }),
+            "{error:?}"
+        );
+
+        let copied = push_duplicate_column(&mut model, 1);
+        let error = model_to_lp_template(&model).expect_err("repeated name must fail");
+        assert!(
+            matches!(&error, SolverError::DuplicateVariable { name } if *name == copied),
+            "{error:?}"
         );
     }
 }
