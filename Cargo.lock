@@ -653,16 +653,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
-name = "good_lp"
-version = "1.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c071f15f0c38eb6445a8100660c5806f4c597b611f24442de1b31b87d41da5c"
-dependencies = [
- "fnv",
- "highs",
-]
-
-[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -847,7 +837,8 @@ name = "labdessem-solver"
 version = "0.13.0"
 dependencies = [
  "dhat",
- "good_lp",
+ "fnv",
+ "highs",
  "labdessem-io",
  "labdessem-model",
 ]

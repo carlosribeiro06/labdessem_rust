@@ -11,9 +11,12 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 86956, measured by ticket-049a
-/// (97906 by ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753
-/// by ticket-038).
+/// Heap blocks the whole run allocates, exactly, with no slack: 29023, measured by ticket-051b
+/// (86956 by ticket-049a, 97906 by ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by
+/// ticket-041, 166753 by ticket-038).
+/// Ticket-051b hands each problem to `HiGHS` through the `highs` crate instead of building an
+/// expression map per term and per row; the 57933-block drop is the measured total of the swap, not
+/// split between its parts.
 /// Ticket-049a removed the stored `name` of every `Variable` and `LinearConstraint`, so the model
 /// builders and `add_flow_cuts` no longer build those `String`s; the 10950-block drop is the
 /// measured total, not split between the builders.
@@ -31,8 +34,8 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `compute_cmb_cmo_data` no longer builds an `Indexing`: the 11-block drop is that call, which
 /// allocates 11 blocks on this case (measured on its own).
 ///
-/// The ceiling is not zero because `good_lp`'s `HighsSolver` rebuilds the problem on every `solve`
-/// and allocates while doing so (ticket-028, ADR-007). The labdessem kernels are pinned to zero
+/// The ceiling is not zero because `HighsSolver` rebuilds the HiGHS problem on every `solve`
+/// (ticket-051b) and allocates while doing so (ticket-028, ADR-007). The labdessem kernels are pinned to zero
 /// elsewhere (ticket-025, ticket-037); this ceiling catches a regression anywhere else in the run.
 ///
 /// Ratchet: a ticket that changes the count updates this constant in the same commit, to the value
@@ -45,7 +48,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// in other profiles, and the constant must not be set from one.
 ///
 /// Review trigger: ticket-056 replaces this ceiling with zero once the backend keeps a resident model.
-const ALLOC_BLOCK_CEILING: u64 = 86_956;
+const ALLOC_BLOCK_CEILING: u64 = 29_023;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

@@ -1,11 +1,9 @@
-//! `HiGHS` solver backend via `good_lp`.
+//! `HiGHS` solver backend via the `highs` crate.
 
 use std::time::Instant;
 
-use good_lp::{
-    DualValues, Expression, ProblemVariables, Solution, SolutionWithDual, SolverModel, Variable,
-    constraint, default_solver, variable,
-};
+use fnv::{FnvBuildHasher, FnvHashMap};
+use highs::{Col, HighsModelStatus, HighsSolutionStatus, RowProblem, Sense};
 
 use super::row_storage::RowStorage;
 use crate::{
@@ -13,10 +11,7 @@ use crate::{
     SolverInterface, SolverStatistics, UnsupportedRowKind, VariableDomain,
 };
 
-/// Constraint reference returned by `good_lp` for dual extraction.
-type ConstraintRef = good_lp::constraint::ConstraintReference;
-
-/// The `good_lp` constraint a row's bounds map to, with its right-hand side.
+/// The `HiGHS` row a row's bounds map to, with its right-hand side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum RowSense {
     Equal(f64),
@@ -24,7 +19,7 @@ enum RowSense {
     GreaterEqual(f64),
 }
 
-/// Maps row `row`'s bounds to a single `good_lp` constraint.
+/// Maps row `row`'s bounds to a single `HiGHS` row.
 ///
 /// A range row would need two constraints and a free row none, either of which breaks the
 /// one-to-one addressing of rows and duals (ADR-012), so both are rejected.
@@ -50,15 +45,23 @@ fn classify_row(row: usize, lower: f64, upper: f64) -> Result<RowSense, SolverEr
     }
 }
 
-/// `HiGHS` solver implementation via `good_lp`.
+/// The error for a `HiGHS` model status that the backend does not map to a typed variant.
+fn unexpected_status(name: &str) -> SolverError {
+    SolverError::InternalError {
+        message: format!("An unexpected error occurred while running the optimizer: {name}."),
+        error_code: None,
+    }
+}
+
+/// `HiGHS` solver implementation via the `highs` crate.
 ///
 /// Maintains internal buffers for zero-copy solution access through `SolutionView`.
 ///
 /// # Cost model
 ///
-/// This backend keeps no resident `HiGHS` model: `good_lp` consumes the problem when it solves,
-/// so the problem is rebuilt on every solve from a copy of the LP that the backend owns. It makes
-/// no warm-start claim and its patch methods are not patches of a resident model.
+/// This backend keeps no resident `HiGHS` model: the `highs` crate consumes the model when it
+/// solves, so the `HiGHS` problem is rebuilt on every solve from a copy of the LP that the backend
+/// owns. It makes no warm-start claim and its patch methods are not patches of a resident model.
 ///
 /// - `load_model` writes the LP into the backend's copy (bounds, objective, column domains and a
 ///   row-wise copy of the matrix) and `add_rows` appends rows to it.
@@ -67,21 +70,21 @@ fn classify_row(row: usize, lower: f64, upper: f64) -> Result<RowSense, SolverEr
 /// - A basis passed to `solve` is not used: the basis is ignored. `get_basis` returns a
 ///   placeholder (every column `Lower`, every row `Basic`), not the basis of the last solve.
 /// - Duals follow the `SolverInterface` convention (ADR-002, see `SolutionView::dual`): `solve`
-///   negates the `HiGHS` dual of every `>=` row, which `good_lp` stores as `-expr <= -rhs`. A
-///   model with a binary column is solved as a MILP and publishes zero duals.
+///   negates the `HiGHS` dual of every `>=` row, which the backend hands to `HiGHS` as
+///   `-expr <= -rhs`. A model with a binary column is solved as a MILP and publishes zero duals.
 /// - A range row (two finite, different bounds) or a free row (no finite bound) is rejected with
 ///   [`SolverError::UnsupportedRow`] by `load_model` and `add_rows`, and by `solve` when
 ///   `set_row_bounds` turned a row into one.
 pub struct HighsSolver {
-    /// `good_lp` variables (rebuilt on `load_model`)
-    variables: Vec<Variable>,
+    /// Column handles of the `HiGHS` problem being built (rebuilt on every solve)
+    columns: Vec<Col>,
 
-    /// Constraint references for dual extraction
-    constraints: Vec<ConstraintRef>,
-
-    /// Aligned with `constraints`: `good_lp` stores a `>=` row as `-expr <= -rhs`, so the
+    /// Aligned with the rows: a `>=` row is handed to `HiGHS` as `-expr <= -rhs`, so the
     /// `HiGHS` dual of that row has the opposite sign and is negated on extraction
     row_dual_negated: Vec<bool>,
+
+    /// Column indices in the order the published objective is summed (set by `load_model`)
+    objective_order: Vec<usize>,
 
     /// Current column count
     num_cols: usize,
@@ -140,9 +143,9 @@ impl HighsSolver {
     /// Returns an error if solver initialization fails (unlikely).
     pub fn new() -> Result<Self, SolverError> {
         Ok(Self {
-            variables: Vec::new(),
-            constraints: Vec::new(),
+            columns: Vec::new(),
             row_dual_negated: Vec::new(),
+            objective_order: Vec::new(),
             num_cols: 0,
             num_rows: 0,
             template_cache: None,
@@ -158,7 +161,16 @@ impl HighsSolver {
         })
     }
 
-    /// Builds and solves the `good_lp` problem from cached template.
+    /// Builds the `HiGHS` problem from the cached template and solves it.
+    ///
+    /// The problem reaches `HiGHS` in the form that produced the golden captures, because these
+    /// details change result bits (`performance.md` section 5):
+    /// - the objective of a column is `0.0 + c`, so a `-0.0` becomes `0.0`;
+    /// - the terms of a row on the same column are summed in storage order, starting at `0.0`;
+    /// - the upper bound of a `<=` or `==` row with right-hand side `u` is `-(0.0 - u)`, so a zero
+    ///   is `-0.0`;
+    /// - a `>=` row with right-hand side `l` is `-expr <= -l`, with coefficients `0.0 - m`;
+    /// - the published objective is summed in `objective_order`.
     fn build_and_solve(&mut self, use_binary: bool) -> Result<(), SolverError> {
         let cache = self
             .template_cache
@@ -168,132 +180,138 @@ impl HighsSolver {
                 error_code: None,
             })?;
 
+        // 0 is left unset so HiGHS keeps its automatic default.
+        let threads = match self.profile.threads {
+            0 => None,
+            count => Some(
+                i32::try_from(count).map_err(|_| SolverError::InternalError {
+                    message: format!("threads {count} does not fit the HiGHS int option"),
+                    error_code: None,
+                })?,
+            ),
+        };
+
         let start = Instant::now();
 
-        // Build variables
-        let mut problem_vars = ProblemVariables::new();
-        self.variables.clear();
-
+        let mut problem = RowProblem::new();
+        self.columns.clear();
         for col in 0..cache.num_cols {
-            let lb = cache.col_lower[col];
-            let ub = cache.col_upper[col];
             let is_binary = use_binary && cache.col_domains[col] == VariableDomain::Binary;
-
-            let var = if is_binary {
-                problem_vars.add(variable().binary())
+            let (lower, upper) = if is_binary {
+                (0.0, 1.0)
             } else {
-                problem_vars.add(variable().min(lb).max(ub))
+                (cache.col_lower[col], cache.col_upper[col])
             };
-            self.variables.push(var);
+            self.columns.push(problem.add_column_with_integrality(
+                0.0 + cache.objective[col],
+                lower..upper,
+                is_binary,
+            ));
         }
 
-        // Build objective
-        let objective: Expression = cache
-            .objective
-            .iter()
-            .zip(&self.variables)
-            .map(|(&coef, &var)| coef * var)
-            .sum();
-
-        let mut problem = problem_vars.minimise(objective).using(default_solver);
-        // 0 is left unset so HiGHS keeps its automatic default.
-        if self.profile.threads != 0 {
-            problem = problem.set_threads(self.profile.threads);
-        }
-
-        // Build constraints from the row-wise copy of the matrix
-        self.constraints.clear();
+        // Build rows from the row-wise copy of the matrix
         self.row_dual_negated.clear();
         for row in 0..cache.num_rows {
             let sense = classify_row(row, cache.row_lower[row], cache.row_upper[row])?;
+            let negate = matches!(sense, RowSense::GreaterEqual(_));
 
             let (cols, vals) = self.rows.row(row);
-            let expr: Expression = cols
-                .iter()
-                .zip(vals)
-                .map(|(&col, &coef)| coef * self.variables[col])
-                .sum();
+            let columns = &self.columns;
+            let mut next = 0;
+            let terms = std::iter::from_fn(|| {
+                let col = *cols.get(next)?;
+                let mut sum = 0.0 + vals[next];
+                next += 1;
+                while cols.get(next) == Some(&col) {
+                    sum += vals[next];
+                    next += 1;
+                }
+                Some((columns[col], if negate { 0.0 - sum } else { sum }))
+            });
 
-            let constraint_ref = match sense {
-                RowSense::Equal(rhs) => problem.add_constraint(constraint!(expr == rhs)),
-                RowSense::LessEqual(rhs) => problem.add_constraint(constraint!(expr <= rhs)),
-                RowSense::GreaterEqual(rhs) => problem.add_constraint(constraint!(expr >= rhs)),
-            };
-
-            self.constraints.push(constraint_ref);
-            self.row_dual_negated
-                .push(matches!(sense, RowSense::GreaterEqual(_)));
+            match sense {
+                RowSense::Equal(rhs) => {
+                    let value = -(0.0 - rhs);
+                    problem.add_row(value..=value, terms);
+                }
+                RowSense::LessEqual(rhs) => problem.add_row(..=-(0.0 - rhs), terms),
+                RowSense::GreaterEqual(rhs) => problem.add_row(..=-rhs, terms),
+            }
+            self.row_dual_negated.push(negate);
         }
-        debug_assert_eq!(self.constraints.len(), cache.num_rows);
 
-        // Solve
-        let solve_result = problem.solve();
+        let mut model = problem.optimise(Sense::Minimise);
+        if let Some(threads) = threads {
+            model.set_option("threads", threads);
+        }
+        let solved = model.solve();
+
+        let outcome = match solved.status() {
+            HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
+                Err(SolverError::Infeasible)
+            }
+            HighsModelStatus::Unbounded => Err(SolverError::Unbounded),
+            HighsModelStatus::NotSet => Err(unexpected_status("NotSet")),
+            HighsModelStatus::LoadError => Err(unexpected_status("LoadError")),
+            HighsModelStatus::ModelError => Err(unexpected_status("ModelError")),
+            HighsModelStatus::PresolveError => Err(unexpected_status("PresolveError")),
+            HighsModelStatus::SolveError => Err(unexpected_status("SolveError")),
+            HighsModelStatus::PostsolveError => Err(unexpected_status("PostsolveError")),
+            HighsModelStatus::ModelEmpty => Err(unexpected_status("ModelEmpty")),
+            HighsModelStatus::ReachedTimeLimit
+            | HighsModelStatus::ReachedSolutionLimit
+            | HighsModelStatus::ReachedInterrupt
+            | HighsModelStatus::ReachedIterationLimit
+            | HighsModelStatus::ReachedMemoryLimit
+            | HighsModelStatus::Optimal
+            | HighsModelStatus::ObjectiveBound
+            | HighsModelStatus::ObjectiveTarget => {
+                if solved.primal_solution_status() == HighsSolutionStatus::Feasible {
+                    Ok(solved.get_solution())
+                } else {
+                    Err(unexpected_status("NoSolutionFound"))
+                }
+            }
+            _ => Err(unexpected_status("Unknown")),
+        };
 
         let elapsed = start.elapsed().as_secs_f64();
         self.last_solve_time = elapsed;
         self.statistics.total_solve_time_seconds += elapsed;
 
-        match solve_result {
-            Ok(mut solution) => {
-                // Extract primal values
-                for (i, &var) in self.variables.iter().enumerate() {
-                    self.primal_buffer[i] = solution.value(var);
-                }
+        let solution = outcome.inspect_err(|_| self.statistics.failure_count += 1)?;
 
-                // Compute objective
-                let obj_expr: Expression = cache
-                    .objective
-                    .iter()
-                    .zip(&self.variables)
-                    .map(|(&coef, &var)| coef * var)
-                    .sum();
-                self.last_objective = solution.eval(obj_expr);
+        self.primal_buffer.copy_from_slice(solution.columns());
 
-                // Extract dual values (only for LP, not MILP)
-                if use_binary {
-                    // No duals for MILP
-                    self.dual_buffer.fill(0.0);
-                } else {
-                    let dual_values = solution.compute_dual();
-                    for (i, constraint_ref) in self.constraints.iter().enumerate() {
-                        if i < self.dual_buffer.len() {
-                            let dual = dual_values.dual(constraint_ref.clone());
-                            self.dual_buffer[i] = if self.row_dual_negated[i] {
-                                -dual
-                            } else {
-                                dual
-                            };
-                        }
-                    }
-                }
+        debug_assert_eq!(self.objective_order.len(), cache.num_cols);
+        self.last_objective = 0.0
+            + self
+                .objective_order
+                .iter()
+                .map(|&col| (0.0 + cache.objective[col]) * solution.columns()[col])
+                .sum::<f64>();
 
-                // Reduced costs not directly available from good_lp, fill with zeros
-                self.reduced_cost_buffer.fill(0.0);
-
-                // Iterations not directly available, estimate as 0
-                self.last_iterations = 0;
-                self.statistics.success_count += 1;
-                self.statistics.first_try_successes += 1;
-
-                Ok(())
-            }
-            Err(error) => {
-                self.statistics.failure_count += 1;
-
-                let msg = error.to_string();
-                let msg_lower = msg.to_lowercase();
-                if msg_lower.contains("infeasible") {
-                    Err(SolverError::Infeasible)
-                } else if msg_lower.contains("unbounded") {
-                    Err(SolverError::Unbounded)
-                } else {
-                    Err(SolverError::InternalError {
-                        message: msg,
-                        error_code: None,
-                    })
-                }
+        // Extract dual values (only for LP, not MILP)
+        if use_binary {
+            self.dual_buffer.fill(0.0);
+        } else {
+            for ((slot, &dual), &negated) in self
+                .dual_buffer
+                .iter_mut()
+                .zip(solution.dual_rows())
+                .zip(&self.row_dual_negated)
+            {
+                *slot = if negated { -dual } else { dual };
             }
         }
+
+        // The backend does not read reduced costs or iterations from HiGHS: zeros.
+        self.reduced_cost_buffer.fill(0.0);
+        self.last_iterations = 0;
+        self.statistics.success_count += 1;
+        self.statistics.first_try_successes += 1;
+
+        Ok(())
     }
 }
 
@@ -337,6 +355,19 @@ impl SolverInterface for HighsSolver {
 
         self.num_cols = num_cols;
         self.num_rows = num_rows;
+
+        // The order depends only on `num_cols`: the iteration order of an `FnvHashMap` created
+        // with that capacity and given the keys `0..num_cols` in order. It is part of the result
+        // contract (`performance.md` section 5), so it is not replaced by column order.
+        if self.objective_order.len() != num_cols {
+            let mut keys: FnvHashMap<usize, ()> =
+                FnvHashMap::with_capacity_and_hasher(num_cols, FnvBuildHasher::default());
+            for col in 0..num_cols {
+                keys.insert(col, ());
+            }
+            self.objective_order.clear();
+            self.objective_order.extend(keys.keys().copied());
+        }
 
         self.rows
             .load_from_csc(num_rows, &col_starts, &row_indices, &values);
@@ -412,7 +443,7 @@ impl SolverInterface for HighsSolver {
         }
     }
 
-    /// Rebuilds the `good_lp` problem from the backend's copy of the LP and solves it.
+    /// Rebuilds the `HiGHS` problem from the backend's copy of the LP and solves it.
     ///
     /// `basis` is not used: the basis is ignored. A `Some` still counts in
     /// [`SolverStatistics::basis_offered`].
@@ -444,7 +475,7 @@ impl SolverInterface for HighsSolver {
     fn get_basis(&mut self, out: &mut Basis) {
         out.resize(self.num_cols, self.num_rows);
 
-        // good_lp doesn't expose basis extraction
+        // The backend keeps no resident model to read a basis from
         // Fill with Lower status as placeholder
         out.col_status.fill(BasisStatus::Lower);
         out.row_status.fill(BasisStatus::Basic);
@@ -459,8 +490,8 @@ impl SolverInterface for HighsSolver {
     }
 
     fn solver_name_version(&self) -> String {
-        // good_lp doesn't expose HiGHS version
-        "HiGHS (via good_lp)".to_string()
+        // The `highs` crate does not expose the HiGHS version
+        "HiGHS (via highs crate)".to_string()
     }
 }
 

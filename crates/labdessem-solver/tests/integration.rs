@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use labdessem_solver::{
-    Basis, HighsProfile, HighsSolver, LpTemplate, RowBatch, SolverInterface, VariableDomain,
+    Basis, HighsProfile, HighsSolver, LpTemplate, RowBatch, SolverError, SolverInterface,
+    VariableDomain,
 };
 
 fn simple_bounded_lp() -> LpTemplate {
@@ -400,11 +401,8 @@ fn profile_threads_reach_highs() {
 }
 
 #[test]
-#[should_panic(expected = "An error was encountered in HiGHS")]
-fn profile_threads_above_i32_max_panic() {
-    // `good_lp` passes `threads` to HiGHS as an `i32`, so 2^31 wraps to a negative
-    // value; HiGHS rejects it as out of range and the `highs` crate panics while
-    // setting the option, before HiGHS creates any thread.
+fn profile_threads_above_i32_max_returns_error() {
+    // HiGHS takes `threads` as an `i32`: the count is checked before any HiGHS call.
     let mut solver = HighsSolver::new().expect("should create solver");
     solver
         .load_model(simple_bounded_lp())
@@ -413,7 +411,16 @@ fn profile_threads_above_i32_max_panic() {
         threads: 1 << 31,
         ..HighsProfile::default()
     });
-    let _ = solver.solve(None);
+    let error = solver
+        .solve(None)
+        .expect_err("a thread count above i32::MAX must be rejected");
+    assert!(
+        matches!(
+            &error,
+            SolverError::InternalError { message, error_code: None } if message.contains("threads")
+        ),
+        "expected InternalError mentioning threads, got {error:?}"
+    );
 }
 
 #[test]
