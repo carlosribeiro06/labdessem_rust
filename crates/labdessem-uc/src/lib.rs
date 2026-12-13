@@ -4,4 +4,7 @@ pub mod hydro;
 pub mod thermal;
 pub mod types;
 
-pub use types::{CommitmentDomain, ConstraintSense, UcConstraint, UcTerm, UcVariable};
+pub use types::{
+    CommitmentDomain, ConstraintSense, UcConstraint, UcRowKind, UcRowRef, UcTerm, UcVarFamily,
+    UcVarRef, UcVariable,
+};

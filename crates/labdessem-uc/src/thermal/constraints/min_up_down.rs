@@ -1,6 +1,6 @@
 //! Minimum up/down time and initial state fixing constraints.
 
-use crate::types::{UcConstraint, UcTerm, UcVariable};
+use crate::types::{UcConstraint, UcRowKind, UcRowRef, UcTerm, UcVarFamily, UcVarRef};
 
 pub struct ThermalUnitMinUpDownInfo<'a> {
     pub plant_name: &'a str,
@@ -14,13 +14,8 @@ pub struct ThermalUnitMinUpDownInfo<'a> {
 #[must_use]
 pub fn build_initial_state_fixing_constraints(
     units: &[ThermalUnitMinUpDownInfo<'_>],
-    commitment_vars: &[UcVariable],
     horizon: usize,
 ) -> Vec<UcConstraint> {
-    if commitment_vars.is_empty() {
-        return Vec::new();
-    }
-
     let mut constraints = Vec::new();
 
     for (unit_idx, unit) in units.iter().enumerate() {
@@ -38,30 +33,36 @@ pub fn build_initial_state_fixing_constraints(
 
         for period in 0..remaining_on.min(horizon) {
             let var_idx = unit_idx * horizon + period;
-            let on_var = &commitment_vars[var_idx];
             constraints.push(UcConstraint::equal(
+                UcRowRef::new(UcRowKind::ThermalInitialOnFix, unit_idx, period),
                 format!(
                     "thermal_initial_on_fix[p={},u={},t={}]",
                     unit.plant_name,
                     unit.unit_name,
                     period + 1
                 ),
-                vec![UcTerm::new(&on_var.name, 1.0)],
+                vec![UcTerm::new(
+                    UcVarRef::new(UcVarFamily::ThermalCommitment, var_idx),
+                    1.0,
+                )],
                 1.0,
             ));
         }
 
         for period in 0..remaining_off.min(horizon) {
             let var_idx = unit_idx * horizon + period;
-            let on_var = &commitment_vars[var_idx];
             constraints.push(UcConstraint::equal(
+                UcRowRef::new(UcRowKind::ThermalInitialOffFix, unit_idx, period),
                 format!(
                     "thermal_initial_off_fix[p={},u={},t={}]",
                     unit.plant_name,
                     unit.unit_name,
                     period + 1
                 ),
-                vec![UcTerm::new(&on_var.name, 1.0)],
+                vec![UcTerm::new(
+                    UcVarRef::new(UcVarFamily::ThermalCommitment, var_idx),
+                    1.0,
+                )],
                 0.0,
             ));
         }
@@ -73,13 +74,8 @@ pub fn build_initial_state_fixing_constraints(
 #[must_use]
 pub fn build_min_up_time_constraints(
     units: &[ThermalUnitMinUpDownInfo<'_>],
-    commitment_vars: &[UcVariable],
     horizon: usize,
 ) -> Vec<UcConstraint> {
-    if commitment_vars.is_empty() {
-        return Vec::new();
-    }
-
     let mut constraints = Vec::new();
 
     for (unit_idx, unit) in units.iter().enumerate() {
@@ -91,13 +87,13 @@ pub fn build_min_up_time_constraints(
             let mut terms: Vec<UcTerm> = (period..(period + min_up_window))
                 .map(|ts| {
                     let var_idx = unit_idx * horizon + ts;
-                    UcTerm::new(&commitment_vars[var_idx].name, 1.0)
+                    UcTerm::new(UcVarRef::new(UcVarFamily::ThermalCommitment, var_idx), 1.0)
                 })
                 .collect();
 
             let current_var_idx = unit_idx * horizon + period;
             terms.push(UcTerm::new(
-                &commitment_vars[current_var_idx].name,
+                UcVarRef::new(UcVarFamily::ThermalCommitment, current_var_idx),
                 -(min_up_window as f64),
             ));
 
@@ -106,13 +102,14 @@ pub fn build_min_up_time_constraints(
             } else {
                 let prev_var_idx = unit_idx * horizon + period - 1;
                 terms.push(UcTerm::new(
-                    &commitment_vars[prev_var_idx].name,
+                    UcVarRef::new(UcVarFamily::ThermalCommitment, prev_var_idx),
                     min_up_window as f64,
                 ));
                 0.0
             };
 
             constraints.push(UcConstraint::geq(
+                UcRowRef::new(UcRowKind::ThermalMinUp, unit_idx, period),
                 format!(
                     "thermal_min_up[p={},u={},t={}]",
                     unit.plant_name,
@@ -131,13 +128,8 @@ pub fn build_min_up_time_constraints(
 #[must_use]
 pub fn build_min_down_time_constraints(
     units: &[ThermalUnitMinUpDownInfo<'_>],
-    commitment_vars: &[UcVariable],
     horizon: usize,
 ) -> Vec<UcConstraint> {
-    if commitment_vars.is_empty() {
-        return Vec::new();
-    }
-
     let mut constraints = Vec::new();
 
     for (unit_idx, unit) in units.iter().enumerate() {
@@ -149,13 +141,13 @@ pub fn build_min_down_time_constraints(
             let mut terms: Vec<UcTerm> = (period..(period + min_down_window))
                 .map(|ts| {
                     let var_idx = unit_idx * horizon + ts;
-                    UcTerm::new(&commitment_vars[var_idx].name, 1.0)
+                    UcTerm::new(UcVarRef::new(UcVarFamily::ThermalCommitment, var_idx), 1.0)
                 })
                 .collect();
 
             let current_var_idx = unit_idx * horizon + period;
             terms.push(UcTerm::new(
-                &commitment_vars[current_var_idx].name,
+                UcVarRef::new(UcVarFamily::ThermalCommitment, current_var_idx),
                 -(min_down_window as f64),
             ));
 
@@ -164,13 +156,14 @@ pub fn build_min_down_time_constraints(
             } else {
                 let prev_var_idx = unit_idx * horizon + period - 1;
                 terms.push(UcTerm::new(
-                    &commitment_vars[prev_var_idx].name,
+                    UcVarRef::new(UcVarFamily::ThermalCommitment, prev_var_idx),
                     min_down_window as f64,
                 ));
                 min_down_window as f64
             };
 
             constraints.push(UcConstraint::leq(
+                UcRowRef::new(UcRowKind::ThermalMinDown, unit_idx, period),
                 format!(
                     "thermal_min_down[p={},u={},t={}]",
                     unit.plant_name,
@@ -189,8 +182,6 @@ pub fn build_min_down_time_constraints(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::thermal::variables::{ThermalUnitInfo, build_thermal_commitment_variables};
-    use crate::types::CommitmentDomain;
 
     fn sample_unit(is_on: bool, time_in_state: usize) -> ThermalUnitMinUpDownInfo<'static> {
         ThermalUnitMinUpDownInfo {
@@ -203,19 +194,16 @@ mod tests {
         }
     }
 
-    fn commitment_vars(horizon: usize) -> Vec<UcVariable> {
-        let units = vec![ThermalUnitInfo {
-            plant_name: "UTE1",
-            unit_name: "UTE1-1",
-        }];
-        build_thermal_commitment_variables(&units, horizon, CommitmentDomain::Binary)
+    fn col(idx: usize, coefficient: f64) -> UcTerm {
+        UcTerm::new(
+            UcVarRef::new(UcVarFamily::ThermalCommitment, idx),
+            coefficient,
+        )
     }
 
     #[test]
     fn initial_fixing_on_remaining() {
-        let units = vec![sample_unit(true, 1)];
-        let vars = commitment_vars(5);
-        let constraints = build_initial_state_fixing_constraints(&units, &vars, 5);
+        let constraints = build_initial_state_fixing_constraints(&[sample_unit(true, 1)], 5);
 
         assert_eq!(constraints.len(), 2);
         assert_eq!(constraints[0].rhs, 1.0);
@@ -224,9 +212,7 @@ mod tests {
 
     #[test]
     fn initial_fixing_off_remaining() {
-        let units = vec![sample_unit(false, 0)];
-        let vars = commitment_vars(5);
-        let constraints = build_initial_state_fixing_constraints(&units, &vars, 5);
+        let constraints = build_initial_state_fixing_constraints(&[sample_unit(false, 0)], 5);
 
         assert_eq!(constraints.len(), 2);
         assert_eq!(constraints[0].rhs, 0.0);
@@ -234,37 +220,76 @@ mod tests {
     }
 
     #[test]
+    fn initial_fixing_references_typed_columns() {
+        let units = [sample_unit(true, 1), sample_unit(false, 0)];
+        let constraints = build_initial_state_fixing_constraints(&units, 4);
+
+        assert_eq!(constraints.len(), 4);
+        let expected = [
+            (UcRowKind::ThermalInitialOnFix, 0, 0, 0, 1.0),
+            (UcRowKind::ThermalInitialOnFix, 0, 1, 1, 1.0),
+            (UcRowKind::ThermalInitialOffFix, 1, 0, 4, 0.0),
+            (UcRowKind::ThermalInitialOffFix, 1, 1, 5, 0.0),
+        ];
+        for (constraint, (kind, unit, period, idx, rhs)) in constraints.iter().zip(expected) {
+            assert_eq!(constraint.row, UcRowRef::new(kind, unit, period));
+            assert_eq!(constraint.terms, vec![col(idx, 1.0)]);
+            assert_eq!(constraint.rhs, rhs);
+        }
+    }
+
+    #[test]
     fn min_up_creates_constraints_for_all_periods() {
-        let units = vec![sample_unit(false, 3)];
-        let vars = commitment_vars(5);
-        let constraints = build_min_up_time_constraints(&units, &vars, 5);
+        let constraints = build_min_up_time_constraints(&[sample_unit(false, 3)], 5);
 
         assert_eq!(constraints.len(), 5);
     }
 
     #[test]
     fn min_down_creates_constraints_for_all_periods() {
-        let units = vec![sample_unit(true, 3)];
-        let vars = commitment_vars(5);
-        let constraints = build_min_down_time_constraints(&units, &vars, 5);
+        let constraints = build_min_down_time_constraints(&[sample_unit(true, 3)], 5);
 
         assert_eq!(constraints.len(), 5);
     }
 
     #[test]
-    fn empty_vars_returns_empty() {
-        let units = vec![sample_unit(false, 0)];
+    fn min_up_references_typed_columns() {
+        let units = [sample_unit(true, 1), sample_unit(false, 0)];
+        let constraints = build_min_up_time_constraints(&units, 4);
+
+        assert_eq!(constraints.len(), 8);
+
+        let first = &constraints[4];
+        assert_eq!(first.row, UcRowRef::new(UcRowKind::ThermalMinUp, 1, 0));
         assert_eq!(
-            build_initial_state_fixing_constraints(&units, &[], 5),
-            [] as [UcConstraint; 0]
+            first.terms,
+            vec![col(4, 1.0), col(5, 1.0), col(6, 1.0), col(4, -3.0)]
         );
+        assert_eq!(first.rhs, 0.0);
+
+        let tail = &constraints[7];
+        assert_eq!(tail.row, UcRowRef::new(UcRowKind::ThermalMinUp, 1, 3));
+        assert_eq!(tail.terms, vec![col(7, 1.0), col(7, -1.0), col(6, 1.0)]);
+    }
+
+    #[test]
+    fn min_down_references_typed_columns() {
+        let units = [sample_unit(true, 1), sample_unit(false, 0)];
+        let constraints = build_min_down_time_constraints(&units, 4);
+
+        assert_eq!(constraints.len(), 8);
+
+        let first = &constraints[4];
+        assert_eq!(first.row, UcRowRef::new(UcRowKind::ThermalMinDown, 1, 0));
+        assert_eq!(first.terms, vec![col(4, 1.0), col(5, 1.0), col(4, -2.0)]);
+        assert_eq!(first.rhs, 2.0);
+
+        let middle = &constraints[6];
+        assert_eq!(middle.row, UcRowRef::new(UcRowKind::ThermalMinDown, 1, 2));
         assert_eq!(
-            build_min_up_time_constraints(&units, &[], 5),
-            [] as [UcConstraint; 0]
+            middle.terms,
+            vec![col(6, 1.0), col(7, 1.0), col(6, -2.0), col(5, 2.0)]
         );
-        assert_eq!(
-            build_min_down_time_constraints(&units, &[], 5),
-            [] as [UcConstraint; 0]
-        );
+        assert_eq!(middle.rhs, 2.0);
     }
 }

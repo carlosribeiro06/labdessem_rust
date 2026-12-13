@@ -13,7 +13,8 @@ mod limits;
 mod thermal;
 mod types;
 
-use crate::variables::Variable;
+use crate::layout::VarFamily;
+use crate::variables::{Variable, Variables};
 
 pub use constraint_set::ConstraintSet;
 pub use demand::{build_demand_balance_constraints, build_interchange_limit_constraints};
@@ -34,7 +35,21 @@ pub(crate) fn term(variable: &Variable, coefficient: f64) -> LinearTerm {
     }
 }
 
-pub(crate) fn uc_constraint_to_linear(uc: labdessem_uc::UcConstraint) -> LinearConstraint {
+fn uc_family(family: labdessem_uc::UcVarFamily) -> VarFamily {
+    match family {
+        labdessem_uc::UcVarFamily::ThermalGeneration => VarFamily::ThermalGeneration,
+        labdessem_uc::UcVarFamily::ThermalCommitment => VarFamily::ThermalCommitment,
+        labdessem_uc::UcVarFamily::ThermalStartup => VarFamily::ThermalStartup,
+        labdessem_uc::UcVarFamily::ThermalShutdown => VarFamily::ThermalShutdown,
+        labdessem_uc::UcVarFamily::HydroGeneration => VarFamily::HydroGeneration,
+        labdessem_uc::UcVarFamily::HydroCommitment => VarFamily::HydroCommitment,
+    }
+}
+
+pub(crate) fn uc_constraint_to_linear(
+    uc: labdessem_uc::UcConstraint,
+    variables: &Variables,
+) -> LinearConstraint {
     let sense = match uc.sense {
         labdessem_uc::ConstraintSense::LessOrEqual => ConstraintSense::LessOrEqual,
         labdessem_uc::ConstraintSense::GreaterOrEqual => ConstraintSense::GreaterOrEqual,
@@ -46,7 +61,11 @@ pub(crate) fn uc_constraint_to_linear(uc: labdessem_uc::UcConstraint) -> LinearC
             .terms
             .into_iter()
             .map(|t| LinearTerm {
-                variable: t.variable,
+                // Rationale: the UC constructors index each family by `unit * horizon + period`
+                // over the unit slice the model built that family from, so the index is in range.
+                variable: variables.family(uc_family(t.var.family))[t.var.idx()]
+                    .name
+                    .clone(),
                 coefficient: t.coefficient,
             })
             .collect(),

@@ -377,26 +377,9 @@ pub fn build_hydro_commitment_channeling_constraints(
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
 
-    if variables.hydro_commitment.is_empty() {
+    if variables.hydro_commitment.is_empty() || variables.hydro_generation.is_empty() {
         return Vec::new();
     }
-
-    let gen_var_names: Vec<_> = variables
-        .hydro_generation
-        .iter()
-        .map(|v| v.name.clone())
-        .collect();
-
-    let commitment_vars: Vec<_> = variables
-        .hydro_commitment
-        .iter()
-        .map(|v| labdessem_uc::UcVariable {
-            name: v.name.clone(),
-            lower_bound: v.lower_bound,
-            upper_bound: v.upper_bound.unwrap_or(1.0),
-            domain: labdessem_uc::CommitmentDomain::Binary,
-        })
-        .collect();
 
     let channeling_infos: Vec<_> = indexing
         .hydro_unit_entries
@@ -415,15 +398,10 @@ pub fn build_hydro_commitment_channeling_constraints(
         })
         .collect();
 
-    labdessem_uc::hydro::build_hydro_channeling_constraints(
-        &channeling_infos,
-        &gen_var_names,
-        &commitment_vars,
-        horizon,
-    )
-    .into_iter()
-    .map(uc_constraint_to_linear)
-    .collect()
+    labdessem_uc::hydro::build_hydro_channeling_constraints(&channeling_infos, horizon)
+        .into_iter()
+        .map(|constraint| uc_constraint_to_linear(constraint, variables))
+        .collect()
 }
 
 /// Build max swallowing (dynamic maximum swallowing) constraints: one row per (plant, period).
