@@ -225,11 +225,11 @@ dependencies are left out).
 | Crate | Depends on |
 |-------|------------|
 | `labdessem-core` | none |
-| `labdessem-uc` | core |
+| `labdessem-uc` | none |
 | `labdessem-network` | core |
 | `labdessem-model` | core, uc |
 | `labdessem-solver` | model |
-| `labdessem-io` | core, model, solver |
+| `labdessem-io` | core, model |
 | `labdessem-simulation` | core, model, network, solver |
 | `labdessem-cli` | core, io, model, network, simulation, solver |
 
@@ -496,13 +496,6 @@ requirement and decision ids of the relocation plan, which is not tracked.
   run-of-river synthesis for `forebay_span <= V_EPS`. 24Barras is not affected.
   The evidence is the same DESSEM review,
   `ticket-029-move-fit-input-assembly-into-model.dessem-review.1.md`.
-- `labdessem-io` declares `labdessem-solver` at
-  `crates/labdessem-io/Cargo.toml:12`, and no non-test code uses it (only the
-  test-only `verify_imports_test.rs` imports it, as unused imports). Cargo's
-  `unused_dependencies` lint warns about it at every build.
-- `labdessem-uc` declares `labdessem-core` at
-  `crates/labdessem-uc/Cargo.toml:11` and uses none of it. The same
-  `unused_dependencies` lint warns about it at every build.
 - `fit_hull_planes` at `crates/labdessem-model/src/production/hull_fit.rs:60`
   is public and `crates/labdessem-model/src/production/mod.rs:32` re-exports it,
   but it returns `HullError` (`crates/labdessem-model/src/hull/mod.rs:19`),

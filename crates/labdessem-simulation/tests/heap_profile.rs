@@ -12,7 +12,7 @@
 //! With `--no-dhat` the `dhat::Alloc` stays installed but no `Profiler` runs: allocations go straight
 //! to the system allocator, with one check per call. The RSS that `/usr/bin/time -v` reports then
 //! belongs to the test binary and the `cargo` process around it. To measure only the binary, run the
-//! executable `target/profiling/deps/heap_profile-*` directly.
+//! executable `target/profiling/build/labdessem-simulation/<hash>/out/heap_profile-<hash>` directly.
 //!
 //! `wall_s` covers reading or generating the case plus the simulation. The dhat profile is written to
 //! `target/tmp/dhat-heap-<case>.json`, which the DHAT viewer opens.
