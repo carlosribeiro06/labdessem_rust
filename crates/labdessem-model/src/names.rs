@@ -1,5 +1,9 @@
 //! Variable naming functions for model construction and result extraction.
 
+use labdessem_core::system::OperationalLimitVariable;
+
+use crate::row_layout::BoundSide;
+
 /// Format period number for display (1-indexed).
 #[inline]
 pub fn display_period(period: usize) -> usize {
@@ -192,9 +196,49 @@ pub fn flow_cut_name(branch_name: &str, period: usize, direction: FlowCutDirecti
     }
 }
 
+// =============================================================================
+// Operational limit names
+// =============================================================================
+
+pub fn operational_limit_variable_label(variable: OperationalLimitVariable) -> &'static str {
+    match variable {
+        OperationalLimitVariable::Generation => "GER",
+        OperationalLimitVariable::Spillage => "VERT",
+        OperationalLimitVariable::Volume => "VOL",
+        OperationalLimitVariable::Defluence => "DEFLU",
+        OperationalLimitVariable::Turbining => "TURB",
+        OperationalLimitVariable::Diversion => "QDES",
+        OperationalLimitVariable::Pumping => "QBOM",
+    }
+}
+
+/// Name of the slack of the operational limit row on `side` of `variable` of `plant_name` in
+/// `period` (0-based): the row name with `operational_limit_slack` in place of `operational_limit`.
+pub fn operational_limit_slack_name(
+    plant_name: &str,
+    variable: OperationalLimitVariable,
+    period: usize,
+    side: BoundSide,
+) -> String {
+    let side = match side {
+        BoundSide::Lower => "lower",
+        BoundSide::Upper => "upper",
+    };
+    format!(
+        "operational_limit_slack_{side}[p={plant_name},var={},t={}]",
+        operational_limit_variable_label(variable),
+        display_period(period)
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        FlowCutDirection, flow_cut_lower_name, flow_cut_name, flow_cut_upper_name,
+        operational_limit_slack_name,
+    };
+    use crate::row_layout::BoundSide;
+    use labdessem_core::system::OperationalLimitVariable;
 
     #[test]
     fn test_flow_cut_upper_name() {
@@ -225,6 +269,28 @@ mod tests {
         assert_eq!(
             flow_cut_name("L001", 5, FlowCutDirection::Lower),
             flow_cut_lower_name("L001", 5)
+        );
+    }
+
+    #[test]
+    fn operational_limit_slack_name_matches_row_suffix() {
+        let generation = OperationalLimitVariable::Generation;
+        assert_eq!(
+            operational_limit_slack_name("TERM-1", generation, 0, BoundSide::Lower),
+            "operational_limit_slack_lower[p=TERM-1,var=GER,t=1]"
+        );
+        assert_eq!(
+            operational_limit_slack_name("TERM-1", generation, 0, BoundSide::Upper),
+            "operational_limit_slack_upper[p=TERM-1,var=GER,t=1]"
+        );
+        assert_eq!(
+            operational_limit_slack_name(
+                "HYDRO-2",
+                OperationalLimitVariable::Volume,
+                3,
+                BoundSide::Upper
+            ),
+            "operational_limit_slack_upper[p=HYDRO-2,var=VOL,t=4]"
         );
     }
 }

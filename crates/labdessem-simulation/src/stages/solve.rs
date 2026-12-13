@@ -265,7 +265,7 @@ pub(crate) fn solve_stage(
             )?;
             add_flow_cuts(&mut model, system, accumulated_cuts, dc_network, relaxed);
             if relaxed {
-                add_operational_limit_slacks(&mut model);
+                add_operational_limit_slacks(&mut model, system);
             }
             Ok(model)
         };
@@ -329,7 +329,7 @@ pub(crate) fn solve_stage(
             ));
             operational_limit_infeasibilities.extend(collect_operational_limit_infeasibilities(
                 system,
-                &relaxed_model.variables,
+                &relaxed_model,
                 &relaxed_summary,
                 stage,
                 iteration,
@@ -434,7 +434,7 @@ pub(crate) fn solve_stage_without_network(
                 bounds,
             )?;
             if relaxed {
-                add_operational_limit_slacks(&mut model);
+                add_operational_limit_slacks(&mut model, system);
             }
             Ok(model)
         };
@@ -488,7 +488,7 @@ pub(crate) fn solve_stage_without_network(
             };
             operational_limit_infeasibilities.extend(collect_operational_limit_infeasibilities(
                 system,
-                &relaxed_model.variables,
+                &relaxed_model,
                 &relaxed_summary,
                 stage,
                 iteration,

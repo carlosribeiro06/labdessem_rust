@@ -7,6 +7,7 @@ use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, S
 
 use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
+use crate::names::operational_limit_variable_label;
 use crate::row_layout::{BoundSide, RowRef};
 use crate::variables::Variables;
 
@@ -152,18 +153,6 @@ fn operational_limit_rhs(
             flow_m3s_to_hm3(informed_bound, system.horizon.period_duration_hours)
         }
         OperationalLimitVariable::Generation => informed_bound,
-    }
-}
-
-fn operational_limit_variable_label(variable: OperationalLimitVariable) -> &'static str {
-    match variable {
-        OperationalLimitVariable::Generation => "GER",
-        OperationalLimitVariable::Spillage => "VERT",
-        OperationalLimitVariable::Volume => "VOL",
-        OperationalLimitVariable::Defluence => "DEFLU",
-        OperationalLimitVariable::Turbining => "TURB",
-        OperationalLimitVariable::Diversion => "QDES",
-        OperationalLimitVariable::Pumping => "QBOM",
     }
 }
 

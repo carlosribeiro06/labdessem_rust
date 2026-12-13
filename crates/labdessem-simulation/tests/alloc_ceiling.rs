@@ -11,10 +11,18 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 103166, measured by ticket-045
-/// (103177 by ticket-043, 166735 by ticket-041, 166753 by ticket-038). Ticket-043 replaced the
-/// `String` name of every constraint and objective term by a `VarRef` and removed the name map of
-/// the LP conversion; the 63558-block drop is the measured total of both, not split between them.
+/// Heap blocks the whole run allocates, exactly, with no slack: 97906, measured by ticket-047
+/// (103166 by ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Ticket-047 builds the `FlowCutInput` of a period once per `add_flow_cuts` call instead of once
+/// per cut, and `add_flow_cuts` no longer builds the `FlowCutMapping` that nobody read. Of the
+/// 5260-block drop, 28 blocks are the mapping (103138 blocks with the mapping gone and an input
+/// still built per cut) and 5232 are the shared input. Caching by the last period seen instead of
+/// by period measures 103138 here, the same as an input per cut (the cut set is ordered by branch
+/// before period), so this check fails on it. This case has no operational limit, so the
+/// limit-slack code ticket-047 changed adds nothing to the drop.
+/// Ticket-043 replaced the `String` name of every constraint and objective term by a `VarRef` and
+/// removed the name map of the LP conversion; the 63558-block drop is the measured total of both,
+/// not split between them.
 /// Ticket-045 reads the duals of LP-CALC-CMO through the `RowLayout` of the solved model, so
 /// `compute_cmb_cmo_data` no longer builds an `Indexing`: the 11-block drop is that call, which
 /// allocates 11 blocks on this case (measured on its own).
@@ -33,7 +41,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// in other profiles, and the constant must not be set from one.
 ///
 /// Review trigger: ticket-056 replaces this ceiling with zero once the backend keeps a resident model.
-const ALLOC_BLOCK_CEILING: u64 = 103_166;
+const ALLOC_BLOCK_CEILING: u64 = 97_906;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

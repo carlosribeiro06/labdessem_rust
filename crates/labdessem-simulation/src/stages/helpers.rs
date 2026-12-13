@@ -11,8 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use labdessem_core::ids::SubmarketId;
 use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, System};
 use labdessem_model::{
-    BoundSide, Model, RowFamily, RowLayout, RowRef, VarFamily, VarRef,
+    BoundSide, ColumnLayout, Model, RowFamily, RowLayout, RowRef, VarFamily, VarRef,
     constraints::{ConstraintSense, LinearConstraint, LinearTerm},
+    names,
     objective::ObjectiveTerm,
     variables::{Variable, VariableDomain, Variables},
 };
@@ -32,16 +33,10 @@ use crate::results::{
 };
 use crate::workflow::IterationStage;
 
-use super::common::{NETWORK_FLOW_SLACK_PENALTY_PER_MW, first_slack_column};
+use super::common::NETWORK_FLOW_SLACK_PENALTY_PER_MW;
 
-/// Build flow cut terms by adapting Model/System to FlowCutInput.
-pub(crate) fn flow_terms_for_cut(
-    model: &Model,
-    system: &System,
-    dc_network: &DcNetworkModel,
-    branch_idx: usize,
-    period: usize,
-) -> Vec<LinearTerm> {
+/// Adapt Model/System to the FlowCutInput of `period`, shared by every cut of that period.
+fn flow_cut_input(model: &Model, system: &System, period: usize) -> FlowCutInput<VarRef> {
     let horizon = system.horizon.periods;
     let flow_conversion = system.horizon.period_duration_hours * 0.0036;
 
@@ -75,7 +70,16 @@ pub(crate) fn flow_terms_for_cut(
         ));
     }
 
-    build_flow_cut_terms(dc_network, branch_idx, &input)
+    input
+}
+
+/// Build flow cut terms of `branch_idx` over the `input` of the cut's period.
+pub(crate) fn flow_terms_for_cut(
+    dc_network: &DcNetworkModel,
+    branch_idx: usize,
+    input: &FlowCutInput<VarRef>,
+) -> Vec<LinearTerm> {
+    build_flow_cut_terms(dc_network, branch_idx, input)
         .into_iter()
         .map(|term| LinearTerm {
             var: term.key,
@@ -132,20 +136,15 @@ pub(crate) fn add_flow_cuts(
     cut_keys: &BTreeSet<FlowCutKey>,
     dc_network: &DcNetworkModel,
     use_slack_variables: bool,
-) -> FlowCutMapping {
-    let mut mapping = FlowCutMapping::default();
-    let start_row = model.constraints.linear_constraints.len();
+) {
+    let mut period_inputs: Vec<Option<FlowCutInput<VarRef>>> = vec![None; system.horizon.periods];
 
     for cut_key in cut_keys {
         let branch = &system.branches[cut_key.branch_idx];
         let rhs_shift = constant_load_shift(system, dc_network, cut_key.branch_idx, cut_key.period);
-        let terms = flow_terms_for_cut(
-            model,
-            system,
-            dc_network,
-            cut_key.branch_idx,
-            cut_key.period,
-        );
+        let input = period_inputs[cut_key.period]
+            .get_or_insert_with(|| flow_cut_input(model, system, cut_key.period));
+        let terms = flow_terms_for_cut(dc_network, cut_key.branch_idx, input);
         let mut upper_terms = terms.clone();
         let mut lower_terms = terms;
 
@@ -167,7 +166,6 @@ pub(crate) fn add_flow_cuts(
             });
         }
 
-        let upper_row_idx = model.constraints.linear_constraints.len() - start_row;
         model.constraints.linear_constraints.push(LinearConstraint {
             row: RowRef::FlowCut {
                 branch: cut_key.branch_idx as u32,
@@ -184,7 +182,6 @@ pub(crate) fn add_flow_cuts(
             rhs: branch.thermal_limit_mw + rhs_shift,
         });
 
-        let lower_row_idx = model.constraints.linear_constraints.len() - start_row;
         model.constraints.linear_constraints.push(LinearConstraint {
             row: RowRef::FlowCut {
                 branch: cut_key.branch_idx as u32,
@@ -200,33 +197,39 @@ pub(crate) fn add_flow_cuts(
             sense: ConstraintSense::GreaterOrEqual,
             rhs: -branch.thermal_limit_mw + rhs_shift,
         });
-
-        mapping.indices.insert(
-            (cut_key.branch_idx, cut_key.period),
-            (upper_row_idx, lower_row_idx),
-        );
     }
-
-    mapping
 }
 
-pub(crate) fn add_operational_limit_slacks(model: &mut Model) {
+/// Append one slack to every operational-limit row, in row order: `+1.0` on a lower row and
+/// `-1.0` on an upper one.
+pub(crate) fn add_operational_limit_slacks(model: &mut Model, system: &System) {
     let mut slack_specs = Vec::<(usize, String, f64)>::new();
 
     for (constraint_idx, constraint) in model.constraints.linear_constraints.iter().enumerate() {
-        if let Some(suffix) = constraint.name.strip_prefix("operational_limit_lower") {
-            slack_specs.push((
-                constraint_idx,
-                format!("operational_limit_slack_lower{suffix}"),
-                1.0,
-            ));
-        } else if let Some(suffix) = constraint.name.strip_prefix("operational_limit_upper") {
-            slack_specs.push((
-                constraint_idx,
-                format!("operational_limit_slack_upper{suffix}"),
-                -1.0,
-            ));
-        }
+        let RowRef::OperationalLimit {
+            limit,
+            period,
+            side,
+        } = constraint.row
+        else {
+            continue;
+        };
+        let limit = system.operational_limits.get(limit as usize);
+        debug_assert!(limit.is_some(), "an operational limit row names a limit");
+        let Some(limit) = limit else {
+            continue;
+        };
+        let coefficient = match side {
+            BoundSide::Lower => 1.0,
+            BoundSide::Upper => -1.0,
+        };
+        let slack_name = names::operational_limit_slack_name(
+            &limit.plant_name,
+            limit.variable,
+            period as usize,
+            side,
+        );
+        slack_specs.push((constraint_idx, slack_name, coefficient));
     }
 
     for (constraint_idx, slack_name, coefficient) in slack_specs {
@@ -264,8 +267,8 @@ pub(crate) fn collect_network_infeasibilities(
     stage: IterationStage,
     iteration: usize,
 ) -> Vec<NetworkInfeasibilityRecord> {
-    let first = first_slack_column(variables);
-    let slacks = &solution.primal[first..first + variables.network_flow_slack.len()];
+    let layout = ColumnLayout::from_variables(variables);
+    let slacks = &solution.primal[layout.range(VarFamily::NetworkFlowSlack)];
     debug_assert_eq!(slacks.len(), 2 * cut_keys.len());
 
     let mut records = Vec::new();
@@ -288,59 +291,78 @@ pub(crate) fn collect_network_infeasibilities(
 
 /// Collect the operational-limit slacks of a relaxed solve as infeasibility records.
 ///
-/// `variables` are the variables of the model `solution` solves. The slacks are matched to
-/// limits by mirroring `build_operational_limit_constraints` (`labdessem-model`
-/// `constraints/limits.rs`): for each limit and period, a lower row exists only if the limit
-/// has a lower bound, then an upper row only if it has an upper bound. A side without a row
-/// has no slack and reports 0.0.
+/// `model` is the model `solution` solves. Its k-th slack belongs to its k-th
+/// `RowRef::OperationalLimit` row, the order `add_operational_limit_slacks` appends them in. The
+/// rows of one limit and period are a lower row, if the limit has a lower bound, then an upper
+/// row, if it has an upper bound; a side without a row has no slack and reports 0.0.
 pub(crate) fn collect_operational_limit_infeasibilities(
     system: &System,
-    variables: &Variables,
+    model: &Model,
     solution: &LpSolution,
     stage: IterationStage,
     iteration: usize,
 ) -> Vec<OperationalLimitInfeasibilityRecord> {
-    let first = first_slack_column(variables) + variables.network_flow_slack.len();
-    let slacks = &solution.primal[first..first + variables.operational_limit_slack.len()];
-    let mut slots_consumed = 0;
+    let layout = ColumnLayout::from_variables(&model.variables);
+    let slacks = &solution.primal[layout.range(VarFamily::OperationalLimitSlack)];
+    let limit_rows = model
+        .constraints
+        .linear_constraints
+        .iter()
+        .filter_map(|constraint| match constraint.row {
+            RowRef::OperationalLimit {
+                limit,
+                period,
+                side,
+            } => Some((limit, period, side)),
+            _ => None,
+        });
+    debug_assert_eq!(limit_rows.clone().count(), slacks.len());
     let mut aggregated =
         BTreeMap::<(usize, usize, String, OperationalLimitVariable), (f64, f64)>::new();
 
-    for limit in &system.operational_limits {
+    let mut cells = limit_rows.zip(slacks).peekable();
+    while let Some(((limit_idx, period, side), &slack)) = cells.next() {
+        let (lower_violation, mut upper_violation) = match side {
+            BoundSide::Lower => (slack, 0.0),
+            BoundSide::Upper => (0.0, slack),
+        };
+        if side == BoundSide::Lower
+            && let Some(&((next_limit, next_period, BoundSide::Upper), &upper_slack)) = cells.peek()
+            && (next_limit, next_period) == (limit_idx, period)
+        {
+            upper_violation = upper_slack;
+            cells.next();
+        }
+
+        if lower_violation <= 1e-8 && upper_violation <= 1e-8 {
+            continue;
+        }
+
+        let limit = system.operational_limits.get(limit_idx as usize);
+        debug_assert!(limit.is_some(), "an operational limit row names a limit");
+        let Some(limit) = limit else {
+            continue;
+        };
         let plant_code = match limit.target {
             OperationalLimitTarget::ThermalPlant(id) => id.0,
             OperationalLimitTarget::HydroPlant(id) => id.0,
             OperationalLimitTarget::PumpingPlant(id) => id.0,
         };
-
-        for period in limit.start_period..=limit.end_period {
-            let mut next_slot = |has_row: bool| {
-                if !has_row {
-                    return 0.0;
-                }
-                let slack = slacks[slots_consumed];
-                slots_consumed += 1;
-                slack
-            };
-            let lower_violation = next_slot(limit.lower_bound.is_some());
-            let upper_violation = next_slot(limit.upper_bound.is_some());
-
-            if lower_violation <= 1e-8 && upper_violation <= 1e-8 {
-                continue;
-            }
-
-            let lower_violation =
-                operational_limit_violation_for_output(system, limit.variable, lower_violation);
-            let upper_violation =
-                operational_limit_violation_for_output(system, limit.variable, upper_violation);
-            let entry = aggregated
-                .entry((period, plant_code, limit.plant_name.clone(), limit.variable))
-                .or_insert((0.0, 0.0));
-            entry.0 += lower_violation;
-            entry.1 += upper_violation;
-        }
+        let lower_violation =
+            operational_limit_violation_for_output(system, limit.variable, lower_violation);
+        let upper_violation =
+            operational_limit_violation_for_output(system, limit.variable, upper_violation);
+        let entry = aggregated
+            .entry((
+                period as usize + 1,
+                plant_code,
+                limit.plant_name.clone(),
+                limit.variable,
+            ))
+            .or_insert((0.0, 0.0));
+        entry.0 += lower_violation;
+        entry.1 += upper_violation;
     }
-    debug_assert_eq!(slots_consumed, slacks.len());
 
     aggregated
         .into_iter()
@@ -531,13 +553,14 @@ mod tests {
     use super::{
         NETWORK_FLOW_SLACK_PENALTY_PER_MW, add_flow_cuts, add_network_flow_slack_variable,
         add_operational_limit_slacks, collect_operational_limit_infeasibilities,
-        compute_cmb_cmo_data, extend_cut_set, first_slack_column, flow_terms_for_cut,
+        compute_cmb_cmo_data, extend_cut_set, flow_cut_input, flow_terms_for_cut,
         summarize_added_flow_cut_lines,
     };
     use crate::error::SimulationError;
     use crate::results::{
         AddedFlowCutLineResult, FlowViolation, LineFlowResult, OperationalLimitInfeasibilityRecord,
     };
+    use crate::stages::common::model_dimensions;
     use crate::workflow::IterationStage;
     use labdessem_core::entities::{MaxSwallowingBounds, PumpingPlant, RenewablePlant};
     use labdessem_core::ids::{
@@ -551,7 +574,8 @@ mod tests {
     use labdessem_io::read_study_from_path;
     use labdessem_model::constraints::ConstraintSet;
     use labdessem_model::{
-        BoundSide, Model, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, VarRef, names,
+        BoundSide, ColumnLayout, Model, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, VarRef,
+        names,
     };
     use labdessem_network::constraints::{
         FlowCutInput, GeneratorEntry, PumpingEntry, build_flow_cut_terms,
@@ -637,32 +661,42 @@ mod tests {
         system
     }
 
-    #[test]
-    fn slack_columns_follow_the_limit_rows_that_exist() {
-        let system = system_with_limits();
-        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
-        add_network_flow_slack_variable(&mut model, "flow_slack_upper[branch=L1,t=1]");
-        add_network_flow_slack_variable(&mut model, "flow_slack_lower[branch=L1,t=1]");
-        add_operational_limit_slacks(&mut model);
-
-        // No commitment column exists in LP mode.
-        assert_eq!(first_slack_column(&model.variables), 13);
-
-        let mut primal = vec![0.0; 13 + 2 + 6];
-        primal[13..15].copy_from_slice(&[100.0, 200.0]);
-        primal[15..21].copy_from_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-        let solution = LpSolution {
+    fn lp_solution(primal: Vec<f64>) -> LpSolution {
+        LpSolution {
             objective: 0.0,
             primal,
             dual: vec![],
             reduced_costs: vec![],
             iterations: 0,
             solve_time_seconds: 0.0,
-        };
+        }
+    }
+
+    #[test]
+    fn slack_columns_follow_the_limit_rows_that_exist() {
+        let system = system_with_limits();
+        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+        add_network_flow_slack_variable(&mut model, "flow_slack_upper[branch=L1,t=1]");
+        add_network_flow_slack_variable(&mut model, "flow_slack_lower[branch=L1,t=1]");
+        add_operational_limit_slacks(&mut model, &system);
+
+        // No commitment column exists in LP mode.
+        let layout = ColumnLayout::from_variables(&model.variables);
+        assert_eq!(layout.range(VarFamily::NetworkFlowSlack).start, 13);
+
+        assert_eq!(
+            model_dimensions(&model),
+            (13 + 2 + 6, model.constraints.linear_constraints.len())
+        );
+
+        let mut primal = vec![0.0; 13 + 2 + 6];
+        primal[13..15].copy_from_slice(&[100.0, 200.0]);
+        primal[15..21].copy_from_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let solution = lp_solution(primal);
 
         let records = collect_operational_limit_infeasibilities(
             &system,
-            &model.variables,
+            &model,
             &solution,
             IterationStage::LinearProgramming,
             1,
@@ -678,6 +712,36 @@ mod tests {
                 record(2, "HYDRO-1", generation, "MW", (5.0, 6.0)),
                 record(2, "HYDRO-1", volume, "hm3", (0.0, 4.0)),
                 record(2, "TERM-1", generation, "MW", (2.0, 0.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn limit_slack_below_tolerance_is_kept_only_beside_a_violated_side() {
+        let system = system_with_limits();
+        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+        add_operational_limit_slacks(&mut model, &system);
+        // Slacks in row order: TERM-1 lower (periods 1, 2), HYDRO-1 volume upper (periods 1, 2),
+        // HYDRO-1 generation lower and upper (period 2). A slack at or below 1e-8 is no violation
+        // alone, whatever row precedes it, but it is reported beside a violated side of its own
+        // limit and period.
+        let mut primal = vec![0.0; 13 + 6];
+        primal[13..19].copy_from_slice(&[0.0, 3.0, 1e-9, 0.0, 5.0, 2e-9]);
+
+        let records = collect_operational_limit_infeasibilities(
+            &system,
+            &model,
+            &lp_solution(primal),
+            IterationStage::LinearProgramming,
+            1,
+        );
+
+        let generation = OperationalLimitVariable::Generation;
+        assert_eq!(
+            records,
+            vec![
+                record(2, "HYDRO-1", generation, "MW", (5.0, 2e-9)),
+                record(2, "TERM-1", generation, "MW", (3.0, 0.0)),
             ]
         );
     }
@@ -864,7 +928,7 @@ mod tests {
         let objective_before = model.objective.terms.len();
         let upper = add_network_flow_slack_variable(&mut model, "flow_slack_upper[branch=L1,t=1]");
         let lower = add_network_flow_slack_variable(&mut model, "flow_slack_lower[branch=L1,t=1]");
-        add_operational_limit_slacks(&mut model);
+        add_operational_limit_slacks(&mut model, &system);
 
         let network = |idx| VarRef::new(VarFamily::NetworkFlowSlack, idx);
         let limit = |idx| VarRef::new(VarFamily::OperationalLimitSlack, idx);
@@ -893,25 +957,74 @@ mod tests {
                     == NETWORK_FLOW_SLACK_PENALTY_PER_MW.to_bits())
         );
 
+        // One slack per limit row, in row order: (limit, period, side, coefficient, stored name).
+        let lower = BoundSide::Lower;
+        let upper = BoundSide::Upper;
+        let expected = [
+            (
+                0,
+                0,
+                lower,
+                1.0_f64,
+                "operational_limit_slack_lower[p=TERM-1,var=GER,t=1]",
+            ),
+            (
+                0,
+                1,
+                lower,
+                1.0,
+                "operational_limit_slack_lower[p=TERM-1,var=GER,t=2]",
+            ),
+            (
+                1,
+                0,
+                upper,
+                -1.0,
+                "operational_limit_slack_upper[p=HYDRO-1,var=VOL,t=1]",
+            ),
+            (
+                1,
+                1,
+                upper,
+                -1.0,
+                "operational_limit_slack_upper[p=HYDRO-1,var=VOL,t=2]",
+            ),
+            (
+                2,
+                1,
+                lower,
+                1.0,
+                "operational_limit_slack_lower[p=HYDRO-1,var=GER,t=2]",
+            ),
+            (
+                2,
+                1,
+                upper,
+                -1.0,
+                "operational_limit_slack_upper[p=HYDRO-1,var=GER,t=2]",
+            ),
+        ];
         let mut next_slack = 0;
         for constraint in &model.constraints.linear_constraints {
-            let (kind, coefficient) = if constraint.name.starts_with("operational_limit_lower") {
-                ("lower", 1.0_f64)
-            } else if constraint.name.starts_with("operational_limit_upper") {
-                ("upper", -1.0_f64)
-            } else {
+            let RowRef::OperationalLimit {
+                limit: limit_idx,
+                period,
+                side,
+            } = constraint.row
+            else {
                 continue;
             };
+            let (want_limit, want_period, want_side, coefficient, name) = expected[next_slack];
+            assert_eq!(
+                (limit_idx, period, side),
+                (want_limit, want_period, want_side)
+            );
             let slack_term = constraint.terms.last().expect("a limit row has terms");
-            let suffix = constraint
-                .name
-                .strip_prefix(&format!("operational_limit_{kind}"))
-                .expect("prefix checked above");
             assert_eq!(slack_term.var, limit(next_slack));
             assert_eq!(slack_term.coefficient.to_bits(), coefficient.to_bits());
             assert_eq!(
                 model.variables.get(slack_term.var).map(|v| v.name.as_str()),
-                Some(format!("operational_limit_slack_{kind}{suffix}").as_str())
+                Some(name)
             );
             next_slack += 1;
         }
@@ -940,13 +1053,8 @@ mod tests {
         for (cut_idx, cut_key) in cut_keys.iter().enumerate() {
             let branch = &system.branches[cut_key.branch_idx].name;
             let t = cut_key.period + 1;
-            let flow_terms = flow_terms_for_cut(
-                &model,
-                &system,
-                &dc_network,
-                cut_key.branch_idx,
-                cut_key.period,
-            );
+            let input = flow_cut_input(&model, &system, cut_key.period);
+            let flow_terms = flow_terms_for_cut(&dc_network, cut_key.branch_idx, &input);
             for (row, kind, idx, coefficient) in [
                 (2 * cut_idx, "upper", 2 * cut_idx, -1.0_f64),
                 (2 * cut_idx + 1, "lower", 2 * cut_idx + 1, 1.0_f64),
@@ -1302,7 +1410,8 @@ mod tests {
         let mut families = BTreeSet::new();
         for &period in periods {
             let expected = flow_terms_by_name(&model, system, &dc_network, period);
-            let actual = flow_terms_for_cut(&model, system, &dc_network, 0, period);
+            let input = flow_cut_input(&model, system, period);
+            let actual = flow_terms_for_cut(&dc_network, 0, &input);
 
             assert_ne!(expected.len(), 0, "the cut must have generation terms");
             assert_eq!(actual.len(), expected.len());
@@ -1333,8 +1442,8 @@ mod tests {
         assert!(families.contains(&VarFamily::HydroGeneration));
     }
 
-    #[test]
-    fn flow_cut_terms_carry_renewable_and_pumping_refs() {
+    /// 24Barras with a renewable and a pumping plant on each of its first three buses.
+    fn case_24_barras_with_renewable_and_pumping() -> System {
         let mut system = case_24_barras();
         let periods = system.horizon.periods;
         let hydro_ids: Vec<HydroPlantId> = system.hydro_plants.iter().map(|p| p.id).collect();
@@ -1358,6 +1467,12 @@ mod tests {
                 specific_consumption_mw_per_m3s: 0.5 + 0.25 * k as f64,
             });
         }
+        system
+    }
+
+    #[test]
+    fn flow_cut_terms_carry_renewable_and_pumping_refs() {
+        let system = case_24_barras_with_renewable_and_pumping();
 
         let families = assert_flow_terms_match_names(&system, &[0, 5]);
 
@@ -1370,5 +1485,40 @@ mod tests {
                 VarFamily::Pumping,
             ])
         );
+    }
+
+    #[test]
+    fn shared_period_input_matches_per_cut_input() {
+        let system = case_24_barras_with_renewable_and_pumping();
+        let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
+        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        // Three cuts share period 2; in set order (branch first) the cuts of periods 5 and 0 sit
+        // between them.
+        let cut_keys = BTreeSet::from([
+            key(0, 2),
+            key(0, 5),
+            key(1, 0),
+            key(1, 2),
+            key(2, 2),
+            key(2, 5),
+        ]);
+        let start_row = model.constraints.linear_constraints.len();
+
+        add_flow_cuts(&mut model, &system, &cut_keys, &dc_network, false);
+
+        for (cut_idx, cut_key) in cut_keys.iter().enumerate() {
+            let fresh = flow_cut_input(&model, &system, cut_key.period);
+            let expected = flow_terms_for_cut(&dc_network, cut_key.branch_idx, &fresh);
+            assert_ne!(expected.len(), 0, "the cut must have generation terms");
+            for row in [2 * cut_idx, 2 * cut_idx + 1] {
+                let actual = &model.constraints.linear_constraints[start_row + row].terms;
+                assert_eq!(actual.len(), expected.len());
+                for (got, want) in actual.iter().zip(&expected) {
+                    assert_eq!(got.var, want.var);
+                    assert_eq!(got.coefficient.to_bits(), want.coefficient.to_bits());
+                }
+            }
+        }
     }
 }
