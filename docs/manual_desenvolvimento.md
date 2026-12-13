@@ -90,7 +90,7 @@ Arquivos centrais:
 
 ### `crates/labdessem-solver`
 
-Camada de interface com o solver `good_lp`.
+Camada de interface com o solver HiGHS, pelo crate `highs`.
 
 Responsabilidades:
 

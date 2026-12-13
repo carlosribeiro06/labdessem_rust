@@ -83,7 +83,7 @@ labdessem_rust/
   End-to-end orchestration: solve workflow, network-cut iterations, and dual extraction.
 
 - `labdessem-solver`
-  Optimization backend integration through `good_lp`.
+  Optimization backend integration with HiGHS through the `highs` crate.
 
 - `labdessem-uc`
   Solver-agnostic unit commitment formulation: thermal and hydro UC variables and constraints.
@@ -381,7 +381,7 @@ cargo check
 
 ## Solver Requirements
 
-The workspace is configured around `good_lp` with the `HiGHS` backend.
+The workspace solves through the `HiGHS` solver, used via the `highs` crate.
 
 On Windows, the current toolchain typically requires:
 

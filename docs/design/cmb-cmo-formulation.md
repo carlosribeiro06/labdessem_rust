@@ -117,7 +117,7 @@ When `rede=0`, CMO equals PiDemanda. When `rede=1`, CMO is the demand-weighted a
 ### Sign Conventions
 
 - Every `SolverInterface` backend publishes duals as ∂objective/∂rhs in the sense the row was declared (`<=`, `>=` or `==`): ≤ 0 for a binding `<=` row and ≥ 0 for a binding `>=` row of a minimization.
-- `good_lp` stores `expr >= rhs` as `-expr <= -rhs` (`geq(a, b) = leq(b, a)`), so the raw `HiGHS` dual of a `>=` row is ∂objective/∂(−rhs). `HighsSolver` negates it on extraction. Rows emitted as `==` or `<=` need no change.
+- `HighsSolver` presents `expr >= rhs` to `HiGHS` as `-expr <= -rhs` (the presentation good_lp used, kept for bit identity, ADR-020), so the raw `HiGHS` dual of a `>=` row is ∂objective/∂(−rhs); `HighsSolver` negates it on extraction. Rows emitted as `==` or `<=` need no change.
 - `λ_L = dual[upper] + dual[lower]` holds in both flow directions: the upper cut `flow <= limit` is a `<=` row with dual ≤ 0 and the lower cut `flow >= -limit` is a `>=` row with dual ≥ 0, so at most one is nonzero and the sum is the signed price of the flow limit. The CMB then equals the change of the objective per MW of load at the bus, and it does not depend on which end of the line is declared first.
 - PTDF values are signed according to the direction from slack to the bus
 

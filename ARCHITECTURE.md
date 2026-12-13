@@ -45,15 +45,18 @@ labdessem-core/src/
 
 ### Infrastructure
 
-**labdessem-solver** — Solver abstraction over `good_lp` with the HiGHS
-backend. `model_to_lp_template` turns a `labdessem-model` `Model` into an
-`LpTemplate`; `SolverInterface` is the trait the simulation solves through
-(`load_model`, `add_rows`, `set_row_bounds`, `set_col_bounds`, `solve`);
-`HighsSolver` implements it by rebuilding a `good_lp` problem from the cached
-template on every solve; `HighsProfile` holds its options. Of the profile only
-`threads` (0 = HiGHS automatic, the default) reaches HiGHS. `apply_profile`
-stores the tolerances, the iteration and time limits, the scaling, presolve
-and output fields but does not apply them (Design Principle 7).
+**labdessem-solver** — Solver abstraction over the HiGHS solver, used through
+the `highs` crate. `model_to_lp_template` turns a `labdessem-model` `Model`
+into an `LpTemplate`; `SolverInterface` is the trait the simulation solves
+through (`load_model`, `add_rows`, `set_row_bounds`, `set_col_bounds`,
+`solve`); `HighsSolver` implements it on one resident HiGHS instance:
+`load_model` is called once per structural change, the patches and `add_rows`
+are applied to that instance, and `solve` starts cold after a load and warm
+after a patch on the same model; `HighsProfile` holds its options. Of the
+profile only `threads` (0 = HiGHS automatic, the default) reaches HiGHS.
+`apply_profile` stores the tolerances, the iteration and time limits, the
+scaling, presolve and output fields but does not apply them (Design
+Principle 7).
 
 ### I/O
 
@@ -415,8 +418,7 @@ Bit-identical results are a project contract (see `CHANGELOG.md`). The golden
 comparison holds only while the points below stay fixed.
 
 - The Rust toolchain is pinned to 1.100.0 by `rust-toolchain.toml`.
-- `Cargo.lock` pins `good_lp` 1.15.0, `highs` 2.0.0 and `highs-sys` 1.12.1
-  (HiGHS 1.11.0).
+- `Cargo.lock` pins `highs` 2.0.0 and `highs-sys` 1.12.1 (HiGHS 1.11.0).
 - A `cargo update` of those crates, or a toolchain bump, is a result change: the
   golden is recaptured with operator approval and a `CHANGELOG.md` entry.
 - No profile, `.cargo/config.toml`, `build.rs` or `cc` invocation uses

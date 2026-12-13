@@ -560,7 +560,7 @@ Arquivo:
 ### O que acontece aqui
 
 1. `collect_variables(model)` junta todas as famílias de variáveis.
-2. O código cria as variáveis do `good_lp`.
+2. O `HighsSolver` apresenta o LP ao HiGHS pelo crate `highs`.
 3. A função objetivo é convertida em `Expression`.
 4. Cada `LinearConstraint` é convertida em restrição do solver.
 5. O solver resolve o problema.
@@ -581,7 +581,9 @@ Ou seja:
 ```text
 Model
     ↓
-good_lp
+LpTemplate
+    ↓
+HighsSolver (HiGHS)
     ↓
 SolveSummary
 ```
