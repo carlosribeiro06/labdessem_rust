@@ -486,8 +486,7 @@ fn lock_line() -> String {
         })
     };
     format!(
-        "rustc {channel}, good_lp {}, highs {}, highs-sys {}",
-        version("good_lp"),
+        "rustc {channel}, highs {}, highs-sys {}",
         version("highs"),
         version("highs-sys")
     )

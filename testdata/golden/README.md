@@ -43,7 +43,7 @@ and the ids of the table differ.
 
 ```
 # labdessem golden v2
-# lock=rustc <channel>, good_lp <version>, highs <version>, highs-sys <version>
+# lock=rustc <channel>, highs <version>, highs-sys <version>
 # profile=<debug|release>
 # threads=<1|auto>
 ```

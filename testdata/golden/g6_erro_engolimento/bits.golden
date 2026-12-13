@@ -1,5 +1,5 @@
 # labdessem golden v2
-# lock=rustc 1.100.0, good_lp 1.15.0, highs 2.0.0, highs-sys 1.12.1
+# lock=rustc 1.100.0, highs 2.0.0, highs-sys 1.12.1
 # profile=debug
 # threads=1
 error/iteration	text	1
