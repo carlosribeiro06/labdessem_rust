@@ -104,22 +104,12 @@ pub(crate) fn add_network_flow_slack_variable(model: &mut Model, name: &str) {
 /// Extend the cut set with new cuts from violations.
 pub(crate) fn extend_cut_set(
     accumulated_cuts: &mut BTreeSet<FlowCutKey>,
-    system: &System,
     violations: &[FlowViolation],
 ) -> usize {
     let mut new_cuts = 0;
     for violation in violations {
-        // Rationale: every `FlowViolation` is built from a line flow of an entry of
-        // `system.branches` (`labdessem-network` `flow/violation.rs:24-30`, over
-        // `compute_line_flows`, `flow/computation.rs:20`), so the branch exists.
-        #[allow(clippy::expect_used)]
-        let branch_idx = system
-            .branches
-            .iter()
-            .position(|b| b.id == violation.branch_id)
-            .expect("branch must exist");
         let cut_key = FlowCutKey {
-            branch_idx,
+            branch_idx: violation.branch_idx,
             period: violation.period - 1,
         };
         if accumulated_cuts.insert(cut_key) {
@@ -495,18 +485,21 @@ pub(crate) fn compute_cmb_cmo_data(
 // tests: a panic is the failure report
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{
         add_network_flow_slack_variable, add_operational_limit_slacks,
-        collect_operational_limit_infeasibilities, first_slack_column,
+        collect_operational_limit_infeasibilities, extend_cut_set, first_slack_column,
     };
-    use crate::results::OperationalLimitInfeasibilityRecord;
+    use crate::results::{FlowViolation, OperationalLimitInfeasibilityRecord};
     use crate::workflow::IterationStage;
-    use labdessem_core::ids::{HydroPlantId, ThermalPlantId};
+    use labdessem_core::ids::{BranchId, HydroPlantId, ThermalPlantId};
     use labdessem_core::system::{
         OperationalLimit, OperationalLimitTarget, OperationalLimitVariable,
     };
     use labdessem_core::test_support::minimal_system_with_hydro;
     use labdessem_model::{Model, SolveMode};
+    use labdessem_network::FlowCutKey;
     use labdessem_solver::LpSolution;
 
     fn limit(
@@ -616,6 +609,38 @@ mod tests {
                 record(2, "HYDRO-1", volume, "hm3", (0.0, 4.0)),
                 record(2, "TERM-1", generation, "MW", (2.0, 0.0)),
             ]
+        );
+    }
+
+    fn violation(branch_idx: usize, period: usize) -> FlowViolation {
+        FlowViolation {
+            branch_idx,
+            branch_id: BranchId(999),
+            branch_name: "NO-SUCH-BRANCH".into(),
+            period,
+            flow_mw: 0.0,
+            limit_mw: 0.0,
+        }
+    }
+
+    #[test]
+    fn extend_cut_set_keys_cuts_by_branch_idx() {
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let mut cuts = BTreeSet::from([key(1, 0)]);
+        let violations = [
+            violation(1, 1),
+            violation(1, 3),
+            violation(2, 1),
+            violation(2, 3),
+            violation(2, 3),
+        ];
+
+        let new_cuts = extend_cut_set(&mut cuts, &violations);
+
+        assert_eq!(new_cuts, 3);
+        assert_eq!(
+            cuts.into_iter().collect::<Vec<_>>(),
+            vec![key(1, 0), key(1, 2), key(2, 0), key(2, 2)]
         );
     }
 }

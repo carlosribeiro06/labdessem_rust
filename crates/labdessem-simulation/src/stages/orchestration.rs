@@ -182,7 +182,7 @@ fn run_iterative_simulation_strategy(
         });
     }
 
-    extend_cut_set(&mut accumulated_cuts, system, &milp_violations);
+    extend_cut_set(&mut accumulated_cuts, &milp_violations);
 
     let mut fixed_iteration = 1usize;
     let final_violations;
@@ -208,7 +208,7 @@ fn run_iterative_simulation_strategy(
             break;
         }
 
-        let new_cuts = extend_cut_set(&mut accumulated_cuts, system, &violations);
+        let new_cuts = extend_cut_set(&mut accumulated_cuts, &violations);
         if new_cuts == 0 {
             if used_slacks {
                 final_violations = violations;

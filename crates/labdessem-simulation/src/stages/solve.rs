@@ -194,7 +194,7 @@ pub(crate) fn run_lp_cut_loop(
             return Ok(());
         }
 
-        let new_cuts = extend_cut_set(accumulated_cuts, system, &violations);
+        let new_cuts = extend_cut_set(accumulated_cuts, &violations);
         if new_cuts == 0 {
             if used_slacks {
                 return Ok(());
