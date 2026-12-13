@@ -31,8 +31,15 @@ pub trait SolverInterface: Send {
     /// Add a batch of constraint rows to the current model.
     ///
     /// Used for iterative cut addition without rebuilding the entire model.
-    /// The batch must pass `validate(num_cols)` before calling.
-    fn add_rows(&mut self, rows: &RowBatch);
+    /// The terms of each appended row are ordered by column ascending and, inside one column, in
+    /// the order of the batch: the order `load_model` gives the same content.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolverError::InvalidRowBatch` if the batch fails `RowBatch::validate` for the
+    /// current column count, and `SolverError::InternalError` if no model is loaded. In both
+    /// cases the model is unchanged.
+    fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError>;
 
     /// Update row bounds at specified indices.
     ///
@@ -140,9 +147,12 @@ mod tests {
             Ok(())
         }
 
-        fn add_rows(&mut self, rows: &RowBatch) {
+        fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
+            rows.validate(self.num_cols)
+                .map_err(SolverError::InvalidRowBatch)?;
             self.num_rows += rows.num_rows;
             self.dual.resize(self.num_rows, 0.0);
+            Ok(())
         }
 
         fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {

@@ -53,6 +53,9 @@ pub enum SolverError {
 
     /// The LP template failed `LpTemplate::validate`; carries its message.
     InvalidTemplate(String),
+
+    /// The row batch failed `RowBatch::validate`; carries its message.
+    InvalidRowBatch(String),
 }
 
 impl fmt::Display for SolverError {
@@ -88,6 +91,7 @@ impl fmt::Display for SolverError {
             }
             Self::Io(message) => write!(f, "I/O error: {message}"),
             Self::InvalidTemplate(message) => write!(f, "invalid LP template: {message}"),
+            Self::InvalidRowBatch(message) => write!(f, "invalid row batch: {message}"),
         }
     }
 }
@@ -193,6 +197,15 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "invalid LP template: col_starts length 1 != num_cols + 1 (2)"
+        );
+    }
+
+    #[test]
+    fn solver_error_display_invalid_row_batch() {
+        let err = SolverError::InvalidRowBatch("col_indices[0] (2) out of range [0, 2)".into());
+        assert_eq!(
+            err.to_string(),
+            "invalid row batch: col_indices[0] (2) out of range [0, 2)"
         );
     }
 

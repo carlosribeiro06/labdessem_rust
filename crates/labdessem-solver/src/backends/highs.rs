@@ -69,9 +69,6 @@ pub struct HighsSolver {
 
 /// Cached template data for building constraints.
 struct LpTemplateCache {
-    col_starts: Vec<i32>,
-    row_indices: Vec<i32>,
-    values: Vec<f64>,
     row_lower: Vec<f64>,
     row_upper: Vec<f64>,
     col_lower: Vec<f64>,
@@ -296,11 +293,9 @@ impl SolverInterface for HighsSolver {
         self.num_cols = num_cols;
         self.num_rows = num_rows;
 
-        // Cache template data
-        let cache = LpTemplateCache {
-            col_starts,
-            row_indices,
-            values,
+        self.rows
+            .load_from_csc(num_rows, &col_starts, &row_indices, &values);
+        self.template_cache = Some(LpTemplateCache {
             row_lower,
             row_upper,
             col_lower,
@@ -309,14 +304,7 @@ impl SolverInterface for HighsSolver {
             col_domains,
             num_cols,
             num_rows,
-        };
-        self.rows.load_from_csc(
-            num_rows,
-            &cache.col_starts,
-            &cache.row_indices,
-            &cache.values,
-        );
-        self.template_cache = Some(cache);
+        });
 
         // Resize buffers
         self.primal_buffer.resize(self.num_cols, 0.0);
@@ -325,66 +313,29 @@ impl SolverInterface for HighsSolver {
         Ok(())
     }
 
-    fn add_rows(&mut self, rows: &RowBatch) {
-        // Validate batch against current model
-        // DEBT(DEBT-001): expect on validate() result — payoff: typed Result from add_rows (E6, tickets 069-071)
-        #[allow(
-            clippy::expect_used,
-            reason = "DEBT-001: validate() is the precondition check; invalid batch is a caller bug, panic path kept until E6 typed errors"
-        )]
+    fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
         rows.validate(self.num_cols)
-            .expect("invalid RowBatch for current model");
+            .map_err(SolverError::InvalidRowBatch)?;
+        let cache = self
+            .template_cache
+            .as_mut()
+            .ok_or_else(|| SolverError::InternalError {
+                message: "no model loaded".to_string(),
+                error_code: None,
+            })?;
 
-        // Update template cache with new rows
-        if let Some(cache) = &mut self.template_cache {
-            // Convert CSR batch to extend the CSC template
-            // This is complex - for now, we append to row bounds and rebuild
-            cache.row_lower.extend_from_slice(&rows.row_lower);
-            cache.row_upper.extend_from_slice(&rows.row_upper);
-
-            // Extend CSC matrix by adding new row entries
-            for row_local in 0..rows.num_rows {
-                let row_global = cache.num_rows + row_local;
-                let row_start = rows.row_starts[row_local] as usize;
-                let row_end = rows.row_starts[row_local + 1] as usize;
-
-                for k in row_start..row_end {
-                    let col = rows.col_indices[k] as usize;
-                    let value = rows.values[k];
-
-                    // Insert into CSC format (simple append, not properly sorted)
-                    // This works because we rebuild the problem on each solve
-                    let insert_pos = cache.col_starts[col + 1] as usize;
-
-                    // Shift all subsequent col_starts
-                    for c in (col + 1)..=cache.num_cols {
-                        cache.col_starts[c] += 1;
-                    }
-
-                    // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC row index — payoff: checked conversion (E6, tickets 069-071)
-                    #[allow(
-                        clippy::cast_possible_wrap,
-                        reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 rows"
-                    )]
-                    cache.row_indices.insert(insert_pos, row_global as i32);
-                    cache.values.insert(insert_pos, value);
-                }
-            }
-
-            cache.num_rows += rows.num_rows;
-
-            // The CSC copy above is still the source of truth: re-transpose it so `self.rows`
-            // keeps matching the cache until ticket-026 appends to `self.rows` directly.
-            self.rows.load_from_csc(
-                cache.num_rows,
-                &cache.col_starts,
-                &cache.row_indices,
-                &cache.values,
-            );
+        cache.row_lower.extend_from_slice(&rows.row_lower);
+        cache.row_upper.extend_from_slice(&rows.row_upper);
+        for bounds in rows.row_starts.windows(2) {
+            let terms = bounds[0] as usize..bounds[1] as usize;
+            self.rows
+                .append_row(&rows.col_indices[terms.clone()], &rows.values[terms]);
         }
+        cache.num_rows += rows.num_rows;
 
         self.num_rows += rows.num_rows;
         self.dual_buffer.resize(self.num_rows, 0.0);
+        Ok(())
     }
 
     fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
@@ -639,6 +590,60 @@ mod tests {
         assert_eq!(solver.num_rows, 0);
         let objective_after = solver.solve(None).expect("should solve").objective;
         assert_eq!(objective_after.to_bits(), objective_before.to_bits());
+    }
+
+    #[test]
+    fn add_rows_rejects_invalid_batch_and_keeps_model() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(two_var_lp()).expect("valid template");
+        let before = solver.solve(None).expect("should solve").to_owned();
+
+        let invalid = RowBatch {
+            num_rows: 1,
+            row_starts: vec![0, 1],
+            col_indices: vec![2],
+            values: vec![1.0],
+            row_lower: vec![5.0],
+            row_upper: vec![f64::INFINITY],
+        };
+        let message = invalid.validate(2).expect_err("fixture must be invalid");
+        let error = solver
+            .add_rows(&invalid)
+            .expect_err("invalid batch must be rejected");
+        assert!(
+            matches!(&error, SolverError::InvalidRowBatch(got) if *got == message),
+            "expected InvalidRowBatch({message:?}), got {error:?}"
+        );
+
+        let after = solver.solve(None).expect("should solve");
+        assert_eq!(after.dual.len(), before.dual.len());
+        assert_eq!(after.objective.to_bits(), before.objective.to_bits());
+    }
+
+    #[test]
+    fn add_rows_without_model_returns_internal_error() {
+        let mut solver = HighsSolver::new().unwrap();
+        let batch = RowBatch {
+            num_rows: 1,
+            row_starts: vec![0, 0],
+            col_indices: vec![],
+            values: vec![],
+            row_lower: vec![0.0],
+            row_upper: vec![1.0],
+        };
+        batch.validate(0).expect("fixture is valid for 0 columns");
+
+        let error = solver.add_rows(&batch).expect_err("no model is loaded");
+        assert!(
+            matches!(
+                &error,
+                SolverError::InternalError { message, error_code: None } if message == "no model loaded"
+            ),
+            "expected InternalError(no model loaded), got {error:?}"
+        );
+        assert_eq!(solver.num_rows, 0);
+        assert_eq!(solver.dual_buffer.len(), 0);
+        assert!(solver.template_cache.is_none());
     }
 
     #[test]

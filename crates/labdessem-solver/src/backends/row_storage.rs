@@ -1,4 +1,4 @@
-//! Row-wise copy of a CSC matrix, built once per load.
+//! Row-wise copy of a CSC matrix, built once per load and extended by appended rows.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -20,6 +20,7 @@ pub(crate) struct RowStorage {
     row_cols: Vec<usize>,
     row_vals: Vec<f64>,
     cursor: Vec<usize>,
+    order: Vec<usize>,
 }
 
 impl RowStorage {
@@ -74,6 +75,40 @@ impl RowStorage {
                 self.cursor[row] = pos + 1;
             }
         }
+    }
+
+    /// Appends a row after the loaded ones, in `O(cols.len())` when `cols` is already ascending and
+    /// `O(k log k)` otherwise. Needs a prior `load_from_csc`, which sizes `row_starts`.
+    ///
+    /// Terms are ordered by column ascending and, inside a column, by their position in `cols`: the
+    /// order `load_from_csc` gives the same terms. `cols` must be non-negative (`RowBatch::validate`).
+    pub(crate) fn append_row(&mut self, cols: &[i32], vals: &[f64]) {
+        debug_assert!(
+            !self.row_starts.is_empty(),
+            "append_row before load_from_csc"
+        );
+        debug_assert_eq!(cols.len(), vals.len());
+        #[cfg(test)]
+        step();
+        if cols.is_sorted() {
+            for (&col, &val) in cols.iter().zip(vals) {
+                #[cfg(test)]
+                step();
+                self.row_cols.push(col as usize);
+                self.row_vals.push(val);
+            }
+        } else {
+            self.order.clear();
+            self.order.extend(0..cols.len());
+            self.order.sort_unstable_by_key(|&j| (cols[j], j));
+            for &j in &self.order {
+                #[cfg(test)]
+                step();
+                self.row_cols.push(cols[j] as usize);
+                self.row_vals.push(vals[j]);
+            }
+        }
+        self.row_starts.push(self.row_cols.len());
     }
 
     pub(crate) fn row(&self, row: usize) -> (&[usize], &[f64]) {
@@ -202,6 +237,113 @@ mod tests {
             large * 2 <= small * 9,
             "steps(4n) = {large}, steps(n) = {small}"
         );
+    }
+
+    fn append_all(storage: &mut RowStorage, rows: &[(&[i32], &[f64])]) {
+        for &(cols, vals) in rows {
+            storage.append_row(cols, vals);
+        }
+    }
+
+    fn steps_to_append(num_rows: usize) -> u64 {
+        let mut storage = RowStorage::default();
+        storage.load_from_csc(0, &[0], &[], &[]);
+        let terms: Vec<(Vec<i32>, Vec<f64>)> = (0..num_rows)
+            .map(|row| {
+                let first = index(row % 7);
+                (vec![first, first, first + 2], vec![1.0, 2.0, 3.0])
+            })
+            .collect();
+        STEPS.with(|steps| steps.set(0));
+        for (cols, vals) in &terms {
+            storage.append_row(cols, vals);
+        }
+        STEPS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn append_row_work_is_linear() {
+        let small = steps_to_append(100);
+        let large = steps_to_append(400);
+        assert!(small > 0);
+        assert!(
+            large * 2 <= small * 9,
+            "steps(4n) = {large}, steps(n) = {small}"
+        );
+    }
+
+    fn rows_bits(storage: &RowStorage, num_rows: usize) -> Vec<Vec<(usize, u64)>> {
+        (0..num_rows)
+            .map(|row| {
+                let (cols, vals) = storage.row(row);
+                cols.iter()
+                    .zip(vals)
+                    .map(|(&col, value)| (col, value.to_bits()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The CSC of `csc` plus `appended` as rows `csc.num_rows..`, each column listing the base
+    /// entries first and then the appended terms in batch order.
+    fn with_rows(csc: &Csc, appended: &[(&[i32], &[f64])]) -> Csc {
+        let mut col_starts = vec![0];
+        let mut row_indices = Vec::new();
+        let mut values = Vec::new();
+        for col in 0..csc.col_starts.len() - 1 {
+            for k in csc.col_starts[col] as usize..csc.col_starts[col + 1] as usize {
+                row_indices.push(csc.row_indices[k]);
+                values.push(csc.values[k]);
+            }
+            for (i, &(cols, vals)) in appended.iter().enumerate() {
+                for (&c, &value) in cols.iter().zip(vals) {
+                    if c as usize == col {
+                        row_indices.push(index(csc.num_rows + i));
+                        values.push(value);
+                    }
+                }
+            }
+            col_starts.push(index(row_indices.len()));
+        }
+        Csc {
+            num_rows: csc.num_rows + appended.len(),
+            col_starts,
+            row_indices,
+            values,
+        }
+    }
+
+    #[test]
+    fn append_row_keeps_column_order_with_duplicates() {
+        let base = formula_csc(7, 30, 3);
+        let appended: [(&[i32], &[f64]); 4] = [
+            (&[3, 1, 3, 0, 1], &[10.0, 11.0, 12.0, 13.0, 14.0]),
+            (&[0, 0, 2], &[1.0, 2.0, 3.0]),
+            (&[], &[]),
+            (&[29, 5, 5], &[0.1, 0.2, 0.3]),
+        ];
+
+        let mut storage = RowStorage::default();
+        load(&mut storage, &base);
+        let before = rows_bits(&storage, base.num_rows);
+        append_all(&mut storage, &appended);
+
+        let (cols, vals) = storage.row(base.num_rows);
+        assert_eq!(cols, [0, 1, 1, 3, 3]);
+        assert_eq!(vals, [13.0, 11.0, 14.0, 10.0, 12.0]);
+        let (cols, vals) = storage.row(base.num_rows + 3);
+        assert_eq!(cols, [5, 5, 29]);
+        assert_eq!(vals, [0.2, 0.3, 0.1]);
+
+        let full = with_rows(&base, &appended);
+        let mut reloaded = RowStorage::default();
+        load(&mut reloaded, &full);
+        assert_eq!(
+            rows_bits(&storage, full.num_rows),
+            rows_bits(&reloaded, full.num_rows),
+            "appended rows differ from a load of the matrix that holds them"
+        );
+        assert_eq!(rows_bits(&storage, base.num_rows), before);
     }
 
     #[test]

@@ -201,7 +201,7 @@ fn add_rows_tightens_objective() {
         row_lower: vec![5.0],
         row_upper: vec![f64::INFINITY],
     };
-    solver.add_rows(&batch);
+    solver.add_rows(&batch).expect("add rows");
 
     let sol2 = solver.solve(None).expect("second solve");
     assert!(
@@ -209,6 +209,104 @@ fn add_rows_tightens_objective() {
         "with constraint: obj should be 5.0, got {}",
         sol2.objective
     );
+}
+
+/// Builds the CSC arrays from `(row, col, value)` triples, keeping each column's entries in the
+/// order they appear, which is the order `load_model` gives a row's terms inside one column.
+fn csc_from_triples(
+    num_cols: usize,
+    triples: &[(usize, usize, f64)],
+) -> (Vec<i32>, Vec<i32>, Vec<f64>) {
+    let mut col_starts = vec![0];
+    let mut row_indices = Vec::new();
+    let mut values = Vec::new();
+    for col in 0..num_cols {
+        for &(row, _, value) in triples.iter().filter(|triple| triple.1 == col) {
+            row_indices.push(i32::try_from(row).expect("row fits i32"));
+            values.push(value);
+        }
+        col_starts.push(i32::try_from(row_indices.len()).expect("nnz fits i32"));
+    }
+    (col_starts, row_indices, values)
+}
+
+#[test]
+fn add_rows_matches_load_model_with_rows_bits() {
+    // min x0 + 2 x1 + 3 x2 + 1.5 x3, x0 and x1 in [0, 1], x2 and x3 in [0, 100]
+    // row 0: x0 + x1 + x3 >= 1
+    // row 1: 0.7 x0 + 1.3 x1 + (0.1 + 0.2 + 0.3) x2 >= 2.5, listed with its columns out of order
+    // and column 2 three times: the sum 0.1 + 0.2 + 0.3 depends on the order of its terms.
+    let num_cols = 4;
+    let base = [(0, 0, 1.0), (0, 1, 1.0), (0, 3, 1.0)];
+    let batch_terms = [
+        (1, 2, 0.1),
+        (1, 0, 0.7),
+        (1, 2, 0.2),
+        (1, 1, 1.3),
+        (1, 2, 0.3),
+    ];
+    let template = |num_rows: usize, triples: &[(usize, usize, f64)], row_lower: Vec<f64>| {
+        let (col_starts, row_indices, values) = csc_from_triples(num_cols, triples);
+        LpTemplate {
+            num_cols,
+            num_rows,
+            num_nz: values.len(),
+            col_starts,
+            row_indices,
+            values,
+            col_lower: vec![0.0; num_cols],
+            col_upper: vec![1.0, 1.0, 100.0, 100.0],
+            objective: vec![1.0, 2.0, 3.0, 1.5],
+            row_lower,
+            row_upper: vec![f64::INFINITY; num_rows],
+            col_domains: vec![VariableDomain::Continuous; num_cols],
+        }
+    };
+
+    let mut appended = HighsSolver::new().expect("should create solver");
+    appended
+        .load_model(template(1, &base, vec![1.0]))
+        .expect("valid template");
+    let batch = RowBatch {
+        num_rows: 1,
+        row_starts: vec![0, 5],
+        col_indices: batch_terms
+            .iter()
+            .map(|t| i32::try_from(t.1).expect("col fits i32"))
+            .collect(),
+        values: batch_terms.iter().map(|t| t.2).collect(),
+        row_lower: vec![2.5],
+        row_upper: vec![f64::INFINITY],
+    };
+    appended.add_rows(&batch).expect("add rows");
+    let appended = appended
+        .solve(None)
+        .expect("solve after add_rows")
+        .to_owned();
+
+    let all: Vec<_> = base.iter().chain(&batch_terms).copied().collect();
+    let mut loaded = HighsSolver::new().expect("should create solver");
+    loaded
+        .load_model(template(2, &all, vec![1.0, 2.5]))
+        .expect("valid template");
+    let loaded = loaded
+        .solve(None)
+        .expect("solve of the full template")
+        .to_owned();
+
+    assert!(
+        (loaded.dual[1] - 5.0).abs() < 1e-6,
+        "the appended row must bind, got dual {}",
+        loaded.dual[1]
+    );
+    assert_eq!(
+        appended.objective.to_bits(),
+        loaded.objective.to_bits(),
+        "objective"
+    );
+    let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&appended.primal), bits(&loaded.primal), "primal");
+    assert_eq!(bits(&appended.dual), bits(&loaded.dual), "dual");
 }
 
 #[test]

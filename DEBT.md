@@ -28,17 +28,6 @@ paid:      the ticket that paid it off (written only on retirement)
 
 ## Open
 
-### DEBT-001
-what:      `#[allow(clippy::expect_used)]` on the `validate().expect(..)` calls in crates/labdessem-solver/src/backends/highs.rs: `HighsSolver::load_model` (LpTemplate) and `HighsSolver::add_rows` (RowBatch); 2 sites
-why-now:   the only clean fix turns the panic into a `Result` from `SolverInterface::load_model` / `add_rows`, a public-signature and error-path change that the clippy-baseline ticket must not make; the panic on a structurally invalid template/batch (a caller bug) is kept bit-for-bit
-quadrant:  deliberate x prudent
-interest:  low and non-compounding: the panic path already exists and is unchanged; the suppression hides two `expect` calls on solver-facing input from the workspace `expect_used` lint, and `solver-contract.md` §6 asks for typed errors on this boundary
-payoff:    remove both `#[allow]` attributes and their breadcrumbs when `load_model` / `add_rows` return a typed `Result` (E6 typed-error work: patches / threads / solver status as `Result`, tickets 069-071 of plan eficiencia-memoria-robustez); E6 absorbs these sites
-trigger:   E6 tickets 069-071 land (or any change that alters the `SolverInterface` signatures)
-owner:     solver maintainer (hpc-rust-developer, E6 owner)
-blast:     crates/labdessem-solver/src/backends/highs.rs and every `SolverInterface` caller (labdessem-simulation, labdessem-cli, labdessem-uc via the trait); tests: `cargo test -p labdessem-solver`, `cargo clippy -p labdessem-solver --no-deps --all-targets --all-features -- -D warnings`
-origin:    plan eficiencia-memoria-robustez, ticket-000e-zerar-clippy-do-solver
-
 ### DEBT-002
 what:      `#[allow(clippy::cast_possible_wrap)]` on the `usize as i32` casts for HiGHS CSC indices: crates/labdessem-solver/src/backends/highs.rs `HighsSolver::add_rows` (`row_global as i32`, 1 site) and crates/labdessem-solver/src/conversion.rs `model_to_lp_template` (`col_starts[..] = ..len() as i32` x2, `row_indices.push(row as i32)` x1; 3 sites); 4 sites
 why-now:   HiGHS CSC index arrays are `i32` by API contract; replacing the casts with checked conversions adds a new error path (`TryFrom`) in the solver production path, which the clippy-baseline ticket must not introduce; the model is far below 2^31 rows / non-zeros so the cast never wraps in practice
@@ -51,3 +40,15 @@ blast:     crates/labdessem-solver/src/conversion.rs, crates/labdessem-solver/sr
 origin:    plan eficiencia-memoria-robustez, ticket-000e-zerar-clippy-do-solver
 
 ## Paid
+
+### DEBT-001
+what:      `#[allow(clippy::expect_used)]` on the `validate().expect(..)` calls in crates/labdessem-solver/src/backends/highs.rs: `HighsSolver::load_model` (LpTemplate) and `HighsSolver::add_rows` (RowBatch); 2 sites
+why-now:   the only clean fix turns the panic into a `Result` from `SolverInterface::load_model` / `add_rows`, a public-signature and error-path change that the clippy-baseline ticket must not make; the panic on a structurally invalid template/batch (a caller bug) is kept bit-for-bit
+quadrant:  deliberate x prudent
+interest:  low and non-compounding: the panic path already exists and is unchanged; the suppression hides two `expect` calls on solver-facing input from the workspace `expect_used` lint, and `solver-contract.md` §6 asks for typed errors on this boundary
+payoff:    remove both `#[allow]` attributes and their breadcrumbs when `load_model` / `add_rows` return a typed `Result` (E6 typed-error work: patches / threads / solver status as `Result`, tickets 069-071 of plan eficiencia-memoria-robustez); E6 absorbs these sites
+trigger:   E6 tickets 069-071 land (or any change that alters the `SolverInterface` signatures)
+owner:     solver maintainer (hpc-rust-developer, E6 owner)
+blast:     crates/labdessem-solver/src/backends/highs.rs and every `SolverInterface` caller (labdessem-simulation, labdessem-cli, labdessem-uc via the trait); tests: `cargo test -p labdessem-solver`, `cargo clippy -p labdessem-solver --no-deps --all-targets --all-features -- -D warnings`
+origin:    plan eficiencia-memoria-robustez, ticket-000e-zerar-clippy-do-solver
+paid:      plan eficiencia-memoria-robustez: ticket-023 (`load_model` returns `Result`, site gone) and ticket-026 (`add_rows` returns `Result`, last site gone; `grep -rn DEBT-001 crates/` is empty)
