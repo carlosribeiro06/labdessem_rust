@@ -1,4 +1,8 @@
-use crate::{SolveMode, indexing::Indexing};
+use crate::{
+    SolveMode,
+    indexing::Indexing,
+    layout::{VarFamily, VarRef},
+};
 use labdessem_core::system::System;
 use labdessem_uc::types::CommitmentDomain;
 use labdessem_uc::{
@@ -45,6 +49,31 @@ pub struct Variables {
 }
 
 impl Variables {
+    pub fn family(&self, family: VarFamily) -> &[Variable] {
+        match family {
+            VarFamily::ThermalGeneration => &self.thermal_generation,
+            VarFamily::HydroGeneration => &self.hydro_generation,
+            VarFamily::HydroTurbining => &self.hydro_turbining,
+            VarFamily::HydroSpillage => &self.hydro_spillage,
+            VarFamily::HydroDiversion => &self.hydro_diversion,
+            VarFamily::Pumping => &self.pumping,
+            VarFamily::HydroVolume => &self.hydro_volume,
+            VarFamily::FutureCost => &self.future_cost,
+            VarFamily::RenewableGeneration => &self.renewable_generation,
+            VarFamily::Interchange => &self.interchange,
+            VarFamily::ThermalCommitment => &self.thermal_commitment,
+            VarFamily::ThermalStartup => &self.thermal_startup,
+            VarFamily::ThermalShutdown => &self.thermal_shutdown,
+            VarFamily::HydroCommitment => &self.hydro_commitment,
+            VarFamily::NetworkFlowSlack => &self.network_flow_slack,
+            VarFamily::OperationalLimitSlack => &self.operational_limit_slack,
+        }
+    }
+
+    pub fn get(&self, var: VarRef) -> Option<&Variable> {
+        self.family(var.family).get(var.idx())
+    }
+
     pub fn for_system(system: &System, indexing: &Indexing, solve_mode: SolveMode) -> Self {
         let horizon = system.horizon.periods;
 

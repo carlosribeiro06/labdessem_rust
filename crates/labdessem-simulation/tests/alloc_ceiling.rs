@@ -11,7 +11,9 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 166753, measured by ticket-038.
+/// Heap blocks the whole run allocates, exactly, with no slack: 166735, measured by ticket-041
+/// (166753 by ticket-038; the LP conversion no longer builds an intermediate `Vec` of variable
+/// references).
 ///
 /// The ceiling is not zero because `good_lp`'s `HighsSolver` rebuilds the problem on every `solve`
 /// and allocates while doing so (ticket-028, ADR-007). The labdessem kernels are pinned to zero
@@ -27,7 +29,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// in other profiles, and the constant must not be set from one.
 ///
 /// Review trigger: ticket-056 replaces this ceiling with zero once the backend keeps a resident model.
-const ALLOC_BLOCK_CEILING: u64 = 166_753;
+const ALLOC_BLOCK_CEILING: u64 = 166_735;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

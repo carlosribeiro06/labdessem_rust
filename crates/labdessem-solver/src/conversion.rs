@@ -3,9 +3,8 @@
 use std::collections::HashMap;
 
 use labdessem_model::{
-    Model,
-    constraints::ConstraintSense,
-    variables::{Variable, VariableDomain as ModelVariableDomain},
+    ColumnLayout, Model, VarFamily, constraints::ConstraintSense,
+    variables::VariableDomain as ModelVariableDomain,
 };
 
 use crate::{LpTemplate, SolverError, VariableDomain};
@@ -21,40 +20,43 @@ use crate::{LpTemplate, SolverError, VariableDomain};
 /// name is no column, and [`SolverError::UnknownVariable`] for a constraint term whose name is no
 /// column.
 pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
-    let all_variables = collect_variables(model);
-    let num_cols = all_variables.len();
+    let layout = ColumnLayout::from_variables(&model.variables);
+    let num_cols = layout.num_cols();
     let num_rows = model.constraints.linear_constraints.len();
 
-    // Build name → column index mapping
+    // Build name → column index mapping, column bounds and domains
     let mut var_name_to_col: HashMap<&str, usize> = HashMap::with_capacity(num_cols);
-    for (idx, var) in all_variables.iter().enumerate() {
-        if var_name_to_col.insert(var.name.as_str(), idx).is_some() {
-            return Err(SolverError::DuplicateVariable {
-                name: var.name.clone(),
-            });
-        }
-    }
-
-    // Build column bounds and domains
     let mut col_lower = Vec::with_capacity(num_cols);
     let mut col_upper = Vec::with_capacity(num_cols);
     let mut col_domains = Vec::with_capacity(num_cols);
     let mut objective = vec![0.0; num_cols];
 
-    for var in &all_variables {
-        let lb = var.fixed_value.unwrap_or(var.lower_bound);
-        let ub = var
-            .fixed_value
-            .unwrap_or_else(|| var.upper_bound.unwrap_or(f64::INFINITY));
-        col_lower.push(lb);
-        col_upper.push(ub);
+    for family in VarFamily::ALL {
+        for var in model.variables.family(family) {
+            if var_name_to_col
+                .insert(var.name.as_str(), col_lower.len())
+                .is_some()
+            {
+                return Err(SolverError::DuplicateVariable {
+                    name: var.name.clone(),
+                });
+            }
 
-        let domain = match var.domain {
-            ModelVariableDomain::Continuous => VariableDomain::Continuous,
-            ModelVariableDomain::Binary => VariableDomain::Binary,
-        };
-        col_domains.push(domain);
+            let lb = var.fixed_value.unwrap_or(var.lower_bound);
+            let ub = var
+                .fixed_value
+                .unwrap_or_else(|| var.upper_bound.unwrap_or(f64::INFINITY));
+            col_lower.push(lb);
+            col_upper.push(ub);
+
+            let domain = match var.domain {
+                ModelVariableDomain::Continuous => VariableDomain::Continuous,
+                ModelVariableDomain::Binary => VariableDomain::Binary,
+            };
+            col_domains.push(domain);
+        }
     }
+    debug_assert_eq!(col_lower.len(), num_cols);
 
     // Fill objective coefficients
     for term in &model.objective.terms {
@@ -152,36 +154,16 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
     })
 }
 
-fn collect_variables(model: &Model) -> Vec<&Variable> {
-    let vars = &model.variables;
-    let mut all = Vec::new();
-    all.extend(vars.thermal_generation.iter());
-    all.extend(vars.hydro_generation.iter());
-    all.extend(vars.hydro_turbining.iter());
-    all.extend(vars.hydro_spillage.iter());
-    all.extend(vars.hydro_diversion.iter());
-    all.extend(vars.pumping.iter());
-    all.extend(vars.hydro_volume.iter());
-    all.extend(vars.future_cost.iter());
-    all.extend(vars.renewable_generation.iter());
-    all.extend(vars.interchange.iter());
-    all.extend(vars.thermal_commitment.iter());
-    all.extend(vars.thermal_startup.iter());
-    all.extend(vars.thermal_shutdown.iter());
-    all.extend(vars.hydro_commitment.iter());
-    all.extend(vars.network_flow_slack.iter());
-    all.extend(vars.operational_limit_slack.iter());
-    all
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use labdessem_io::read_study_from_path;
     use labdessem_model::SolveMode;
+    use labdessem_model::VarRef;
     use labdessem_model::constraints::LinearTerm;
     use labdessem_model::objective::ObjectiveTerm;
+    use labdessem_model::variables::{Variable, Variables};
     use std::path::PathBuf;
 
     fn examples_24barras_path() -> PathBuf {
@@ -319,5 +301,128 @@ mod tests {
             matches!(&error, SolverError::DuplicateVariable { name } if *name == copied),
             "{error:?}"
         );
+    }
+
+    fn slack(name: &str, upper_bound: f64) -> Variable {
+        Variable {
+            name: name.to_owned(),
+            lower_bound: 0.0,
+            upper_bound: Some(upper_bound),
+            domain: ModelVariableDomain::Continuous,
+            fixed_value: None,
+        }
+    }
+
+    fn milp_model_24barras_with_slacks() -> Model {
+        let system = read_study_from_path(examples_24barras_path()).expect("should read case");
+        let mut model = Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming);
+        model
+            .variables
+            .network_flow_slack
+            .push(slack("flow_slack_probe", 11.0));
+        model
+            .variables
+            .operational_limit_slack
+            .push(slack("limit_slack_probe", 13.0));
+        model
+    }
+
+    fn legacy_order(vars: &Variables) -> Vec<&Variable> {
+        [
+            &vars.thermal_generation,
+            &vars.hydro_generation,
+            &vars.hydro_turbining,
+            &vars.hydro_spillage,
+            &vars.hydro_diversion,
+            &vars.pumping,
+            &vars.hydro_volume,
+            &vars.future_cost,
+            &vars.renewable_generation,
+            &vars.interchange,
+            &vars.thermal_commitment,
+            &vars.thermal_startup,
+            &vars.thermal_shutdown,
+            &vars.hydro_commitment,
+            &vars.network_flow_slack,
+            &vars.operational_limit_slack,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    #[test]
+    fn layout_column_order_matches_legacy_collect_order() {
+        let model = milp_model_24barras_with_slacks();
+        let legacy = legacy_order(&model.variables);
+        let legacy_names: Vec<Option<&str>> =
+            legacy.iter().map(|v| Some(v.name.as_str())).collect();
+
+        let layout = ColumnLayout::from_variables(&model.variables);
+        let mut layout_names: Vec<Option<&str>> = vec![None; layout.num_cols()];
+        for family in VarFamily::ALL {
+            for (idx, var) in model.variables.family(family).iter().enumerate() {
+                let column = layout
+                    .column(VarRef::new(family, idx))
+                    .expect("index inside its family");
+                layout_names[column] = Some(var.name.as_str());
+            }
+        }
+        assert_eq!(layout_names, legacy_names);
+
+        let template = model_to_lp_template(&model).expect("should convert");
+        assert_eq!(template.num_cols, legacy.len());
+        let bits = |values: &[f64]| values.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let lower: Vec<f64> = legacy
+            .iter()
+            .map(|v| v.fixed_value.unwrap_or(v.lower_bound))
+            .collect();
+        let upper: Vec<f64> = legacy
+            .iter()
+            .map(|v| {
+                v.fixed_value
+                    .unwrap_or(v.upper_bound.unwrap_or(f64::INFINITY))
+            })
+            .collect();
+        assert_eq!(bits(&template.col_lower), bits(&lower));
+        assert_eq!(bits(&template.col_upper), bits(&upper));
+        let domains: Vec<VariableDomain> = legacy
+            .iter()
+            .map(|v| match v.domain {
+                ModelVariableDomain::Continuous => VariableDomain::Continuous,
+                ModelVariableDomain::Binary => VariableDomain::Binary,
+            })
+            .collect();
+        assert_eq!(template.col_domains, domains);
+
+        let position: HashMap<&str, usize> = legacy
+            .iter()
+            .enumerate()
+            .map(|(col, v)| (v.name.as_str(), col))
+            .collect();
+        let mut expected: Vec<(usize, usize, u64)> = Vec::new();
+        for (row, constraint) in model.constraints.linear_constraints.iter().enumerate() {
+            for term in &constraint.terms {
+                expected.push((
+                    position[term.variable.as_str()],
+                    row,
+                    term.coefficient.to_bits(),
+                ));
+            }
+        }
+        expected.sort_by_key(|&(col, row, _)| (col, row));
+        let mut actual: Vec<(usize, usize, u64)> = Vec::new();
+        for col in 0..template.num_cols {
+            let nz = usize::try_from(template.col_starts[col]).unwrap()
+                ..usize::try_from(template.col_starts[col + 1]).unwrap();
+            for k in nz {
+                actual.push((
+                    col,
+                    usize::try_from(template.row_indices[k]).unwrap(),
+                    template.values[k].to_bits(),
+                ));
+            }
+        }
+        assert_eq!(actual, expected);
     }
 }
