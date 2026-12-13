@@ -374,6 +374,10 @@ fn operational_limit_output_unit(variable: OperationalLimitVariable) -> &'static
     }
 }
 
+/// Per branch with flow cuts, the final flow of largest magnitude over its cut periods.
+///
+/// `final_line_flows` must come from `compute_line_flows` on the same `system` (or be empty):
+/// ordered period then branch, so branch `b` in 1-based period `p` sits at `(p - 1) * L + b`.
 pub(crate) fn summarize_added_flow_cut_lines(
     system: &System,
     cut_keys: &BTreeSet<FlowCutKey>,
@@ -387,13 +391,17 @@ pub(crate) fn summarize_added_flow_cut_lines(
             .push(cut_key.period + 1);
     }
 
+    let branch_count = system.branches.len();
     let mut output = Vec::with_capacity(periods_by_branch.len());
     for (branch_idx, active_periods) in periods_by_branch {
         let branch = &system.branches[branch_idx];
-        let selected_flow = final_line_flows
+        let selected_flow = active_periods
             .iter()
-            .filter(|line_flow| {
-                line_flow.branch_id == branch.id && active_periods.contains(&line_flow.period)
+            .filter_map(|&period| {
+                let line_flow = final_line_flows.get((period - 1) * branch_count + branch_idx)?;
+                debug_assert_eq!(line_flow.branch_id, branch.id);
+                debug_assert_eq!(line_flow.period, period);
+                Some(line_flow)
             })
             .max_by(|left, right| left.flow_mw.abs().total_cmp(&right.flow_mw.abs()));
 
@@ -485,19 +493,23 @@ pub(crate) fn compute_cmb_cmo_data(
 // tests: a panic is the failure report
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
         add_network_flow_slack_variable, add_operational_limit_slacks,
         collect_operational_limit_infeasibilities, extend_cut_set, first_slack_column,
+        summarize_added_flow_cut_lines,
     };
-    use crate::results::{FlowViolation, OperationalLimitInfeasibilityRecord};
+    use crate::results::{
+        AddedFlowCutLineResult, FlowViolation, LineFlowResult, OperationalLimitInfeasibilityRecord,
+    };
     use crate::workflow::IterationStage;
     use labdessem_core::ids::{BranchId, HydroPlantId, ThermalPlantId};
     use labdessem_core::system::{
-        OperationalLimit, OperationalLimitTarget, OperationalLimitVariable,
+        OperationalLimit, OperationalLimitTarget, OperationalLimitVariable, System,
     };
     use labdessem_core::test_support::minimal_system_with_hydro;
+    use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
     use labdessem_model::{Model, SolveMode};
     use labdessem_network::FlowCutKey;
     use labdessem_solver::LpSolution;
@@ -641,6 +653,149 @@ mod tests {
         assert_eq!(
             cuts.into_iter().collect::<Vec<_>>(),
             vec![key(1, 0), key(1, 2), key(2, 0), key(2, 2)]
+        );
+    }
+
+    fn summarize_added_flow_cut_lines_linear_scan(
+        system: &System,
+        cut_keys: &BTreeSet<FlowCutKey>,
+        final_line_flows: &[LineFlowResult],
+    ) -> Vec<AddedFlowCutLineResult> {
+        let mut periods_by_branch = BTreeMap::<usize, Vec<usize>>::new();
+        for cut_key in cut_keys {
+            periods_by_branch
+                .entry(cut_key.branch_idx)
+                .or_default()
+                .push(cut_key.period + 1);
+        }
+
+        let mut output = Vec::with_capacity(periods_by_branch.len());
+        for (branch_idx, active_periods) in periods_by_branch {
+            let branch = &system.branches[branch_idx];
+            let selected_flow = final_line_flows
+                .iter()
+                .filter(|line_flow| {
+                    line_flow.branch_id == branch.id && active_periods.contains(&line_flow.period)
+                })
+                .max_by(|left, right| left.flow_mw.abs().total_cmp(&right.flow_mw.abs()));
+
+            let flow_mw = selected_flow.map_or(0.0, |line_flow| line_flow.flow_mw);
+
+            output.push(AddedFlowCutLineResult {
+                branch_id: branch.id,
+                branch_name: branch.name.clone(),
+                from_bus_id: branch.from_bus_id,
+                to_bus_id: branch.to_bus_id,
+                flow_mw,
+                limit_mw: branch.thermal_limit_mw,
+            });
+        }
+
+        output
+    }
+
+    const FLOW_PERIODS: usize = 5;
+    const FLOW_BRANCHES: usize = 8;
+
+    /// Distinct per (period, branch); `period` is 1-based. Cut cells hold the ties and
+    /// the decoys sit on neighbouring non-cut cells, so a wrong index changes the result.
+    fn final_flow_mw(period: usize, branch_idx: usize) -> f64 {
+        let sign = if (period + branch_idx).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        let fraction = 0.01 * period as f64 + 0.001 * branch_idx as f64;
+        match (period, branch_idx) {
+            (1, 0) => 50.0,
+            (2, 0) => 99.0,
+            (5, 0) => -50.0,
+            (4, 2) => -88.0,
+            (2, 5) => 30.45,
+            (4, 5) => -30.35,
+            (1, 7) => -45.0,
+            (3, 7) => 45.0,
+            (_, 1 | 3 | 4 | 6) => sign * (90.0 + fraction),
+            _ => sign * (((period * 7 + branch_idx * 13) % 37) as f64 + 0.5 + fraction),
+        }
+    }
+
+    fn assert_same_summary(actual: &[AddedFlowCutLineResult], expected: &[AddedFlowCutLineResult]) {
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert_eq!(actual.branch_id, expected.branch_id);
+            assert_eq!(actual.branch_name, expected.branch_name);
+            assert_eq!(actual.from_bus_id, expected.from_bus_id);
+            assert_eq!(actual.to_bus_id, expected.to_bus_id);
+            assert_eq!(actual.flow_mw.to_bits(), expected.flow_mw.to_bits());
+            assert_eq!(actual.limit_mw.to_bits(), expected.limit_mw.to_bits());
+        }
+    }
+
+    #[test]
+    fn summarize_added_flow_cut_lines_matches_linear_scan() {
+        let system = synthetic_system(
+            1,
+            &SyntheticDims {
+                buses: 6,
+                branches: FLOW_BRANCHES,
+                thermals: 2,
+                hydros: 1,
+                submarkets: 2,
+                periods: FLOW_PERIODS,
+                line_capacity_factor: 2.0,
+            },
+        );
+        let final_line_flows: Vec<LineFlowResult> = (1..=FLOW_PERIODS)
+            .flat_map(|period| {
+                system
+                    .branches
+                    .iter()
+                    .enumerate()
+                    .map(move |(branch_idx, branch)| LineFlowResult {
+                        branch_id: branch.id,
+                        branch_name: branch.name.clone(),
+                        from_bus_name: String::new(),
+                        to_bus_name: String::new(),
+                        period,
+                        flow_mw: final_flow_mw(period, branch_idx),
+                        limit_mw: branch.thermal_limit_mw,
+                    })
+            })
+            .collect();
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let cut_keys = BTreeSet::from([
+            key(0, 0),
+            key(0, 4),
+            key(2, 1),
+            key(2, 2),
+            key(2, 4),
+            key(5, 1),
+            key(5, 3),
+            key(7, 0),
+            key(7, 2),
+            key(7, 3),
+        ]);
+
+        let actual = summarize_added_flow_cut_lines(&system, &cut_keys, &final_line_flows);
+        let expected =
+            summarize_added_flow_cut_lines_linear_scan(&system, &cut_keys, &final_line_flows);
+
+        assert_same_summary(&actual, &expected);
+        assert_eq!(actual.len(), 4);
+        // Ties on |flow|: the last candidate in ascending period order wins.
+        assert_eq!(actual[0].flow_mw.to_bits(), (-50.0_f64).to_bits());
+        assert_eq!(actual[3].flow_mw.to_bits(), 45.0_f64.to_bits());
+
+        let actual = summarize_added_flow_cut_lines(&system, &cut_keys, &[]);
+        let expected = summarize_added_flow_cut_lines_linear_scan(&system, &cut_keys, &[]);
+
+        assert_same_summary(&actual, &expected);
+        assert_eq!(actual.len(), 4);
+        assert!(
+            actual
+                .iter()
+                .all(|line| line.flow_mw.to_bits() == 0.0_f64.to_bits())
         );
     }
 }
