@@ -16,7 +16,7 @@ use crate::results::IterativeSimulationResult;
 use crate::workflow::{ExecutionOption, IterationStage};
 
 use super::helpers::{compute_cmb_cmo_data, extend_cut_set, summarize_added_flow_cut_lines};
-use super::solve::{run_lp_cut_loop, solve_stage, solve_stage_without_network};
+use super::solve::{StageSolution, run_lp_cut_loop, solve_stage, solve_stage_without_network};
 
 /// Run simulation with the specified execution option.
 pub fn run_simulation(
@@ -78,16 +78,9 @@ pub(super) fn run_simulation_with_state(
             &mut solver,
         ),
     }?;
-    // LP-CALC-CMO, the last solve of every path, solves in LP-FIXED.
     result.max_swallowing = max_swallowing
         .as_deref()
-        .map(|state| {
-            state.outcome(
-                system,
-                SolveMode::LinearProgrammingWithFixedCommitment,
-                &result.cmo_solution,
-            )
-        })
+        .map(|state| state.outcome(system, &result.cmo_solution))
         .transpose()?;
     Ok(result)
 }
@@ -121,7 +114,12 @@ fn run_iterative_simulation_strategy(
         solver,
     )?;
 
-    let (milp_summary, milp_violations, milp_used_slacks) = solve_stage(
+    let StageSolution {
+        solution: milp_summary,
+        violations: milp_violations,
+        used_slacks: milp_used_slacks,
+        ..
+    } = solve_stage(
         system,
         &dc_network,
         SolveMode::MixedIntegerLinearProgramming,
@@ -139,7 +137,11 @@ fn run_iterative_simulation_strategy(
 
     if milp_violations.is_empty() || milp_used_slacks {
         let all_cuts = all_flow_constraints(system);
-        let cmo_solution = solve_stage(
+        let StageSolution {
+            solution: cmo_solution,
+            rows: cmo_rows,
+            ..
+        } = solve_stage(
             system,
             &dc_network,
             SolveMode::LinearProgrammingWithFixedCommitment,
@@ -153,8 +155,7 @@ fn run_iterative_simulation_strategy(
             &mut operational_limit_infeasibilities,
             &mut flow_buffers,
             solver,
-        )?
-        .0;
+        )?;
 
         let indexing = labdessem_model::indexing::Indexing::from_system(system);
         let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
@@ -163,12 +164,18 @@ fn run_iterative_simulation_strategy(
         let added_flow_cut_lines =
             summarize_added_flow_cut_lines(system, &accumulated_cuts, &final_line_flows);
 
-        let (cmb_records, cmo_values, flow_cut_mapping) =
-            compute_cmb_cmo_data(system, Some(&dc_network), &cmo_solution, &all_cuts);
+        let (cmb_records, cmo_values, flow_cut_mapping) = compute_cmb_cmo_data(
+            system,
+            Some(&dc_network),
+            &cmo_solution,
+            &cmo_rows,
+            &all_cuts,
+        )?;
 
         return Ok(IterativeSimulationResult {
             steps,
             cmo_solution,
+            cmo_rows,
             final_violations: milp_violations,
             accumulated_flow_cuts: accumulated_cuts.len(),
             final_line_flows,
@@ -187,7 +194,11 @@ fn run_iterative_simulation_strategy(
     let mut fixed_iteration = 1usize;
     let final_violations;
     loop {
-        let (_, violations, used_slacks) = solve_stage(
+        let StageSolution {
+            violations,
+            used_slacks,
+            ..
+        } = solve_stage(
             system,
             &dc_network,
             SolveMode::LinearProgrammingWithFixedCommitment,
@@ -224,7 +235,11 @@ fn run_iterative_simulation_strategy(
     }
 
     let all_cuts = all_flow_constraints(system);
-    let cmo_solution = solve_stage(
+    let StageSolution {
+        solution: cmo_solution,
+        rows: cmo_rows,
+        ..
+    } = solve_stage(
         system,
         &dc_network,
         SolveMode::LinearProgrammingWithFixedCommitment,
@@ -238,8 +253,7 @@ fn run_iterative_simulation_strategy(
         &mut operational_limit_infeasibilities,
         &mut flow_buffers,
         solver,
-    )?
-    .0;
+    )?;
 
     let indexing = labdessem_model::indexing::Indexing::from_system(system);
     let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
@@ -248,12 +262,18 @@ fn run_iterative_simulation_strategy(
     let added_flow_cut_lines =
         summarize_added_flow_cut_lines(system, &accumulated_cuts, &final_line_flows);
 
-    let (cmb_records, cmo_values, flow_cut_mapping) =
-        compute_cmb_cmo_data(system, Some(&dc_network), &cmo_solution, &all_cuts);
+    let (cmb_records, cmo_values, flow_cut_mapping) = compute_cmb_cmo_data(
+        system,
+        Some(&dc_network),
+        &cmo_solution,
+        &cmo_rows,
+        &all_cuts,
+    )?;
 
     Ok(IterativeSimulationResult {
         steps,
         cmo_solution,
+        cmo_rows,
         final_violations,
         accumulated_flow_cuts: accumulated_cuts.len(),
         final_line_flows,
@@ -281,7 +301,11 @@ fn run_single_milp_simulation(
         let dc_network = DcNetworkModel::from_system(system)?;
         let mut flow_buffers = FlowBuffers::new(system, &dc_network);
         let accumulated_cuts = all_flow_constraints(system);
-        let (milp_summary, final_violations, _) = solve_stage(
+        let StageSolution {
+            solution: milp_summary,
+            violations: final_violations,
+            ..
+        } = solve_stage(
             system,
             &dc_network,
             SolveMode::MixedIntegerLinearProgramming,
@@ -297,7 +321,11 @@ fn run_single_milp_simulation(
             solver,
         )?;
 
-        let cmo_solution = solve_stage(
+        let StageSolution {
+            solution: cmo_solution,
+            rows: cmo_rows,
+            ..
+        } = solve_stage(
             system,
             &dc_network,
             SolveMode::LinearProgrammingWithFixedCommitment,
@@ -311,8 +339,7 @@ fn run_single_milp_simulation(
             &mut operational_limit_infeasibilities,
             &mut flow_buffers,
             solver,
-        )?
-        .0;
+        )?;
 
         let indexing = labdessem_model::indexing::Indexing::from_system(system);
         let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
@@ -321,12 +348,18 @@ fn run_single_milp_simulation(
         let added_flow_cut_lines =
             summarize_added_flow_cut_lines(system, &accumulated_cuts, &final_line_flows);
 
-        let (cmb_records, cmo_values, flow_cut_mapping) =
-            compute_cmb_cmo_data(system, Some(&dc_network), &cmo_solution, &accumulated_cuts);
+        let (cmb_records, cmo_values, flow_cut_mapping) = compute_cmb_cmo_data(
+            system,
+            Some(&dc_network),
+            &cmo_solution,
+            &cmo_rows,
+            &accumulated_cuts,
+        )?;
 
         return Ok(IterativeSimulationResult {
             steps,
             cmo_solution,
+            cmo_rows,
             final_violations,
             accumulated_flow_cuts: accumulated_cuts.len(),
             final_line_flows,
@@ -340,7 +373,7 @@ fn run_single_milp_simulation(
         });
     }
 
-    let milp_summary = solve_stage_without_network(
+    let (milp_summary, _) = solve_stage_without_network(
         system,
         SolveMode::MixedIntegerLinearProgramming,
         None,
@@ -352,7 +385,7 @@ fn run_single_milp_simulation(
         solver,
     )?;
 
-    let cmo_solution = solve_stage_without_network(
+    let (cmo_solution, cmo_rows) = solve_stage_without_network(
         system,
         SolveMode::LinearProgrammingWithFixedCommitment,
         Some(&milp_summary),
@@ -366,11 +399,12 @@ fn run_single_milp_simulation(
 
     let empty_cuts = BTreeSet::new();
     let (cmb_records, cmo_values, flow_cut_mapping) =
-        compute_cmb_cmo_data(system, None, &cmo_solution, &empty_cuts);
+        compute_cmb_cmo_data(system, None, &cmo_solution, &cmo_rows, &empty_cuts)?;
 
     Ok(IterativeSimulationResult {
         steps,
         cmo_solution,
+        cmo_rows,
         final_violations: Vec::new(),
         accumulated_flow_cuts: 0,
         final_line_flows: Vec::new(),
@@ -404,7 +438,7 @@ fn run_simulation_without_network(
         solver,
     )?;
 
-    let milp_summary = solve_stage_without_network(
+    let (milp_summary, _) = solve_stage_without_network(
         system,
         SolveMode::MixedIntegerLinearProgramming,
         None,
@@ -416,7 +450,7 @@ fn run_simulation_without_network(
         solver,
     )?;
 
-    let cmo_solution = solve_stage_without_network(
+    let (cmo_solution, cmo_rows) = solve_stage_without_network(
         system,
         SolveMode::LinearProgrammingWithFixedCommitment,
         Some(&milp_summary),
@@ -430,11 +464,12 @@ fn run_simulation_without_network(
 
     let empty_cuts = BTreeSet::new();
     let (cmb_records, cmo_values, flow_cut_mapping) =
-        compute_cmb_cmo_data(system, None, &cmo_solution, &empty_cuts);
+        compute_cmb_cmo_data(system, None, &cmo_solution, &cmo_rows, &empty_cuts)?;
 
     Ok(IterativeSimulationResult {
         steps,
         cmo_solution,
+        cmo_rows,
         final_violations: Vec::new(),
         accumulated_flow_cuts: 0,
         final_line_flows: Vec::new(),

@@ -1,50 +1,40 @@
 //! Solution accessor for typed, index-based access to LP solution data.
 
-use labdessem_model::indexing::{
-    ColumnOffsets, ConstraintOffsetParams, ConstraintOffsets, Indexing,
-};
+use labdessem_model::RowLayout;
+use labdessem_model::indexing::{ColumnOffsets, Indexing};
 
 use crate::types::LpSolution;
 
 /// Ergonomic wrapper for index-based solution access.
 ///
-/// Combines `LpSolution` arrays with `ColumnOffsets` and `ConstraintOffsets`
-/// to provide typed accessor methods for each variable and constraint type.
+/// Combines `LpSolution` arrays with `ColumnOffsets` to provide typed accessor methods for each
+/// variable. The dual accessors take the `RowLayout` of the model that produced the solution.
 pub struct SolutionAccessor<'a> {
     solution: &'a LpSolution,
     col_offsets: ColumnOffsets,
-    row_offsets: ConstraintOffsets,
     horizon: usize,
     num_hydro_plants: usize,
     num_hydro_units: usize,
     num_thermal_units: usize,
     num_renewable_plants: usize,
     num_pumping_plants: usize,
-    num_submarkets: usize,
 }
 
 impl<'a> SolutionAccessor<'a> {
     /// Create a new accessor from solution and indexing data.
     #[must_use]
-    pub fn new(
-        solution: &'a LpSolution,
-        indexing: &Indexing,
-        params: &ConstraintOffsetParams,
-    ) -> Self {
-        let col_offsets = indexing.compute_column_offsets(params.horizon);
-        let row_offsets = indexing.compute_constraint_offsets(params);
+    pub fn new(solution: &'a LpSolution, indexing: &Indexing, horizon: usize) -> Self {
+        let col_offsets = indexing.compute_column_offsets(horizon);
 
         Self {
             solution,
             col_offsets,
-            row_offsets,
-            horizon: params.horizon,
+            horizon,
             num_hydro_plants: indexing.hydro_plant_entries.len(),
             num_hydro_units: indexing.hydro_units,
             num_thermal_units: indexing.thermal_units,
             num_renewable_plants: indexing.renewable_plants,
             num_pumping_plants: indexing.pumping_plants,
-            num_submarkets: indexing.submarkets,
         }
     }
 
@@ -74,12 +64,6 @@ impl<'a> SolutionAccessor<'a> {
     #[must_use]
     pub fn col_offsets(&self) -> &ColumnOffsets {
         &self.col_offsets
-    }
-
-    /// Returns the row offsets.
-    #[must_use]
-    pub fn row_offsets(&self) -> &ConstraintOffsets {
-        &self.row_offsets
     }
 
     // -------------------------------------------------------------------------
@@ -228,33 +212,47 @@ impl<'a> SolutionAccessor<'a> {
     // Dual variable accessors
     // -------------------------------------------------------------------------
 
-    /// Demand balance dual (CMO) for submarket at given period.
+    /// Demand balance dual (CMO) for submarket at given period, or `None` when `rows` has no such
+    /// row or the dual vector does not reach it.
     #[must_use]
-    pub fn demand_balance_dual(&self, submarket_idx: usize, period: usize) -> f64 {
-        debug_assert!(submarket_idx < self.num_submarkets);
-        debug_assert!(period < self.horizon);
-        let idx = self.row_offsets.demand_balance + submarket_idx * self.horizon + period;
-        self.solution.dual.get(idx).copied().unwrap_or(0.0)
+    pub fn demand_balance_dual(
+        &self,
+        rows: &RowLayout,
+        submarket_idx: usize,
+        period: usize,
+    ) -> Option<f64> {
+        let row = rows.demand_balance(submarket_idx, period)?;
+        self.solution.dual.get(row).copied()
     }
 
-    /// Hydro balance dual for plant at given period.
+    /// Hydro balance dual for plant at given period, or `None` when `rows` has no such row or the
+    /// dual vector does not reach it.
     #[must_use]
-    pub fn hydro_balance_dual(&self, plant_idx: usize, period: usize) -> f64 {
-        debug_assert!(plant_idx < self.num_hydro_plants);
-        debug_assert!(period < self.horizon);
-        let idx = self.row_offsets.hydro_balance + plant_idx * self.horizon + period;
-        self.solution.dual.get(idx).copied().unwrap_or(0.0)
+    pub fn hydro_balance_dual(
+        &self,
+        rows: &RowLayout,
+        plant_idx: usize,
+        period: usize,
+    ) -> Option<f64> {
+        let row = rows.hydro_balance(plant_idx, period)?;
+        self.solution.dual.get(row).copied()
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::SolutionAccessor;
     use crate::types::LpSolution;
+    use crate::{HighsSolver, SolverInterface, model_to_lp_template};
+    use labdessem_io::read_study_from_path;
+    use labdessem_model::constraints::{ConstraintSense, ConstraintSet, LinearConstraint};
     use labdessem_model::indexing::{
-        ConstraintOffsetParams, HydroPlantIndex, HydroUnitIndex, Indexing, RenewablePlantIndex,
-        ThermalUnitIndex,
+        HydroPlantIndex, HydroUnitIndex, Indexing, RenewablePlantIndex, ThermalUnitIndex,
     };
+    use labdessem_model::{Model, RowLayout, RowRef, SolveMode};
 
     fn test_indexing() -> Indexing {
         // SubmarketId is re-exported from labdessem_core via labdessem_model
@@ -324,14 +322,9 @@ mod tests {
     #[test]
     fn accessor_thermal_generation() {
         let indexing = test_indexing();
-        let params = ConstraintOffsetParams {
-            horizon: 3,
-            ..Default::default()
-        };
         let col_offsets = indexing.compute_column_offsets(3);
-        let row_offsets = indexing.compute_constraint_offsets(&params);
-        let solution = test_solution(col_offsets.total, row_offsets.total);
-        let accessor = SolutionAccessor::new(&solution, &indexing, &params);
+        let solution = test_solution(col_offsets.total, 0);
+        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
 
         // thermal_generation starts at offset 0
         // unit 0, period 0 -> index 0
@@ -345,50 +338,125 @@ mod tests {
     #[test]
     fn accessor_hydro_generation() {
         let indexing = test_indexing();
-        let params = ConstraintOffsetParams {
-            horizon: 3,
-            ..Default::default()
-        };
         let col_offsets = indexing.compute_column_offsets(3);
-        let row_offsets = indexing.compute_constraint_offsets(&params);
-        let solution = test_solution(col_offsets.total, row_offsets.total);
-        let accessor = SolutionAccessor::new(&solution, &indexing, &params);
+        let solution = test_solution(col_offsets.total, 0);
+        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
 
         // hydro_generation starts after thermal_generation (2 units × 3 periods = 6)
         // unit 0, period 0 -> index 6
         assert!((accessor.hydro_generation(0, 0) - 6.0).abs() < 1e-9);
     }
 
-    #[test]
-    fn accessor_demand_balance_dual() {
-        let indexing = test_indexing();
-        let params = ConstraintOffsetParams {
-            horizon: 3,
-            ..Default::default()
+    fn rows_of(rows: &[RowRef]) -> RowLayout {
+        let constraints = ConstraintSet {
+            linear_constraints: rows
+                .iter()
+                .map(|&row| LinearConstraint {
+                    row,
+                    name: String::new(),
+                    terms: Vec::new(),
+                    sense: ConstraintSense::Equal,
+                    rhs: 0.0,
+                })
+                .collect(),
         };
-        let col_offsets = indexing.compute_column_offsets(3);
-        let row_offsets = indexing.compute_constraint_offsets(&params);
-        let solution = test_solution(col_offsets.total, row_offsets.total);
-        let accessor = SolutionAccessor::new(&solution, &indexing, &params);
+        RowLayout::from_constraints(&constraints, 3).expect("rows are in layout order")
+    }
 
-        // demand_balance starts at row 0
-        // submarket 0, period 0 -> row 0 -> dual = 0.0
-        assert!((accessor.demand_balance_dual(0, 0) - 0.0).abs() < 1e-9);
-        // submarket 0, period 1 -> row 1 -> dual = 10.0
-        assert!((accessor.demand_balance_dual(0, 1) - 10.0).abs() < 1e-9);
+    #[test]
+    fn accessor_balance_duals_follow_the_layout_and_stop_at_the_vector() {
+        let indexing = test_indexing();
+        let col_offsets = indexing.compute_column_offsets(3);
+        let demand = |submarket, period| RowRef::DemandBalance { submarket, period };
+        let hydro = |plant, period| RowRef::HydroBalance { plant, period };
+        let rows = rows_of(&[
+            RowRef::InterchangeLimit { entry: 0 },
+            demand(0, 0),
+            demand(0, 1),
+            demand(0, 2),
+            hydro(0, 0),
+            hydro(0, 1),
+            hydro(0, 2),
+        ]);
+        let solution = test_solution(col_offsets.total, 6);
+        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
+
+        // dual of row i is 10 * i; the demand rows start after the interchange row
+        assert_eq!(accessor.demand_balance_dual(&rows, 0, 0), Some(10.0));
+        assert_eq!(accessor.demand_balance_dual(&rows, 0, 2), Some(30.0));
+        assert_eq!(accessor.hydro_balance_dual(&rows, 0, 0), Some(40.0));
+        // the last hydro row is row 6, past the six duals
+        assert_eq!(accessor.hydro_balance_dual(&rows, 0, 2), None);
+        // rows the layout does not have
+        assert_eq!(accessor.demand_balance_dual(&rows, 1, 0), None);
+        assert_eq!(accessor.demand_balance_dual(&rows, 0, 3), None);
+        assert_eq!(accessor.hydro_balance_dual(&rows, 1, 0), None);
+
+        // the last demand row is row 3, past the three duals
+        let short = test_solution(col_offsets.total, 3);
+        let accessor = SolutionAccessor::new(&short, &indexing, 3);
+        assert_eq!(accessor.demand_balance_dual(&rows, 0, 1), Some(20.0));
+        assert_eq!(accessor.demand_balance_dual(&rows, 0, 2), None);
+    }
+
+    /// A solve of the 24Barras LP and a vector of distinct duals, so that a swapped submarket,
+    /// plant or period changes the value read. The oracle is the pre-ticket arithmetic: the demand
+    /// rows start at 0 and the hydro balance rows after `submarkets * horizon`, each family
+    /// submarket-major (or plant-major) over the horizon, and a position past the vector read 0.0.
+    #[test]
+    fn duals_follow_row_layout() {
+        let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
+        let system = read_study_from_path(case).expect("24Barras should be readable");
+        let model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let horizon = system.horizon.periods;
+        let rows = RowLayout::from_constraints(&model.constraints, horizon)
+            .expect("the model rows follow the layout");
+        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        solver
+            .load_model(model_to_lp_template(&model).expect("the model converts"))
+            .expect("the template loads");
+        let solved = solver
+            .solve(None)
+            .expect("24Barras LP is feasible")
+            .to_owned();
+        let distinct = LpSolution {
+            dual: (0..rows.num_rows())
+                .map(|row| 1000.0 + row as f64)
+                .collect(),
+            ..solved.clone()
+        };
+        let submarkets = model.indexing.submarkets;
+        let plants = model.indexing.hydro_plant_entries.len();
+        assert!(submarkets > 1 && plants > 1 && horizon > 1);
+
+        let mut checked = 0;
+        for solution in [&solved, &distinct] {
+            let accessor = SolutionAccessor::new(solution, &model.indexing, horizon);
+            let old = |row: usize| solution.dual.get(row).copied().unwrap_or(0.0);
+            for period in 0..horizon {
+                for submarket in 0..submarkets {
+                    let expected = old(submarket * horizon + period);
+                    let actual = accessor.demand_balance_dual(&rows, submarket, period);
+                    assert_eq!(actual.map(f64::to_bits), Some(expected.to_bits()));
+                    checked += 1;
+                }
+                for plant in 0..plants {
+                    let expected = old(submarkets * horizon + plant * horizon + period);
+                    let actual = accessor.hydro_balance_dual(&rows, plant, period);
+                    assert_eq!(actual.map(f64::to_bits), Some(expected.to_bits()));
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 2 * horizon * (submarkets + plants));
     }
 
     #[test]
     fn accessor_objective() {
         let indexing = test_indexing();
-        let params = ConstraintOffsetParams {
-            horizon: 3,
-            ..Default::default()
-        };
         let col_offsets = indexing.compute_column_offsets(3);
-        let row_offsets = indexing.compute_constraint_offsets(&params);
-        let solution = test_solution(col_offsets.total, row_offsets.total);
-        let accessor = SolutionAccessor::new(&solution, &indexing, &params);
+        let solution = test_solution(col_offsets.total, 0);
+        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
 
         assert!((accessor.objective() - 42.0).abs() < 1e-9);
     }
@@ -397,14 +465,9 @@ mod tests {
     fn hydro_volume_reads_horizon_plus_one_layout() {
         const H: usize = 3;
         let indexing = two_plant_indexing();
-        let params = ConstraintOffsetParams {
-            horizon: H,
-            ..Default::default()
-        };
         let col_offsets = indexing.compute_column_offsets(H);
-        let row_offsets = indexing.compute_constraint_offsets(&params);
-        let solution = test_solution(col_offsets.total, row_offsets.total);
-        let accessor = SolutionAccessor::new(&solution, &indexing, &params);
+        let solution = test_solution(col_offsets.total, 0);
+        let accessor = SolutionAccessor::new(&solution, &indexing, H);
 
         // slot 0 is the initial volume, slot H is the end of the last period, and
         // plant 1 starts at stride H + 1 (not H).

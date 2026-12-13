@@ -3,35 +3,16 @@
 use std::collections::HashMap;
 
 use labdessem_core::system::System;
-use labdessem_model::indexing::{ConstraintOffsetParams, Indexing};
-use labdessem_model::names;
+use labdessem_model::indexing::Indexing;
+use labdessem_model::{RowFamily, RowLayout, names};
+use labdessem_simulation::SimulationError;
 use labdessem_solver::{LpSolution, SolutionAccessor};
-
-fn build_indexing_and_params(system: &System) -> (Indexing, ConstraintOffsetParams) {
-    let indexing = Indexing::from_system(system);
-    let params = ConstraintOffsetParams {
-        horizon: system.horizon.periods,
-        fpha_enabled: system.fpha_enabled,
-        num_fpha_segments: system
-            .hydro_plants
-            .iter()
-            .flat_map(|p| &p.fpha_segments)
-            .count(),
-        future_cost_enabled: system.future_cost_enabled,
-        num_future_cost_cuts: system.future_cost_cuts.len(),
-        num_operational_limits: system.operational_limits.len(),
-        thermal_uct_enabled: system.thermal_unit_commitment_enabled,
-        hydro_uch_enabled: system.hydro_unit_commitment_enabled,
-        is_commitment_mode: true,
-    };
-    (indexing, params)
-}
 
 /// Build variable_values HashMap from solution for output writers.
 pub fn build_variable_values(system: &System, solution: &LpSolution) -> HashMap<String, f64> {
-    let (indexing, params) = build_indexing_and_params(system);
-    let accessor = SolutionAccessor::new(solution, &indexing, &params);
+    let indexing = Indexing::from_system(system);
     let horizon = system.horizon.periods;
+    let accessor = SolutionAccessor::new(solution, &indexing, horizon);
 
     let mut variable_values = HashMap::new();
 
@@ -114,27 +95,135 @@ pub fn build_variable_values(system: &System, solution: &LpSolution) -> HashMap<
     variable_values
 }
 
-/// Build constraint_duals HashMap from solution for output writers.
-pub fn build_constraint_duals(system: &System, solution: &LpSolution) -> HashMap<String, f64> {
-    let (indexing, params) = build_indexing_and_params(system);
-    let accessor = SolutionAccessor::new(solution, &indexing, &params);
+/// Build constraint_duals HashMap from solution for output writers. `rows` is the row layout of
+/// the model that produced `solution`; a balance row without a dual is a `MissingDualRow` error.
+pub fn build_constraint_duals(
+    system: &System,
+    solution: &LpSolution,
+    rows: &RowLayout,
+) -> Result<HashMap<String, f64>, SimulationError> {
+    let indexing = Indexing::from_system(system);
     let horizon = system.horizon.periods;
+    let accessor = SolutionAccessor::new(solution, &indexing, horizon);
 
     let mut constraint_duals = HashMap::new();
 
     for (submarket_idx, submarket) in system.submarkets.iter().enumerate() {
         for period in 0..horizon {
             let name = names::demand_balance_constraint_name(&submarket.name, period);
-            constraint_duals.insert(name, accessor.demand_balance_dual(submarket_idx, period));
+            let dual = accessor
+                .demand_balance_dual(rows, submarket_idx, period)
+                .ok_or(SimulationError::MissingDualRow {
+                    family: RowFamily::DemandBalance,
+                    index: submarket_idx,
+                    period,
+                })?;
+            constraint_duals.insert(name, dual);
         }
     }
 
     for (plant_idx, plant) in system.hydro_plants.iter().enumerate() {
         for period in 0..horizon {
             let name = names::hydro_balance_constraint_name(&plant.name, period);
-            constraint_duals.insert(name, accessor.hydro_balance_dual(plant_idx, period));
+            let dual = accessor.hydro_balance_dual(rows, plant_idx, period).ok_or(
+                SimulationError::MissingDualRow {
+                    family: RowFamily::HydroBalance,
+                    index: plant_idx,
+                    period,
+                },
+            )?;
+            constraint_duals.insert(name, dual);
         }
     }
 
-    constraint_duals
+    Ok(constraint_duals)
+}
+
+#[cfg(test)]
+// tests: a panic is the failure report
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::build_constraint_duals;
+    use labdessem_core::system::System;
+    use labdessem_io::read_study_from_path;
+    use labdessem_model::{Model, RowFamily, RowLayout, SolveMode, names};
+    use labdessem_simulation::SimulationError;
+    use labdessem_solver::LpSolution;
+
+    fn case_rows_and_system() -> (System, RowLayout) {
+        let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
+        let system = read_study_from_path(case).expect("24Barras should be readable");
+        let model = Model::from_system(&system, SolveMode::LinearProgrammingWithFixedCommitment);
+        let rows = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
+            .expect("the model rows are in layout order");
+        (system, rows)
+    }
+
+    fn solution_with(dual: Vec<f64>) -> LpSolution {
+        LpSolution {
+            objective: 0.0,
+            primal: Vec::new(),
+            dual,
+            reduced_costs: Vec::new(),
+            iterations: 0,
+            solve_time_seconds: 0.0,
+        }
+    }
+
+    #[test]
+    fn constraint_duals_are_keyed_by_the_balance_rows() {
+        let (system, rows) = case_rows_and_system();
+        let horizon = system.horizon.periods;
+        let (submarkets, plants) = (system.submarkets.len(), system.hydro_plants.len());
+        assert!(submarkets > 1 && plants > 1 && horizon > 1);
+        let dual: Vec<f64> = (0..rows.num_rows())
+            .map(|row| 1.0 + 0.125 * row as f64)
+            .collect();
+
+        let duals = build_constraint_duals(&system, &solution_with(dual.clone()), &rows).unwrap();
+
+        assert_eq!(duals.len(), (submarkets + plants) * horizon);
+        for (s, submarket) in system.submarkets.iter().enumerate() {
+            for p in 0..horizon {
+                let name = names::demand_balance_constraint_name(&submarket.name, p);
+                assert_eq!(duals[&name].to_bits(), dual[s * horizon + p].to_bits());
+            }
+        }
+        for (h, plant) in system.hydro_plants.iter().enumerate() {
+            for p in 0..horizon {
+                let name = names::hydro_balance_constraint_name(&plant.name, p);
+                let row = submarkets * horizon + h * horizon + p;
+                assert_eq!(duals[&name].to_bits(), dual[row].to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn constraint_duals_without_a_balance_row_are_missing_dual_row() {
+        let (system, rows) = case_rows_and_system();
+        let horizon = system.horizon.periods;
+        let demand_rows = system.submarkets.len() * horizon;
+
+        let no_hydro = solution_with(vec![1.0; demand_rows]);
+        assert!(matches!(
+            build_constraint_duals(&system, &no_hydro, &rows),
+            Err(SimulationError::MissingDualRow {
+                family: RowFamily::HydroBalance,
+                index: 0,
+                period: 0,
+            })
+        ));
+
+        let short_demand = solution_with(vec![1.0; demand_rows - 1]);
+        assert!(matches!(
+            build_constraint_duals(&system, &short_demand, &rows),
+            Err(SimulationError::MissingDualRow {
+                family: RowFamily::DemandBalance,
+                index,
+                period,
+            }) if index == system.submarkets.len() - 1 && period == horizon - 1
+        ));
+    }
 }

@@ -11,7 +11,7 @@
 use labdessem_core::entities::{HydroPlant, MaxSwallowingBounds};
 use labdessem_core::system::System;
 use labdessem_model::hydro_geometry::{GeometryError, NetHeadModel};
-use labdessem_model::indexing::{ConstraintOffsetParams, Indexing};
+use labdessem_model::indexing::Indexing;
 use labdessem_model::names::display_period;
 use labdessem_model::swallowing::{
     PlantReference, net_head_m, partial_effective_head_groups, plant_bound_hm3, plant_head_model,
@@ -76,16 +76,14 @@ fn period_average_volume_hm3(
     )
 }
 
-/// Accessor over a solution of the model built for `system` in `solve_mode`. Max swallowing reads only
-/// its volume, turbining and spillage columns.
+/// Accessor over a solution of the model built for `system`. Max swallowing reads only its volume,
+/// turbining and spillage columns.
 fn primal_accessor<'a>(
     system: &System,
-    solve_mode: SolveMode,
     solution: &'a LpSolution,
     indexing: &Indexing,
 ) -> SolutionAccessor<'a> {
-    let params = ConstraintOffsetParams::from_system(system, solve_mode);
-    SolutionAccessor::new(solution, indexing, &params)
+    SolutionAccessor::new(solution, indexing, system.horizon.periods)
 }
 
 /// Global unit-entry indices of the units of `plant_idx`, in input order.
@@ -232,12 +230,11 @@ fn initial_bounds(
 fn recalculate_bounds(
     system: &System,
     geometry: &[Option<NetHeadModel>],
-    solve_mode: SolveMode,
     solution: &LpSolution,
     indexing: &Indexing,
     max_swallowing_bounds: &mut MaxSwallowingBounds,
 ) -> WarningSummary<(String, usize)> {
-    let accessor = primal_accessor(system, solve_mode, solution, indexing);
+    let accessor = primal_accessor(system, solution, indexing);
     let mut summary = WarningSummary::default();
 
     for (plant_idx, plant) in system.hydro_plants.iter().enumerate() {
@@ -300,11 +297,10 @@ fn diagnostic_warns(diagnostic: &MaxSwallowingDiagnostic) -> bool {
 fn consistency_diagnostic(
     system: &System,
     indexing: &Indexing,
-    solve_mode: SolveMode,
     solution: &LpSolution,
     recomputed: &MaxSwallowingBounds,
 ) -> Result<MaxSwallowingDiagnostic, SimulationError> {
-    let accessor = primal_accessor(system, solve_mode, solution, indexing);
+    let accessor = primal_accessor(system, solution, indexing);
     let duration_hours = system.horizon.period_duration_hours;
     let mut diagnostic = MaxSwallowingDiagnostic::default();
 
@@ -431,14 +427,7 @@ impl MaxSwallowingState {
         solution: &LpSolution,
     ) {
         std::mem::swap(&mut self.used, &mut self.next);
-        recalculate_bounds(
-            system,
-            &self.geometry,
-            solve_mode,
-            solution,
-            indexing,
-            &mut self.next,
-        );
+        recalculate_bounds(system, &self.geometry, solution, indexing, &mut self.next);
         debug!(
             stage = stage.label(),
             iteration,
@@ -459,8 +448,6 @@ impl MaxSwallowingState {
     /// solution of that solve: `used` built it, `recomputed` is the max swallowing of its solution and
     /// `diagnostic` compares its turbining with `recomputed`.
     ///
-    /// `solve_mode` is the mode that solve used (LP-FIXED for LP-CALC-CMO).
-    ///
     /// # Errors
     ///
     /// Returns [`SimulationError::Model`] when `recomputed` holds no bound for a plant with
@@ -468,16 +455,13 @@ impl MaxSwallowingState {
     pub(crate) fn outcome(
         &self,
         system: &System,
-        solve_mode: SolveMode,
         solution: &LpSolution,
     ) -> Result<MaxSwallowingOutcome, SimulationError> {
         let indexing = Indexing::from_system(system);
         Ok(MaxSwallowingOutcome {
             used: self.used.clone(),
             recomputed: self.next.clone(),
-            diagnostic: consistency_diagnostic(
-                system, &indexing, solve_mode, solution, &self.next,
-            )?,
+            diagnostic: consistency_diagnostic(system, &indexing, solution, &self.next)?,
         })
     }
 
@@ -845,7 +829,6 @@ mod tests {
         recalculate_bounds(
             &system,
             &system_geometry(&system).expect("valid geometry"),
-            SolveMode::LinearProgramming,
             &solution,
             &indexing,
             &mut recalculated,
@@ -877,7 +860,6 @@ mod tests {
         recalculate_bounds(
             &system,
             &system_geometry(&system).expect("valid geometry"),
-            SolveMode::LinearProgramming,
             &solution,
             &indexing,
             &mut bounds,
@@ -943,7 +925,6 @@ mod tests {
         recalculate_bounds(
             &system,
             &system_geometry(&system).expect("valid geometry"),
-            SolveMode::LinearProgramming,
             &solution,
             &indexing,
             &mut bounds,
@@ -1063,11 +1044,7 @@ mod tests {
         );
 
         let outcome = state
-            .outcome(
-                &system,
-                SolveMode::LinearProgrammingWithFixedCommitment,
-                &last,
-            )
+            .outcome(&system, &last)
             .expect("outcome of the final solution");
 
         // `used` built the last solve, so it is what the first solution produced: uniform 600 hm3
@@ -1084,14 +1061,8 @@ mod tests {
         assert_eq!(outcome.diagnostic.worst, Some(("UHE-GEO".to_owned(), 1)));
         assert_eq!(
             outcome.diagnostic,
-            consistency_diagnostic(
-                &system,
-                &indexing,
-                SolveMode::LinearProgrammingWithFixedCommitment,
-                &last,
-                &outcome.recomputed
-            )
-            .expect("diagnostic of the final solution")
+            consistency_diagnostic(&system, &indexing, &last, &outcome.recomputed)
+                .expect("diagnostic of the final solution")
         );
     }
 
@@ -1113,7 +1084,6 @@ mod tests {
         consistency_diagnostic(
             system,
             &Indexing::from_system(system),
-            SolveMode::LinearProgrammingWithFixedCommitment,
             &uniform_solution(system, 50.0, turbining_hm3),
             bounds,
         )
@@ -1215,7 +1185,6 @@ mod tests {
         let error = consistency_diagnostic(
             &system,
             &Indexing::from_system(&system),
-            SolveMode::LinearProgrammingWithFixedCommitment,
             &uniform_solution(&system, 50.0, 0.36),
             &bounds,
         )
@@ -1320,7 +1289,6 @@ mod tests {
         let summary = recalculate_bounds(
             system,
             &geometry,
-            SolveMode::LinearProgramming,
             &solution,
             &Indexing::from_system(system),
             &mut bounds,

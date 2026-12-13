@@ -7,7 +7,7 @@ use std::time::Instant;
 use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::system::System;
 use labdessem_model::indexing::{ColumnOffsets, Indexing};
-use labdessem_model::{Model, SolveMode, VarFamily};
+use labdessem_model::{Model, RowLayout, SolveMode, VarFamily};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, detect_flow_violations};
 use labdessem_solver::{
     HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
@@ -26,6 +26,16 @@ use super::helpers::{
     add_flow_cuts, add_operational_limit_slacks, collect_network_infeasibilities,
     collect_operational_limit_infeasibilities, extend_cut_set,
 };
+
+/// What `solve_stage` returns: the solution of the model it solved, the flow violations found on
+/// it, whether the relaxed (slack) model was needed, and the row layout of the model that produced
+/// `solution` (the relaxed one when `used_slacks`).
+pub(crate) struct StageSolution {
+    pub(crate) solution: LpSolution,
+    pub(crate) violations: Vec<FlowViolation>,
+    pub(crate) used_slacks: bool,
+    pub(crate) rows: RowLayout,
+}
 
 /// Solve a model using the HiGHS solver, returning LpSolution directly. Adds the wall time of the
 /// template build, the solver call and the solution extraction to `times`.
@@ -168,7 +178,11 @@ pub(crate) fn run_lp_cut_loop(
 ) -> Result<(), SimulationError> {
     let mut iteration = 1usize;
     loop {
-        let (_summary, violations, used_slacks) = solve_stage(
+        let StageSolution {
+            violations,
+            used_slacks,
+            ..
+        } = solve_stage(
             system,
             dc_network,
             SolveMode::LinearProgramming,
@@ -220,7 +234,7 @@ pub(crate) fn solve_stage(
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
     flow_buffers: &mut FlowBuffers,
     solver: &mut HighsSolver,
-) -> Result<(LpSolution, Vec<FlowViolation>, bool), SimulationError> {
+) -> Result<StageSolution, SimulationError> {
     let stage_started_at = Instant::now();
     let mut times = PhaseTimes::default();
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
@@ -253,10 +267,14 @@ pub(crate) fn solve_stage(
     times.model_build += build_started_at.elapsed();
     let (variable_count, constraint_count) = model_dimensions(&model);
 
+    let horizon = system.horizon.periods;
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let summary = match solve_model_direct(solver, &model, &mut times) {
-        Ok(summary) => summary,
+    let (summary, rows) = match solve_model_direct(solver, &model, &mut times) {
+        Ok(summary) => (
+            summary,
+            RowLayout::from_constraints(&model.constraints, horizon)?,
+        ),
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !accumulated_cuts.is_empty() || !system.operational_limits.is_empty() =>
         {
@@ -306,7 +324,10 @@ pub(crate) fn solve_stage(
                 stage,
                 iteration,
             ));
-            relaxed_summary
+            (
+                relaxed_summary,
+                RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
+            )
         }
         Err(SolverError::Infeasible) if max_swallowing.is_some() => {
             return Err(diagnose_max_swallowing_infeasibility(
@@ -362,7 +383,12 @@ pub(crate) fn solve_stage(
         phase_times: times,
     });
 
-    Ok((summary, violations, used_slacks))
+    Ok(StageSolution {
+        solution: summary,
+        violations,
+        used_slacks,
+        rows,
+    })
 }
 
 /// Solve one stage over the full horizon without the network. `max_swallowing` is read to build the
@@ -378,7 +404,7 @@ pub(crate) fn solve_stage_without_network(
     steps: &mut Vec<IterationReport>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
     solver: &mut HighsSolver,
-) -> Result<LpSolution, SimulationError> {
+) -> Result<(LpSolution, RowLayout), SimulationError> {
     let stage_started_at = Instant::now();
     let mut times = PhaseTimes::default();
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
@@ -410,9 +436,13 @@ pub(crate) fn solve_stage_without_network(
     times.model_build += build_started_at.elapsed();
     let (variable_count, constraint_count) = model_dimensions(&model);
 
+    let horizon = system.horizon.periods;
     let started_at = Instant::now();
-    let summary = match solve_model_direct(solver, &model, &mut times) {
-        Ok(summary) => summary,
+    let (summary, rows) = match solve_model_direct(solver, &model, &mut times) {
+        Ok(summary) => (
+            summary,
+            RowLayout::from_constraints(&model.constraints, horizon)?,
+        ),
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !system.operational_limits.is_empty() =>
         {
@@ -453,7 +483,10 @@ pub(crate) fn solve_stage_without_network(
                 stage,
                 iteration,
             ));
-            relaxed_summary
+            (
+                relaxed_summary,
+                RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
+            )
         }
         Err(SolverError::Infeasible) if max_swallowing.is_some() => {
             return Err(diagnose_max_swallowing_infeasibility(
@@ -502,7 +535,7 @@ pub(crate) fn solve_stage_without_network(
         phase_times: times,
     });
 
-    Ok(summary)
+    Ok((summary, rows))
 }
 
 #[cfg(test)]
@@ -996,7 +1029,7 @@ mod tests {
             Indexing::from_system(&system).compute_column_offsets(system.horizon.periods);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
 
-        let solution = solve_stage_without_network(
+        let (solution, _) = solve_stage_without_network(
             &system,
             SolveMode::LinearProgramming,
             None,

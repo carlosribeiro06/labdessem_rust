@@ -25,7 +25,7 @@ use crate::results::IterationReport;
 use crate::workflow::{ExecutionOption, IterationStage};
 
 use super::orchestration::run_simulation_with_state;
-use super::solve::{solve_stage, solve_stage_without_network};
+use super::solve::{StageSolution, solve_stage, solve_stage_without_network};
 
 /// Thermal limit of the single line of [`max_swallowing_network_fixture`].
 #[derive(Debug, Clone, Copy)]
@@ -546,7 +546,11 @@ fn relaxed_solve_stage_recalculates_once_on_returned_solution() {
     let mut operational_limit_infeasibilities = Vec::new();
     let mut solver = HighsSolver::new().expect("HiGHS instance");
 
-    let (solution, _violations, used_slacks) = solve_stage(
+    let StageSolution {
+        solution,
+        used_slacks,
+        ..
+    } = solve_stage(
         &system,
         &dc_network,
         SolveMode::LinearProgramming,
@@ -589,7 +593,7 @@ fn relaxed_solve_stage_without_network_recalculates_once_on_returned_solution() 
     let mut operational_limit_infeasibilities = Vec::new();
     let mut solver = HighsSolver::new().expect("HiGHS instance");
 
-    let solution = solve_stage_without_network(
+    let (solution, _) = solve_stage_without_network(
         &system,
         SolveMode::LinearProgramming,
         None,

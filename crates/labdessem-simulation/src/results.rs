@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::{ids::SubmarketId, system::OperationalLimitVariable};
+use labdessem_model::RowLayout;
 use labdessem_solver::LpSolution;
 
 use crate::IterationStage;
@@ -53,6 +54,9 @@ pub struct IterationReport {
 pub struct IterativeSimulationResult {
     pub steps: Vec<IterationReport>,
     pub cmo_solution: LpSolution,
+    /// Row layout of the model `cmo_solution` solves (LP-CALC-CMO): where each family sits in
+    /// `cmo_solution.dual`.
+    pub cmo_rows: RowLayout,
     pub final_violations: Vec<FlowViolation>,
     pub accumulated_flow_cuts: usize,
     pub final_line_flows: Vec<LineFlowResult>,

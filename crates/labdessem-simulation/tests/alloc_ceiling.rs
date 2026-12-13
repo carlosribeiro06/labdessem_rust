@@ -11,10 +11,13 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 103177, measured by ticket-043
-/// (166735 by ticket-041, 166753 by ticket-038). Ticket-043 replaced the `String` name of every
-/// constraint and objective term by a `VarRef` and removed the name map of the LP conversion; the
-/// 63558-block drop is the measured total of both, not split between them.
+/// Heap blocks the whole run allocates, exactly, with no slack: 103166, measured by ticket-045
+/// (103177 by ticket-043, 166735 by ticket-041, 166753 by ticket-038). Ticket-043 replaced the
+/// `String` name of every constraint and objective term by a `VarRef` and removed the name map of
+/// the LP conversion; the 63558-block drop is the measured total of both, not split between them.
+/// Ticket-045 reads the duals of LP-CALC-CMO through the `RowLayout` of the solved model, so
+/// `compute_cmb_cmo_data` no longer builds an `Indexing`: the 11-block drop is that call, which
+/// allocates 11 blocks on this case (measured on its own).
 ///
 /// The ceiling is not zero because `good_lp`'s `HighsSolver` rebuilds the problem on every `solve`
 /// and allocates while doing so (ticket-028, ADR-007). The labdessem kernels are pinned to zero
@@ -30,7 +33,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// in other profiles, and the constant must not be set from one.
 ///
 /// Review trigger: ticket-056 replaces this ceiling with zero once the backend keeps a resident model.
-const ALLOC_BLOCK_CEILING: u64 = 103_177;
+const ALLOC_BLOCK_CEILING: u64 = 103_166;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

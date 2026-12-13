@@ -101,7 +101,8 @@ pub(crate) fn run_case(
     eprintln!("Writing output files...");
 
     let variable_values = output_prep::build_variable_values(&system, &result.cmo_solution);
-    let constraint_duals = output_prep::build_constraint_duals(&system, &result.cmo_solution);
+    let constraint_duals =
+        output_prep::build_constraint_duals(&system, &result.cmo_solution, &result.cmo_rows)?;
 
     write_all_results(
         &system,

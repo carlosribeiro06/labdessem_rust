@@ -1,4 +1,3 @@
-use crate::SolveMode;
 use labdessem_core::{ids::SubmarketId, system::System};
 
 pub use labdessem_core::ColumnOffsets;
@@ -259,112 +258,6 @@ impl Indexing {
             total: offset,
         }
     }
-
-    /// Compute row offsets for constraint types.
-    ///
-    /// Constraint ordering follows the layout in `ConstraintSet::for_system`.
-    pub fn compute_constraint_offsets(&self, params: &ConstraintOffsetParams) -> ConstraintOffsets {
-        let horizon = params.horizon;
-        let mut offset = 0;
-
-        // 1. demand_balance: submarkets × horizon
-        let demand_balance = offset;
-        offset += self.submarkets * horizon;
-
-        // 2. hydro_balance: hydro_plants × horizon
-        let hydro_balance = offset;
-        offset += self.hydro_plant_entries.len() * horizon;
-
-        // 3. interchange_limit: count varies by actual limits defined
-        let interchange_limit = offset;
-        offset += self.interchange_entries.len();
-
-        // 4-5. hydro_turbining: upper and lower for each unit × horizon
-        let hydro_turbining_min = offset;
-        offset += self.hydro_units * horizon;
-        let hydro_turbining_max = offset;
-        offset += self.hydro_units * horizon;
-
-        // 6. hydro_spillage_nonnegativity: hydro_plants × horizon
-        let hydro_spillage_nonnegativity = offset;
-        offset += self.hydro_plant_entries.len() * horizon;
-
-        // 7-8. FPHA or productivity (mutually exclusive)
-        let hydro_fpha;
-        let hydro_generation_turbining_coupling;
-        let hydro_productivity;
-
-        if params.fpha_enabled {
-            hydro_fpha = offset;
-            offset += params.num_fpha_segments * horizon;
-            hydro_generation_turbining_coupling = offset;
-            offset += self.hydro_units * horizon;
-            hydro_productivity = offset; // not used
-        } else {
-            hydro_fpha = offset; // not used
-            hydro_generation_turbining_coupling = offset; // not used
-            hydro_productivity = offset;
-            offset += self.hydro_units * horizon;
-        }
-
-        // 9. future_cost_cut (if enabled)
-        let future_cost_cut = offset;
-        if params.future_cost_enabled {
-            offset += params.num_future_cost_cuts;
-        }
-
-        // 10. operational_limit: lower and upper for each limit
-        let operational_limit_lower = offset;
-        offset += params.num_operational_limits;
-        let operational_limit_upper = offset;
-        offset += params.num_operational_limits;
-
-        // 11-13. Commitment constraints (only in MILP/LP-FIXED modes)
-        let thermal_min_up;
-        let thermal_min_down;
-        let thermal_ramps;
-        let hydro_commitment_channeling;
-
-        if params.is_commitment_mode && params.thermal_uct_enabled {
-            thermal_min_up = offset;
-            offset += self.thermal_units * horizon;
-            thermal_min_down = offset;
-            offset += self.thermal_units * horizon;
-            thermal_ramps = offset;
-            offset += self.thermal_units * horizon * 4; // startup_upper, startup_lower, shutdown_upper, shutdown_lower approx
-        } else {
-            thermal_min_up = offset;
-            thermal_min_down = offset;
-            thermal_ramps = offset;
-        }
-
-        if params.is_commitment_mode && params.hydro_uch_enabled {
-            hydro_commitment_channeling = offset;
-            offset += self.hydro_units * horizon * 3; // gen_lower, gen_upper, turb_lower
-        } else {
-            hydro_commitment_channeling = offset;
-        }
-
-        ConstraintOffsets {
-            demand_balance,
-            hydro_balance,
-            interchange_limit,
-            hydro_turbining_min,
-            hydro_turbining_max,
-            hydro_spillage_nonnegativity,
-            hydro_fpha,
-            hydro_generation_turbining_coupling,
-            hydro_productivity,
-            future_cost_cut,
-            operational_limit_lower,
-            operational_limit_upper,
-            thermal_min_up,
-            thermal_min_down,
-            thermal_ramps,
-            hydro_commitment_channeling,
-            total: offset,
-        }
-    }
 }
 
 fn submarket_position(submarket_ids: &[SubmarketId], submarket_id: SubmarketId) -> usize {
@@ -376,81 +269,11 @@ fn submarket_position(submarket_ids: &[SubmarketId], submarket_id: SubmarketId) 
         .expect("system validation should guarantee known submarket ids")
 }
 
-/// Row offsets for each constraint type in the LP matrix.
-///
-/// Constraint ordering follows `ConstraintSet::for_system`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConstraintOffsets {
-    pub demand_balance: usize,
-    pub hydro_balance: usize,
-    pub interchange_limit: usize,
-    pub hydro_turbining_min: usize,
-    pub hydro_turbining_max: usize,
-    pub hydro_spillage_nonnegativity: usize,
-    pub hydro_fpha: usize,
-    pub hydro_generation_turbining_coupling: usize,
-    pub hydro_productivity: usize,
-    pub future_cost_cut: usize,
-    pub operational_limit_lower: usize,
-    pub operational_limit_upper: usize,
-    pub thermal_min_up: usize,
-    pub thermal_min_down: usize,
-    pub thermal_ramps: usize,
-    pub hydro_commitment_channeling: usize,
-    pub total: usize,
-}
-
-/// Parameters for computing constraint offsets.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ConstraintOffsetParams {
-    pub horizon: usize,
-    pub fpha_enabled: bool,
-    pub num_fpha_segments: usize,
-    pub future_cost_enabled: bool,
-    pub num_future_cost_cuts: usize,
-    pub num_operational_limits: usize,
-    pub thermal_uct_enabled: bool,
-    pub hydro_uch_enabled: bool,
-    pub is_commitment_mode: bool,
-}
-
-impl ConstraintOffsetParams {
-    /// Row-offset parameters of the model `ConstraintSet::for_system` builds for `system` in
-    /// `solve_mode` (ADR-020): commitment rows exist only in MILP and LP-FIXED.
-    ///
-    /// Only rows built with the model are counted; rows added after it (network flow cuts,
-    /// max swallowing rows) are not.
-    pub fn from_system(system: &System, solve_mode: SolveMode) -> Self {
-        Self {
-            horizon: system.horizon.periods,
-            fpha_enabled: system.fpha_enabled,
-            num_fpha_segments: system
-                .hydro_plants
-                .iter()
-                .map(|plant| plant.fpha_segments.len())
-                .sum(),
-            future_cost_enabled: system.future_cost_enabled,
-            num_future_cost_cuts: system.future_cost_cuts.len(),
-            num_operational_limits: system.operational_limits.len(),
-            thermal_uct_enabled: system.thermal_unit_commitment_enabled,
-            hydro_uch_enabled: system.hydro_unit_commitment_enabled,
-            is_commitment_mode: matches!(
-                solve_mode,
-                SolveMode::MixedIntegerLinearProgramming
-                    | SolveMode::LinearProgrammingWithFixedCommitment
-            ),
-        }
-    }
-}
-
 #[cfg(test)]
 // tests: a panic is the failure report
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{
-        ConstraintOffsetParams, HydroPlantIndex, HydroUnitIndex, Indexing, RenewablePlantIndex,
-        ThermalUnitIndex,
-    };
+    use super::{HydroPlantIndex, HydroUnitIndex, Indexing, RenewablePlantIndex, ThermalUnitIndex};
 
     fn minimal_indexing() -> Indexing {
         Indexing {
@@ -500,64 +323,6 @@ mod tests {
             thermal_unit_commitment_enabled: true,
             hydro_unit_commitment_enabled: true,
         }
-    }
-
-    #[test]
-    fn constraint_offsets_basic_layout() {
-        let indexing = minimal_indexing();
-        let params = ConstraintOffsetParams {
-            horizon: 3,
-            fpha_enabled: false,
-            num_fpha_segments: 0,
-            future_cost_enabled: false,
-            num_future_cost_cuts: 0,
-            num_operational_limits: 0,
-            thermal_uct_enabled: false,
-            hydro_uch_enabled: false,
-            is_commitment_mode: false,
-        };
-
-        let offsets = indexing.compute_constraint_offsets(&params);
-
-        // demand_balance: 1 submarket × 3 periods = 3
-        assert_eq!(offsets.demand_balance, 0);
-        // hydro_balance: 2 plants × 3 periods = 6
-        assert_eq!(offsets.hydro_balance, 3);
-        // interchange_limit: 0 entries
-        assert_eq!(offsets.interchange_limit, 9);
-        // hydro_turbining_min: 2 units × 3 periods = 6
-        assert_eq!(offsets.hydro_turbining_min, 9);
-        // hydro_turbining_max: 2 units × 3 periods = 6
-        assert_eq!(offsets.hydro_turbining_max, 15);
-        // hydro_spillage_nonnegativity: 2 plants × 3 periods = 6
-        assert_eq!(offsets.hydro_spillage_nonnegativity, 21);
-        // hydro_productivity: 2 units × 3 periods = 6 (FPHA disabled)
-        assert_eq!(offsets.hydro_productivity, 27);
-    }
-
-    #[test]
-    fn constraint_offsets_with_fpha() {
-        let indexing = minimal_indexing();
-        let params = ConstraintOffsetParams {
-            horizon: 3,
-            fpha_enabled: true,
-            num_fpha_segments: 4, // 2 plants × 2 segments each
-            future_cost_enabled: false,
-            num_future_cost_cuts: 0,
-            num_operational_limits: 0,
-            thermal_uct_enabled: false,
-            hydro_uch_enabled: false,
-            is_commitment_mode: false,
-        };
-
-        let offsets = indexing.compute_constraint_offsets(&params);
-
-        // After spillage_nonnegativity (offset 27)
-        assert_eq!(offsets.hydro_fpha, 27);
-        // hydro_fpha: 4 segments × 3 periods = 12
-        assert_eq!(offsets.hydro_generation_turbining_coupling, 39);
-        // coupling: 2 units × 3 periods = 6
-        assert_eq!(offsets.future_cost_cut, 45);
     }
 
     #[test]
@@ -689,96 +454,6 @@ mod tests {
             col_offsets.total, expected_offset,
             "total offset mismatch: expected {} but got {}",
             expected_offset, col_offsets.total
-        );
-    }
-
-    #[test]
-    fn params_from_system_follow_system_and_solve_mode() {
-        use crate::SolveMode;
-        use labdessem_core::entities::HydroFphaSegment;
-        use labdessem_core::ids::ThermalPlantId;
-        use labdessem_core::system::{
-            FutureCostCut, OperationalLimit, OperationalLimitTarget, OperationalLimitVariable,
-        };
-        use labdessem_io::read_study_from_path;
-        use std::path::PathBuf;
-
-        let case_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
-        let mut system = read_study_from_path(case_path).expect("24Barras should be readable");
-        let segment = HydroFphaSegment {
-            segment: 1,
-            correction_factor: 1.0,
-            rhs: 0.0,
-            volume_coefficient: 0.0,
-            turbining_coefficient: 0.0,
-            lateral_flow_coefficient: 0.0,
-        };
-        for plant in &mut system.hydro_plants {
-            plant.fpha_segments.clear();
-        }
-        system.hydro_plants[0].fpha_segments = vec![segment.clone(); 3];
-        system.hydro_plants[1].fpha_segments = vec![segment; 2];
-        system.future_cost_cuts = vec![
-            FutureCostCut {
-                stage_id: 1,
-                cut_id: 1,
-                slot_index: 1,
-                iteration: 1,
-                forward_pass_index: 1,
-                intercept: 0.0,
-                coefficients: Vec::new(),
-                is_active: true,
-            };
-            4
-        ];
-        system.operational_limits = vec![
-            OperationalLimit {
-                target: OperationalLimitTarget::ThermalPlant(ThermalPlantId(1)),
-                plant_name: "TERM-1".into(),
-                variable: OperationalLimitVariable::Generation,
-                start_period: 1,
-                end_period: 1,
-                lower_bound: Some(0.0),
-                upper_bound: None,
-            };
-            2
-        ];
-        system.fpha_enabled = true;
-        system.future_cost_enabled = false;
-        system.thermal_unit_commitment_enabled = true;
-        system.hydro_unit_commitment_enabled = false;
-
-        // the distinct counts 5, 4 and 2, the deck horizon and the alternating flags make a swapped field fail
-        let lp = ConstraintOffsetParams {
-            horizon: system.horizon.periods,
-            fpha_enabled: true,
-            num_fpha_segments: 5,
-            future_cost_enabled: false,
-            num_future_cost_cuts: 4,
-            num_operational_limits: 2,
-            thermal_uct_enabled: true,
-            hydro_uch_enabled: false,
-            is_commitment_mode: false,
-        };
-        let commitment = ConstraintOffsetParams {
-            is_commitment_mode: true,
-            ..lp.clone()
-        };
-
-        assert_eq!(
-            ConstraintOffsetParams::from_system(&system, SolveMode::LinearProgramming),
-            lp
-        );
-        assert_eq!(
-            ConstraintOffsetParams::from_system(&system, SolveMode::MixedIntegerLinearProgramming),
-            commitment
-        );
-        assert_eq!(
-            ConstraintOffsetParams::from_system(
-                &system,
-                SolveMode::LinearProgrammingWithFixedCommitment
-            ),
-            commitment
         );
     }
 }
