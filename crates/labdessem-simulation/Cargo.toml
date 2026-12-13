@@ -14,7 +14,16 @@ labdessem-solver = { path = "../labdessem-solver" }
 tracing = "0.1"
 
 [dev-dependencies]
+dhat = "0.3"
 labdessem-core = { path = "../labdessem-core", features = ["test-support"] }
+labdessem-io = { path = "../labdessem-io" }
+
+[features]
+slow-tests = []
+
+[[test]]
+name = "heap_profile"
+harness = false
 
 [lints]
 workspace = true

@@ -64,3 +64,8 @@ type_complexity = "allow"
 format_push_string = "allow"
 # Rationale: clone_on_ref_ptr is acceptable for Arc/Rc cloning
 clone_on_ref_ptr = "allow"
+
+# Release build with line tables, for profilers (dhat, perf). Same code generation as release.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
