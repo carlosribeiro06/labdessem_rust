@@ -12,7 +12,12 @@ labdessem-core = { path = "../labdessem-core" }
 thiserror = "2.0"
 
 [dev-dependencies]
+dhat = "0.3"
 labdessem-core = { path = "../labdessem-core", features = ["test-support"] }
+
+[[test]]
+name = "no_alloc"
+harness = false
 
 [lints]
 workspace = true
