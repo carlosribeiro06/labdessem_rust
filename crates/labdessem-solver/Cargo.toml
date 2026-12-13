@@ -11,7 +11,12 @@ labdessem-model = { path = "../labdessem-model" }
 good_lp = { version = "1.15", default-features = false, features = ["highs"] }
 
 [dev-dependencies]
+dhat = "0.3"
 labdessem-io = { path = "../labdessem-io" }
+
+[[test]]
+name = "no_alloc"
+harness = false
 
 [lints]
 workspace = true
