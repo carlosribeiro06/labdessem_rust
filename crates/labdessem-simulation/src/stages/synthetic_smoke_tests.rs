@@ -7,8 +7,8 @@ use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
 use crate::run_simulation_with_max_swallowing;
 use crate::workflow::ExecutionOption;
 
-const SMOKE_SEED: u64 = 19;
-const SMOKE_DIMS: SyntheticDims = SyntheticDims {
+pub(super) const SMOKE_SEED: u64 = 19;
+pub(super) const SMOKE_DIMS: SyntheticDims = SyntheticDims {
     buses: 30,
     branches: 45,
     thermals: 10,

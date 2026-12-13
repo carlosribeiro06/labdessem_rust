@@ -25,6 +25,10 @@ pub trait SolverInterface: Send {
     ///
     /// The template is consumed. After load, the solver is ready for `solve()`.
     ///
+    /// The next `solve` after `load_model` starts cold: the backend carries no basis,
+    /// factorization, solution or hot-start data of the previous model into it, and only a basis
+    /// passed to `solve` warms it. Stages derived from duals (LP-CALC-CMO, ADR-015) rely on this.
+    ///
     /// # Errors
     ///
     /// Returns `SolverError::InvalidTemplate` if the template fails `LpTemplate::validate`;

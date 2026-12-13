@@ -8,6 +8,11 @@ mod solve;
 #[cfg(test)]
 // Rationale: tests use expect() for clearer failure messages
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod cold_lp_calc_cmo_tests;
+
+#[cfg(test)]
+// Rationale: tests use expect() for clearer failure messages
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod max_swallowing_tests;
 
 #[cfg(test)]
