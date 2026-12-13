@@ -8,6 +8,7 @@ use labdessem_core::system::System;
 
 use crate::ModelError;
 use crate::indexing::Indexing;
+use crate::layout::{VarFamily, VarRef};
 use crate::variables::Variables;
 
 use super::{ConstraintSense, LinearConstraint, display_period, term, uc_constraint_to_linear};
@@ -16,7 +17,6 @@ use super::{ConstraintSense, LinearConstraint, display_period, term, uc_constrai
 pub fn build_hydro_balance_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
 
@@ -31,23 +31,30 @@ pub fn build_hydro_balance_constraints(
                 let mut terms = Vec::new();
 
                 let volume_offset = plant_entry_idx * (horizon + 1);
-                let previous_volume = &variables.hydro_volume[volume_offset + period];
-                let current_volume = &variables.hydro_volume[volume_offset + period + 1];
+                let previous_volume = VarRef::new(VarFamily::HydroVolume, volume_offset + period);
+                let current_volume =
+                    VarRef::new(VarFamily::HydroVolume, volume_offset + period + 1);
                 terms.push(term(current_volume, 1.0));
                 terms.push(term(previous_volume, -1.0));
 
                 for (unit_entry_idx, unit_entry) in indexing.hydro_unit_entries.iter().enumerate() {
                     if unit_entry.plant_idx == plant_entry.plant_idx {
-                        let turbining =
-                            &variables.hydro_turbining[unit_entry_idx * horizon + period];
+                        let turbining = VarRef::new(
+                            VarFamily::HydroTurbining,
+                            unit_entry_idx * horizon + period,
+                        );
                         terms.push(term(turbining, 1.0));
                     }
                 }
 
-                let spillage = &variables.hydro_spillage[plant_entry_idx * horizon + period];
+                let spillage =
+                    VarRef::new(VarFamily::HydroSpillage, plant_entry_idx * horizon + period);
                 terms.push(term(spillage, 1.0));
 
-                let diversion = &variables.hydro_diversion[plant_entry_idx * horizon + period];
+                let diversion = VarRef::new(
+                    VarFamily::HydroDiversion,
+                    plant_entry_idx * horizon + period,
+                );
                 terms.push(term(diversion, 1.0));
 
                 for upstream_id in &plant.upstream_plant_ids {
@@ -62,14 +69,18 @@ pub fn build_hydro_balance_constraints(
                             if unit_entry.plant_idx
                                 == indexing.hydro_plant_entries[upstream_entry_idx].plant_idx
                             {
-                                let upstream_turbining =
-                                    &variables.hydro_turbining[unit_entry_idx * horizon + period];
+                                let upstream_turbining = VarRef::new(
+                                    VarFamily::HydroTurbining,
+                                    unit_entry_idx * horizon + period,
+                                );
                                 terms.push(term(upstream_turbining, -1.0));
                             }
                         }
 
-                        let upstream_spillage =
-                            &variables.hydro_spillage[upstream_entry_idx * horizon + period];
+                        let upstream_spillage = VarRef::new(
+                            VarFamily::HydroSpillage,
+                            upstream_entry_idx * horizon + period,
+                        );
                         terms.push(term(upstream_spillage, -1.0));
                     }
                 }
@@ -80,8 +91,10 @@ pub fn build_hydro_balance_constraints(
                         .iter()
                         .position(|entry| system.hydro_plants[entry.plant_idx].id == *upstream_id)
                     {
-                        let upstream_diversion =
-                            &variables.hydro_diversion[upstream_entry_idx * horizon + period];
+                        let upstream_diversion = VarRef::new(
+                            VarFamily::HydroDiversion,
+                            upstream_entry_idx * horizon + period,
+                        );
                         terms.push(term(upstream_diversion, -1.0));
                     }
                 }
@@ -90,7 +103,8 @@ pub fn build_hydro_balance_constraints(
                     indexing.pumping_plant_entries.iter().enumerate()
                 {
                     let pumping_plant = &system.pumping_plants[pumping_entry.plant_idx];
-                    let pumping_variable = &variables.pumping[pumping_entry_idx * horizon + period];
+                    let pumping_variable =
+                        VarRef::new(VarFamily::Pumping, pumping_entry_idx * horizon + period);
 
                     if pumping_plant.downstream_hydro_id == plant.id {
                         terms.push(term(pumping_variable, 1.0));
@@ -119,7 +133,6 @@ pub fn build_hydro_balance_constraints(
 pub fn build_hydro_turbining_limit_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
     let mut constraints = Vec::new();
@@ -130,7 +143,7 @@ pub fn build_hydro_turbining_limit_constraints(
         let unit = &group.units[entry.unit_idx];
 
         for period in 0..horizon {
-            let turbining = &variables.hydro_turbining[entry_idx * horizon + period];
+            let turbining = VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period);
 
             constraints.push(LinearConstraint {
                 name: format!(
@@ -166,7 +179,6 @@ pub fn build_hydro_turbining_limit_constraints(
 /// Build spillage non-negativity constraints.
 pub fn build_hydro_spillage_nonnegativity_constraints(
     indexing: &Indexing,
-    variables: &Variables,
     system: &System,
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
@@ -184,7 +196,7 @@ pub fn build_hydro_spillage_nonnegativity_constraints(
                     display_period(period)
                 ),
                 terms: vec![term(
-                    &variables.hydro_spillage[entry_idx * horizon + period],
+                    VarRef::new(VarFamily::HydroSpillage, entry_idx * horizon + period),
                     1.0,
                 )],
                 sense: ConstraintSense::GreaterOrEqual,
@@ -201,11 +213,7 @@ pub fn build_hydro_spillage_nonnegativity_constraints(
 /// `(V[t] + V[t+1]) / 2`, so the volume coefficient `alpha * gamma_v` is split in half across the
 /// volume slots `t` and `t + 1`. In period 0 slot 0 is the fixed initial volume: that half moves to
 /// the right-hand side as `alpha * gamma_v / 2 * initial_volume_hm3` and the row has no slot-0 term.
-pub fn build_hydro_fpha_constraints(
-    system: &System,
-    indexing: &Indexing,
-    variables: &Variables,
-) -> Vec<LinearConstraint> {
+pub fn build_hydro_fpha_constraints(system: &System, indexing: &Indexing) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
     let flow_conversion = system.horizon.period_duration_hours * 0.0036;
 
@@ -225,11 +233,17 @@ pub fn build_hydro_fpha_constraints(
                     {
                         if unit_entry.plant_idx == entry.plant_idx {
                             terms.push(term(
-                                &variables.hydro_generation[unit_entry_idx * horizon + period],
+                                VarRef::new(
+                                    VarFamily::HydroGeneration,
+                                    unit_entry_idx * horizon + period,
+                                ),
                                 1.0,
                             ));
                             terms.push(term(
-                                &variables.hydro_turbining[unit_entry_idx * horizon + period],
+                                VarRef::new(
+                                    VarFamily::HydroTurbining,
+                                    unit_entry_idx * horizon + period,
+                                ),
                                 -(segment.correction_factor * segment.turbining_coefficient
                                     / flow_conversion),
                             ));
@@ -243,16 +257,16 @@ pub fn build_hydro_fpha_constraints(
                         rhs += half_volume * plant.reservoir.initial_volume_hm3;
                     } else {
                         terms.push(term(
-                            &variables.hydro_volume[volume_base + period],
+                            VarRef::new(VarFamily::HydroVolume, volume_base + period),
                             -half_volume,
                         ));
                     }
                     terms.push(term(
-                        &variables.hydro_volume[volume_base + period + 1],
+                        VarRef::new(VarFamily::HydroVolume, volume_base + period + 1),
                         -half_volume,
                     ));
                     terms.push(term(
-                        &variables.hydro_spillage[plant_entry_idx * horizon + period],
+                        VarRef::new(VarFamily::HydroSpillage, plant_entry_idx * horizon + period),
                         -(segment.correction_factor * segment.lateral_flow_coefficient
                             / flow_conversion),
                     ));
@@ -278,7 +292,6 @@ pub fn build_hydro_fpha_constraints(
 pub fn build_hydro_generation_turbining_coupling_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
     let flow_conversion = system.horizon.period_duration_hours * 0.0036;
@@ -302,8 +315,8 @@ pub fn build_hydro_generation_turbining_coupling_constraints(
         }
 
         for period in 0..horizon {
-            let generation = &variables.hydro_generation[entry_idx * horizon + period];
-            let turbining = &variables.hydro_turbining[entry_idx * horizon + period];
+            let generation = VarRef::new(VarFamily::HydroGeneration, entry_idx * horizon + period);
+            let turbining = VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period);
             constraints.push(LinearConstraint {
                 name: format!(
                     "hydro_generation_turbining_coupling[p={},g={},u={},t={}]",
@@ -326,7 +339,6 @@ pub fn build_hydro_generation_turbining_coupling_constraints(
 pub fn build_hydro_productivity_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
     let flow_conversion = system.horizon.period_duration_hours * 0.0036;
@@ -344,11 +356,17 @@ pub fn build_hydro_productivity_constraints(
                 for (unit_entry_idx, unit_entry) in indexing.hydro_unit_entries.iter().enumerate() {
                     if unit_entry.plant_idx == entry.plant_idx {
                         terms.push(term(
-                            &variables.hydro_generation[unit_entry_idx * horizon + period],
+                            VarRef::new(
+                                VarFamily::HydroGeneration,
+                                unit_entry_idx * horizon + period,
+                            ),
                             1.0,
                         ));
                         terms.push(term(
-                            &variables.hydro_turbining[unit_entry_idx * horizon + period],
+                            VarRef::new(
+                                VarFamily::HydroTurbining,
+                                unit_entry_idx * horizon + period,
+                            ),
                             -productivity_per_hm3,
                         ));
                     }
@@ -400,7 +418,7 @@ pub fn build_hydro_commitment_channeling_constraints(
 
     labdessem_uc::hydro::build_hydro_channeling_constraints(&channeling_infos, horizon)
         .into_iter()
-        .map(|constraint| uc_constraint_to_linear(constraint, variables))
+        .map(uc_constraint_to_linear)
         .collect()
 }
 
@@ -414,7 +432,6 @@ pub fn build_hydro_commitment_channeling_constraints(
 pub fn build_max_swallowing_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
     max_swallowing_bounds: &MaxSwallowingBounds,
 ) -> Result<Vec<LinearConstraint>, ModelError> {
     let horizon = system.horizon.periods;
@@ -446,7 +463,7 @@ pub fn build_max_swallowing_constraints(
                     .iter()
                     .map(|&entry_idx| {
                         term(
-                            &variables.hydro_turbining[entry_idx * horizon + period],
+                            VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period),
                             1.0,
                         )
                     })

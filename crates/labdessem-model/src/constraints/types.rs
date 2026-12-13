@@ -1,5 +1,7 @@
 //! Constraint type definitions.
 
+use crate::layout::VarRef;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstraintSense {
     Equal,
@@ -7,9 +9,9 @@ pub enum ConstraintSense {
     GreaterOrEqual,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinearTerm {
-    pub variable: String,
+    pub var: VarRef,
     pub coefficient: f64,
 }
 

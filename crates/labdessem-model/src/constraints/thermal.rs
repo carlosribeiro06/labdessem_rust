@@ -32,18 +32,16 @@ pub fn build_thermal_ramp_constraints(
         return constraints;
     }
 
-    let to_linear = |constraint| uc_constraint_to_linear(constraint, variables);
-
     // Build transition constraints
     let transition_infos = build_transition_infos(system, indexing);
     let uc_transition = build_thermal_transition_constraints(&transition_infos, horizon);
-    constraints.extend(uc_transition.into_iter().map(to_linear));
+    constraints.extend(uc_transition.into_iter().map(uc_constraint_to_linear));
 
     // Build exclusive constraints
     if !variables.thermal_startup.is_empty() && !variables.thermal_shutdown.is_empty() {
         let exclusive_infos = build_exclusive_infos(system, indexing);
         let uc_exclusive = build_startup_shutdown_exclusive_constraints(&exclusive_infos, horizon);
-        constraints.extend(uc_exclusive.into_iter().map(to_linear));
+        constraints.extend(uc_exclusive.into_iter().map(uc_constraint_to_linear));
     }
 
     // Build trajectory bounds constraints
@@ -51,7 +49,7 @@ pub fn build_thermal_ramp_constraints(
         let trajectory_data = build_trajectory_data(system, indexing);
         let trajectory_infos = build_trajectory_infos(system, indexing, &trajectory_data);
         let uc_trajectory = build_trajectory_bounds_constraints(&trajectory_infos, horizon);
-        constraints.extend(uc_trajectory.into_iter().map(to_linear));
+        constraints.extend(uc_trajectory.into_iter().map(uc_constraint_to_linear));
     }
 
     constraints
@@ -70,20 +68,18 @@ pub fn build_thermal_min_up_down_constraints(
         return constraints;
     }
 
-    let to_linear = |constraint| uc_constraint_to_linear(constraint, variables);
-
     // Build initial state fixing constraints
     let min_up_down_infos = build_min_up_down_infos(system, indexing);
     let uc_initial = build_initial_state_fixing_constraints(&min_up_down_infos, horizon);
-    constraints.extend(uc_initial.into_iter().map(to_linear));
+    constraints.extend(uc_initial.into_iter().map(uc_constraint_to_linear));
 
     // Build min up time constraints
     let uc_min_up = build_min_up_time_constraints(&min_up_down_infos, horizon);
-    constraints.extend(uc_min_up.into_iter().map(to_linear));
+    constraints.extend(uc_min_up.into_iter().map(uc_constraint_to_linear));
 
     // Build min down time constraints
     let uc_min_down = build_min_down_time_constraints(&min_up_down_infos, horizon);
-    constraints.extend(uc_min_down.into_iter().map(to_linear));
+    constraints.extend(uc_min_down.into_iter().map(uc_constraint_to_linear));
 
     constraints
 }
@@ -225,10 +221,9 @@ mod tests {
 
     use super::{build_thermal_min_up_down_constraints, build_thermal_ramp_constraints};
     use crate::constraints::{
-        ConstraintSense, LinearConstraint, LinearTerm,
-        build_hydro_commitment_channeling_constraints,
+        ConstraintSense, LinearConstraint, build_hydro_commitment_channeling_constraints,
     };
-    use crate::variables::Variable;
+    use crate::variables::{Variable, Variables};
     use crate::{Model, SolveMode};
 
     const PERIODS: usize = 4;
@@ -322,21 +317,22 @@ mod tests {
         }
     }
 
+    struct NamedRow {
+        name: String,
+        terms: Vec<(String, f64)>,
+        sense: ConstraintSense,
+        rhs: f64,
+    }
+
     fn named(
         name: String,
         terms: Vec<(String, f64)>,
         sense: ConstraintSense,
         rhs: f64,
-    ) -> LinearConstraint {
-        LinearConstraint {
+    ) -> NamedRow {
+        NamedRow {
             name,
-            terms: terms
-                .into_iter()
-                .map(|(variable, coefficient)| LinearTerm {
-                    variable,
-                    coefficient,
-                })
-                .collect(),
+            terms,
             sense,
             rhs,
         }
@@ -413,7 +409,7 @@ mod tests {
         }
     }
 
-    fn ramps_by_name(system: &System, model: &Model) -> Vec<LinearConstraint> {
+    fn ramps_by_name(system: &System, model: &Model) -> Vec<NamedRow> {
         let horizon = system.horizon.periods;
         let vars = &model.variables;
         let entries = thermal_entries(system, model);
@@ -538,7 +534,7 @@ mod tests {
         rows
     }
 
-    fn min_up_down_by_name(system: &System, model: &Model) -> Vec<LinearConstraint> {
+    fn min_up_down_by_name(system: &System, model: &Model) -> Vec<NamedRow> {
         let horizon = system.horizon.periods;
         let on = &model.variables.thermal_commitment;
         let entries = thermal_entries(system, model);
@@ -652,7 +648,7 @@ mod tests {
         rows
     }
 
-    fn channeling_by_name(system: &System, model: &Model) -> Vec<LinearConstraint> {
+    fn channeling_by_name(system: &System, model: &Model) -> Vec<NamedRow> {
         let horizon = system.horizon.periods;
         let vars = &model.variables;
         let mut rows = Vec::new();
@@ -698,22 +694,33 @@ mod tests {
         rows
     }
 
-    fn assert_same_rows(label: &str, expected: &[LinearConstraint], actual: &[&LinearConstraint]) {
+    fn assert_same_rows(
+        label: &str,
+        variables: &Variables,
+        expected: &[NamedRow],
+        actual: &[&LinearConstraint],
+    ) {
         assert_eq!(actual.len(), expected.len(), "{label}: row count");
         for (want, got) in expected.iter().zip(actual) {
             assert_eq!(got.name, want.name, "{label}: row name");
             assert_eq!(got.sense, want.sense, "{}: sense", want.name);
             assert_eq!(got.rhs.to_bits(), want.rhs.to_bits(), "{}: rhs", want.name);
             assert_eq!(got.terms.len(), want.terms.len(), "{}: terms", want.name);
-            for (k, (want_term, got_term)) in want.terms.iter().zip(&got.terms).enumerate() {
+            for (k, ((want_name, want_coefficient), got_term)) in
+                want.terms.iter().zip(&got.terms).enumerate()
+            {
+                let got_name = variables
+                    .get(got_term.var)
+                    .map(|variable| variable.name.as_str());
                 assert_eq!(
-                    got_term.variable, want_term.variable,
+                    got_name,
+                    Some(want_name.as_str()),
                     "{}: term {k} variable",
                     want.name
                 );
                 assert_eq!(
                     got_term.coefficient.to_bits(),
-                    want_term.coefficient.to_bits(),
+                    want_coefficient.to_bits(),
                     "{}: term {k} coefficient",
                     want.name
                 );
@@ -734,13 +741,25 @@ mod tests {
         assert_eq!(min_up_down.len(), 3 * PERIODS * 2 + 4);
         assert_eq!(channeling.len(), 3 * PERIODS * 2);
 
-        assert_same_rows("ramps", &ramps, &model.constraints.thermal_ramps());
+        let variables = &model.variables;
+        assert_same_rows(
+            "ramps",
+            variables,
+            &ramps,
+            &model.constraints.thermal_ramps(),
+        );
         assert_same_rows(
             "min up/down",
+            variables,
             &min_up_down,
             &model.constraints.thermal_min_up_down(),
         );
-        assert_same_rows("channeling", &channeling, &model.constraints.channeling());
+        assert_same_rows(
+            "channeling",
+            variables,
+            &channeling,
+            &model.constraints.channeling(),
+        );
     }
 
     #[test]

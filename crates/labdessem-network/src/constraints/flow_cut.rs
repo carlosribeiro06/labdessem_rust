@@ -10,7 +10,10 @@ use super::input::FlowCutInput;
 /// Build the linear terms for a flow cut constraint on a branch.
 ///
 /// For each generator/pump in the input, computes the PTDF coefficient
-/// and returns a NetworkTerm with the variable name and coefficient.
+/// and returns a `NetworkTerm` with the entry's key and the coefficient.
+///
+/// The key belongs to the caller: it is copied from the entry to the term without being
+/// interpreted.
 ///
 /// The PTDF coefficient represents the sensitivity of flow on `branch_idx`
 /// to power injection at each bus. Positive coefficients indicate that
@@ -18,11 +21,11 @@ use super::input::FlowCutInput;
 ///
 /// Pumping is treated as negative injection (consumption), so its coefficient
 /// is negated and scaled by the specific consumption factor.
-pub fn build_flow_cut_terms(
+pub fn build_flow_cut_terms<K: Clone>(
     dc_network: &DcNetworkModel,
     branch_idx: usize,
-    input: &FlowCutInput,
-) -> Vec<NetworkTerm> {
+    input: &FlowCutInput<K>,
+) -> Vec<NetworkTerm<K>> {
     let ptdf_row = dc_network.ptdf_row_for_branch(branch_idx);
     let mut terms = Vec::new();
 
@@ -33,7 +36,7 @@ pub fn build_flow_cut_terms(
         {
             let coefficient = ptdf_row[bus_pos];
             if coefficient.abs() > 1e-12 {
-                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
+                terms.push(NetworkTerm::new(entry.key.clone(), coefficient));
             }
         }
     }
@@ -45,7 +48,7 @@ pub fn build_flow_cut_terms(
         {
             let coefficient = ptdf_row[bus_pos];
             if coefficient.abs() > 1e-12 {
-                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
+                terms.push(NetworkTerm::new(entry.key.clone(), coefficient));
             }
         }
     }
@@ -57,7 +60,7 @@ pub fn build_flow_cut_terms(
         {
             let coefficient = ptdf_row[bus_pos];
             if coefficient.abs() > 1e-12 {
-                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
+                terms.push(NetworkTerm::new(entry.key.clone(), coefficient));
             }
         }
     }
@@ -72,7 +75,7 @@ pub fn build_flow_cut_terms(
             let coefficient =
                 -ptdf_row[bus_pos] * entry.specific_consumption_mw_per_m3s / input.flow_conversion;
             if coefficient.abs() > 1e-12 {
-                terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
+                terms.push(NetworkTerm::new(entry.key.clone(), coefficient));
             }
         }
     }
@@ -152,7 +155,7 @@ mod tests {
         let input = FlowCutInput::new(0.0036);
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert_eq!(terms, [] as [NetworkTerm; 0]);
+        assert_eq!(terms, [] as [NetworkTerm<&str>; 0]);
     }
 
     #[test]
@@ -165,7 +168,7 @@ mod tests {
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
         assert_eq!(terms.len(), 1);
-        assert_eq!(terms[0].variable_name, "gt_1");
+        assert_eq!(terms[0].key, "gt_1");
         // PTDF magnitude should be 1.0 for a 2-bus radial network
         assert!((terms[0].coefficient.abs() - 1.0).abs() < 1e-9);
     }
@@ -180,7 +183,7 @@ mod tests {
         input.add_thermal(GeneratorEntry::new(BusId(0), "gt_slack"));
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert_eq!(terms, [] as [NetworkTerm; 0]); // Skipped because bus is slack
+        assert_eq!(terms, [] as [NetworkTerm<&str>; 0]); // Skipped because bus is slack
     }
 
     #[test]
@@ -196,7 +199,7 @@ mod tests {
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
         assert_eq!(terms.len(), 1);
-        assert_eq!(terms[0].variable_name, "pump_1");
+        assert_eq!(terms[0].key, "pump_1");
 
         // Coefficient should be: -ptdf * specific_consumption / flow_conversion
         // ptdf magnitude is 1.0, so |coefficient| = 1.0 * 1.5 / 0.0036 = 416.67
@@ -215,6 +218,6 @@ mod tests {
         input.add_thermal(GeneratorEntry::new(BusId(99), "gt_unknown"));
 
         let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert_eq!(terms, [] as [NetworkTerm; 0]);
+        assert_eq!(terms, [] as [NetworkTerm<&str>; 0]);
     }
 }

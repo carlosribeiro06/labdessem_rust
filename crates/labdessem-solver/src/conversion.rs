@@ -1,7 +1,5 @@
 //! Model to `LpTemplate` conversion.
 
-use std::collections::HashMap;
-
 use labdessem_model::{
     ColumnLayout, Model, VarFamily, constraints::ConstraintSense,
     variables::VariableDomain as ModelVariableDomain,
@@ -15,17 +13,15 @@ use crate::{LpTemplate, SolverError, VariableDomain};
 ///
 /// # Errors
 ///
-/// Returns the first of these, checked in this order: [`SolverError::DuplicateVariable`] for two
-/// columns with one name, [`SolverError::UnknownObjectiveVariable`] for an objective term whose
-/// name is no column, and [`SolverError::UnknownVariable`] for a constraint term whose name is no
-/// column.
+/// Returns the first of these, checked in this order: [`SolverError::UnknownObjectiveVariable`]
+/// for an objective term whose index is past the end of its family, then
+/// [`SolverError::UnknownVariable`] for a constraint term, in row and term order.
 pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
     let layout = ColumnLayout::from_variables(&model.variables);
     let num_cols = layout.num_cols();
     let num_rows = model.constraints.linear_constraints.len();
 
-    // Build name → column index mapping, column bounds and domains
-    let mut var_name_to_col: HashMap<&str, usize> = HashMap::with_capacity(num_cols);
+    // Build column bounds and domains
     let mut col_lower = Vec::with_capacity(num_cols);
     let mut col_upper = Vec::with_capacity(num_cols);
     let mut col_domains = Vec::with_capacity(num_cols);
@@ -33,15 +29,6 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
 
     for family in VarFamily::ALL {
         for var in model.variables.family(family) {
-            if var_name_to_col
-                .insert(var.name.as_str(), col_lower.len())
-                .is_some()
-            {
-                return Err(SolverError::DuplicateVariable {
-                    name: var.name.clone(),
-                });
-            }
-
             let lb = var.fixed_value.unwrap_or(var.lower_bound);
             let ub = var
                 .fixed_value
@@ -60,10 +47,8 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
 
     // Fill objective coefficients
     for term in &model.objective.terms {
-        let Some(&col) = var_name_to_col.get(term.variable.as_str()) else {
-            return Err(SolverError::UnknownObjectiveVariable {
-                name: term.variable.clone(),
-            });
+        let Some(col) = layout.column(term.var) else {
+            return Err(SolverError::UnknownObjectiveVariable { var: term.var });
         };
         objective[col] = term.coefficient;
     }
@@ -87,10 +72,10 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
 
     for (row_idx, constraint) in model.constraints.linear_constraints.iter().enumerate() {
         for term in &constraint.terms {
-            let Some(&col_idx) = var_name_to_col.get(term.variable.as_str()) else {
+            let Some(col_idx) = layout.column(term.var) else {
                 return Err(SolverError::UnknownVariable {
-                    constraint: constraint.name.clone(),
-                    name: term.variable.clone(),
+                    row: row_idx,
+                    var: term.var,
                 });
             };
             coo_entries.push((row_idx, col_idx, term.coefficient));
@@ -164,6 +149,7 @@ mod tests {
     use labdessem_model::constraints::LinearTerm;
     use labdessem_model::objective::ObjectiveTerm;
     use labdessem_model::variables::{Variable, Variables};
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     fn examples_24barras_path() -> PathBuf {
@@ -199,106 +185,108 @@ mod tests {
         Model::from_system(&system, SolveMode::LinearProgramming)
     }
 
-    fn unknown_constraint_term() -> LinearTerm {
-        LinearTerm {
-            variable: "nao_existe".to_owned(),
-            coefficient: 1.0,
-        }
-    }
-
-    fn unknown_objective_term() -> ObjectiveTerm {
-        ObjectiveTerm {
-            variable: "nao_existe".to_owned(),
-            coefficient: 1.0,
-        }
-    }
-
-    fn push_duplicate_column(model: &mut Model, thermal_idx: usize) -> String {
-        let copy = model.variables.thermal_generation[thermal_idx].clone();
-        let name = copy.name.clone();
-        model.variables.network_flow_slack.push(copy);
-        name
+    /// A reference one past the end of `ThermalGeneration`, which is not the last family: its
+    /// global column would be the first column of the next family.
+    fn out_of_range_var(model: &Model) -> VarRef {
+        VarRef::new(
+            VarFamily::ThermalGeneration,
+            model.variables.thermal_generation.len(),
+        )
     }
 
     #[test]
-    fn unknown_constraint_term_is_typed_error() {
+    fn out_of_range_term_is_typed_error() {
         let mut model = lp_model_24barras();
+        let var = out_of_range_var(&model);
         model.constraints.linear_constraints[0]
             .terms
-            .push(unknown_constraint_term());
-        let first_row = model.constraints.linear_constraints[0].name.clone();
+            .push(LinearTerm {
+                var,
+                coefficient: 1.0,
+            });
 
-        let error = model_to_lp_template(&model).expect_err("unknown term must fail");
+        let error = model_to_lp_template(&model).expect_err("out of range term must fail");
 
         assert!(
-            matches!(
-                &error,
-                SolverError::UnknownVariable { constraint, name }
-                    if *constraint == first_row && name == "nao_existe"
-            ),
+            matches!(&error, SolverError::UnknownVariable { row: 0, var: v } if *v == var),
             "{error:?}"
         );
         assert_eq!(
             error.to_string(),
-            format!("unknown variable 'nao_existe' in constraint '{first_row}'")
+            format!("unknown variable {var:?} in row 0")
         );
     }
 
     #[test]
-    fn duplicate_column_name_is_typed_error() {
+    fn out_of_range_term_reports_its_row() {
         let mut model = lp_model_24barras();
-        let copied = push_duplicate_column(&mut model, 0);
+        let var = out_of_range_var(&model);
+        let row = model.constraints.linear_constraints.len() - 1;
+        model.constraints.linear_constraints[row]
+            .terms
+            .push(LinearTerm {
+                var,
+                coefficient: 1.0,
+            });
 
-        let error = model_to_lp_template(&model).expect_err("repeated name must fail");
+        let error = model_to_lp_template(&model).expect_err("out of range term must fail");
 
         assert!(
-            matches!(&error, SolverError::DuplicateVariable { name } if *name == copied),
+            matches!(&error, SolverError::UnknownVariable { row: r, var: v } if *r == row && *v == var),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn out_of_range_objective_term_is_typed_error() {
+        let mut model = lp_model_24barras();
+        let var = out_of_range_var(&model);
+        model.objective.terms.push(ObjectiveTerm {
+            var,
+            coefficient: 1.0,
+        });
+
+        let error = model_to_lp_template(&model).expect_err("out of range term must fail");
+
+        assert!(
+            matches!(&error, SolverError::UnknownObjectiveVariable { var: v } if *v == var),
             "{error:?}"
         );
         assert_eq!(
             error.to_string(),
-            format!("two columns share the name '{copied}'")
+            format!("unknown variable {var:?} in the objective")
         );
     }
 
     #[test]
-    fn unknown_objective_term_is_typed_error() {
+    fn conversion_checks_objective_then_constraints() {
         let mut model = lp_model_24barras();
-        model.objective.terms.push(unknown_objective_term());
-
-        let error = model_to_lp_template(&model).expect_err("unknown term must fail");
-
-        assert!(
-            matches!(
-                &error,
-                SolverError::UnknownObjectiveVariable { name } if name == "nao_existe"
-            ),
-            "{error:?}"
+        let constraint_var = out_of_range_var(&model);
+        let objective_var = VarRef::new(
+            VarFamily::HydroSpillage,
+            model.variables.hydro_spillage.len(),
         );
-        assert_eq!(
-            error.to_string(),
-            "unknown variable 'nao_existe' in the objective"
-        );
-    }
-
-    #[test]
-    fn conversion_checks_duplicates_then_objective_then_constraints() {
-        let mut model = lp_model_24barras();
         model.constraints.linear_constraints[0]
             .terms
-            .push(unknown_constraint_term());
-        model.objective.terms.push(unknown_objective_term());
+            .push(LinearTerm {
+                var: constraint_var,
+                coefficient: 1.0,
+            });
+        model.objective.terms.push(ObjectiveTerm {
+            var: objective_var,
+            coefficient: 1.0,
+        });
 
         let error = model_to_lp_template(&model).expect_err("objective term must fail");
         assert!(
-            matches!(&error, SolverError::UnknownObjectiveVariable { .. }),
+            matches!(&error, SolverError::UnknownObjectiveVariable { var } if *var == objective_var),
             "{error:?}"
         );
 
-        let copied = push_duplicate_column(&mut model, 1);
-        let error = model_to_lp_template(&model).expect_err("repeated name must fail");
+        model.objective.terms.pop();
+        let error = model_to_lp_template(&model).expect_err("constraint term must fail");
         assert!(
-            matches!(&error, SolverError::DuplicateVariable { name } if *name == copied),
+            matches!(&error, SolverError::UnknownVariable { row: 0, var } if *var == constraint_var),
             "{error:?}"
         );
     }
@@ -395,7 +383,7 @@ mod tests {
             .collect();
         assert_eq!(template.col_domains, domains);
 
-        let position: HashMap<&str, usize> = legacy
+        let position: BTreeMap<&str, usize> = legacy
             .iter()
             .enumerate()
             .map(|(col, v)| (v.name.as_str(), col))
@@ -403,8 +391,12 @@ mod tests {
         let mut expected: Vec<(usize, usize, u64)> = Vec::new();
         for (row, constraint) in model.constraints.linear_constraints.iter().enumerate() {
             for term in &constraint.terms {
+                let name = model
+                    .variables
+                    .get(term.var)
+                    .expect("term inside its family");
                 expected.push((
-                    position[term.variable.as_str()],
+                    position[name.name.as_str()],
                     row,
                     term.coefficient.to_bits(),
                 ));

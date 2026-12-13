@@ -2,6 +2,8 @@
 
 use std::{error::Error, fmt};
 
+use labdessem_model::VarRef;
+
 /// Why a row cannot be sent to the solver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedRowKind {
@@ -74,24 +76,18 @@ pub enum SolverError {
         kind: UnsupportedRowKind,
     },
 
-    /// A constraint term names a variable that is no column.
+    /// A constraint term refers to a variable whose index is past the end of its family.
     UnknownVariable {
-        /// Name of the constraint holding the term.
-        constraint: String,
-        /// Name of the variable.
-        name: String,
+        /// Index of the row holding the term.
+        row: usize,
+        /// The variable the term refers to.
+        var: VarRef,
     },
 
-    /// An objective term names a variable that is no column.
+    /// An objective term refers to a variable whose index is past the end of its family.
     UnknownObjectiveVariable {
-        /// Name of the variable.
-        name: String,
-    },
-
-    /// Two columns share a name.
-    DuplicateVariable {
-        /// The repeated name.
-        name: String,
+        /// The variable the term refers to.
+        var: VarRef,
     },
 }
 
@@ -140,13 +136,12 @@ impl fmt::Display for SolverError {
                 row,
                 kind: UnsupportedRowKind::Free,
             } => write!(f, "row {row} has no usable bound (free row)"),
-            Self::UnknownVariable { constraint, name } => {
-                write!(f, "unknown variable '{name}' in constraint '{constraint}'")
+            Self::UnknownVariable { row, var } => {
+                write!(f, "unknown variable {var:?} in row {row}")
             }
-            Self::UnknownObjectiveVariable { name } => {
-                write!(f, "unknown variable '{name}' in the objective")
+            Self::UnknownObjectiveVariable { var } => {
+                write!(f, "unknown variable {var:?} in the objective")
             }
-            Self::DuplicateVariable { name } => write!(f, "two columns share the name '{name}'"),
         }
     }
 }

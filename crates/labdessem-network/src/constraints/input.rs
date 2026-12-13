@@ -6,40 +6,37 @@
 use labdessem_core::ids::BusId;
 
 /// Entry for a generator connected to a bus.
+///
+/// `key` identifies the generator's LP column to the caller. This crate never interprets it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GeneratorEntry {
+pub struct GeneratorEntry<K> {
     pub bus_id: BusId,
-    pub variable_name: String,
+    pub key: K,
 }
 
-impl GeneratorEntry {
+impl<K> GeneratorEntry<K> {
     #[must_use]
-    pub fn new(bus_id: BusId, variable_name: impl Into<String>) -> Self {
-        Self {
-            bus_id,
-            variable_name: variable_name.into(),
-        }
+    pub fn new(bus_id: BusId, key: K) -> Self {
+        Self { bus_id, key }
     }
 }
 
 /// Entry for a pumping plant with consumption factor.
+///
+/// `key` identifies the plant's LP column to the caller. This crate never interprets it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PumpingEntry {
+pub struct PumpingEntry<K> {
     pub bus_id: BusId,
-    pub variable_name: String,
+    pub key: K,
     pub specific_consumption_mw_per_m3s: f64,
 }
 
-impl PumpingEntry {
+impl<K> PumpingEntry<K> {
     #[must_use]
-    pub fn new(
-        bus_id: BusId,
-        variable_name: impl Into<String>,
-        specific_consumption_mw_per_m3s: f64,
-    ) -> Self {
+    pub fn new(bus_id: BusId, key: K, specific_consumption_mw_per_m3s: f64) -> Self {
         Self {
             bus_id,
-            variable_name: variable_name.into(),
+            key,
             specific_consumption_mw_per_m3s,
         }
     }
@@ -49,37 +46,40 @@ impl PumpingEntry {
 ///
 /// Gathers all generator and pumping entries needed to construct
 /// the linearized flow constraint for a given period.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FlowCutInput {
-    pub thermal_entries: Vec<GeneratorEntry>,
-    pub hydro_entries: Vec<GeneratorEntry>,
-    pub renewable_entries: Vec<GeneratorEntry>,
-    pub pumping_entries: Vec<PumpingEntry>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowCutInput<K> {
+    pub thermal_entries: Vec<GeneratorEntry<K>>,
+    pub hydro_entries: Vec<GeneratorEntry<K>>,
+    pub renewable_entries: Vec<GeneratorEntry<K>>,
+    pub pumping_entries: Vec<PumpingEntry<K>>,
     pub flow_conversion: f64,
 }
 
-impl FlowCutInput {
+impl<K> FlowCutInput<K> {
     #[must_use]
     pub fn new(flow_conversion: f64) -> Self {
         Self {
+            thermal_entries: Vec::new(),
+            hydro_entries: Vec::new(),
+            renewable_entries: Vec::new(),
+            pumping_entries: Vec::new(),
             flow_conversion,
-            ..Default::default()
         }
     }
 
-    pub fn add_thermal(&mut self, entry: GeneratorEntry) {
+    pub fn add_thermal(&mut self, entry: GeneratorEntry<K>) {
         self.thermal_entries.push(entry);
     }
 
-    pub fn add_hydro(&mut self, entry: GeneratorEntry) {
+    pub fn add_hydro(&mut self, entry: GeneratorEntry<K>) {
         self.hydro_entries.push(entry);
     }
 
-    pub fn add_renewable(&mut self, entry: GeneratorEntry) {
+    pub fn add_renewable(&mut self, entry: GeneratorEntry<K>) {
         self.renewable_entries.push(entry);
     }
 
-    pub fn add_pumping(&mut self, entry: PumpingEntry) {
+    pub fn add_pumping(&mut self, entry: PumpingEntry<K>) {
         self.pumping_entries.push(entry);
     }
 }
@@ -92,14 +92,14 @@ mod tests {
     fn test_generator_entry_construction() {
         let entry = GeneratorEntry::new(BusId(1), "gt_1_gen");
         assert_eq!(entry.bus_id, BusId(1));
-        assert_eq!(entry.variable_name, "gt_1_gen");
+        assert_eq!(entry.key, "gt_1_gen");
     }
 
     #[test]
     fn test_pumping_entry_construction() {
         let entry = PumpingEntry::new(BusId(2), "pump_1", 1.5);
         assert_eq!(entry.bus_id, BusId(2));
-        assert_eq!(entry.variable_name, "pump_1");
+        assert_eq!(entry.key, "pump_1");
         assert!((entry.specific_consumption_mw_per_m3s - 1.5).abs() < 1e-9);
     }
 

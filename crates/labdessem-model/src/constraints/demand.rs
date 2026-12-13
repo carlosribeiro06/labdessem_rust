@@ -3,7 +3,7 @@
 use labdessem_core::system::System;
 
 use crate::indexing::Indexing;
-use crate::variables::Variables;
+use crate::layout::{VarFamily, VarRef};
 
 use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term};
 
@@ -11,7 +11,6 @@ use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term}
 pub fn build_demand_balance_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
 
@@ -25,7 +24,7 @@ pub fn build_demand_balance_constraints(
                     submarket.name,
                     display_period(period)
                 ),
-                terms: demand_balance_terms(system, indexing, variables, submarket_idx, period),
+                terms: demand_balance_terms(system, indexing, submarket_idx, period),
                 sense: ConstraintSense::Equal,
                 rhs: submarket.demand_mw[period],
             })
@@ -37,7 +36,6 @@ pub fn build_demand_balance_constraints(
 pub fn build_interchange_limit_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
 ) -> Vec<LinearConstraint> {
     indexing
         .interchange_entries
@@ -57,7 +55,7 @@ pub fn build_interchange_limit_constraints(
                     to.name,
                     display_period(entry.period)
                 ),
-                terms: vec![term(&variables.interchange[entry_idx], 1.0)],
+                terms: vec![term(VarRef::new(VarFamily::Interchange, entry_idx), 1.0)],
                 sense: ConstraintSense::LessOrEqual,
                 rhs: limit.max_flow_mw,
             })
@@ -68,7 +66,6 @@ pub fn build_interchange_limit_constraints(
 fn demand_balance_terms(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
     submarket_idx: usize,
     period: usize,
 ) -> Vec<LinearTerm> {
@@ -77,22 +74,22 @@ fn demand_balance_terms(
 
     for (entry_idx, entry) in indexing.thermal_unit_entries.iter().enumerate() {
         if entry.submarket_idx == submarket_idx {
-            let variable = &variables.thermal_generation[entry_idx * horizon + period];
-            terms.push(term(variable, 1.0));
+            let var = VarRef::new(VarFamily::ThermalGeneration, entry_idx * horizon + period);
+            terms.push(term(var, 1.0));
         }
     }
 
     for (entry_idx, entry) in indexing.hydro_unit_entries.iter().enumerate() {
         if entry.submarket_idx == submarket_idx {
-            let variable = &variables.hydro_generation[entry_idx * horizon + period];
-            terms.push(term(variable, 1.0));
+            let var = VarRef::new(VarFamily::HydroGeneration, entry_idx * horizon + period);
+            terms.push(term(var, 1.0));
         }
     }
 
     for (entry_idx, entry) in indexing.renewable_plant_entries.iter().enumerate() {
         if entry.submarket_idx == submarket_idx {
-            let variable = &variables.renewable_generation[entry_idx * horizon + period];
-            terms.push(term(variable, 1.0));
+            let var = VarRef::new(VarFamily::RenewableGeneration, entry_idx * horizon + period);
+            terms.push(term(var, 1.0));
         }
     }
 
@@ -101,12 +98,12 @@ fn demand_balance_terms(
             continue;
         }
 
-        let variable = &variables.interchange[entry_idx];
+        let var = VarRef::new(VarFamily::Interchange, entry_idx);
         if entry.to_submarket_idx == submarket_idx {
-            terms.push(term(variable, 1.0));
+            terms.push(term(var, 1.0));
         }
         if entry.from_submarket_idx == submarket_idx {
-            terms.push(term(variable, -1.0));
+            terms.push(term(var, -1.0));
         }
     }
 
@@ -114,9 +111,9 @@ fn demand_balance_terms(
     for (entry_idx, entry) in indexing.pumping_plant_entries.iter().enumerate() {
         if entry.submarket_idx == submarket_idx {
             let plant = &system.pumping_plants[entry.plant_idx];
-            let variable = &variables.pumping[entry_idx * horizon + period];
+            let var = VarRef::new(VarFamily::Pumping, entry_idx * horizon + period);
             terms.push(term(
-                variable,
+                var,
                 -(plant.specific_consumption_mw_per_m3s / flow_conversion),
             ));
         }

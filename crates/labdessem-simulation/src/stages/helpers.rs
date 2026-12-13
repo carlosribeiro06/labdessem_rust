@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use labdessem_core::ids::SubmarketId;
 use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, System};
 use labdessem_model::{
-    Model,
+    Model, VarFamily, VarRef,
     constraints::{ConstraintSense, LinearConstraint, LinearTerm},
     objective::ObjectiveTerm,
     variables::{Variable, VariableDomain, Variables},
@@ -48,28 +48,28 @@ pub(crate) fn flow_terms_for_cut(
 
     for (entry_idx, entry) in model.indexing.thermal_unit_entries.iter().enumerate() {
         let plant = &system.thermal_plants[entry.plant_idx];
-        let variable = &model.variables.thermal_generation[entry_idx * horizon + period];
-        input.add_thermal(GeneratorEntry::new(plant.bus_id, &variable.name));
+        let var = VarRef::new(VarFamily::ThermalGeneration, entry_idx * horizon + period);
+        input.add_thermal(GeneratorEntry::new(plant.bus_id, var));
     }
 
     for (entry_idx, entry) in model.indexing.hydro_unit_entries.iter().enumerate() {
         let plant = &system.hydro_plants[entry.plant_idx];
-        let variable = &model.variables.hydro_generation[entry_idx * horizon + period];
-        input.add_hydro(GeneratorEntry::new(plant.bus_id, &variable.name));
+        let var = VarRef::new(VarFamily::HydroGeneration, entry_idx * horizon + period);
+        input.add_hydro(GeneratorEntry::new(plant.bus_id, var));
     }
 
     for (entry_idx, entry) in model.indexing.renewable_plant_entries.iter().enumerate() {
         let plant = &system.renewable_plants[entry.plant_idx];
-        let variable = &model.variables.renewable_generation[entry_idx * horizon + period];
-        input.add_renewable(GeneratorEntry::new(plant.bus_id, &variable.name));
+        let var = VarRef::new(VarFamily::RenewableGeneration, entry_idx * horizon + period);
+        input.add_renewable(GeneratorEntry::new(plant.bus_id, var));
     }
 
     for (entry_idx, entry) in model.indexing.pumping_plant_entries.iter().enumerate() {
         let plant = &system.pumping_plants[entry.plant_idx];
-        let variable = &model.variables.pumping[entry_idx * horizon + period];
+        let var = VarRef::new(VarFamily::Pumping, entry_idx * horizon + period);
         input.add_pumping(PumpingEntry::new(
             plant.bus_id,
-            &variable.name,
+            var,
             plant.specific_consumption_mw_per_m3s,
         ));
     }
@@ -77,7 +77,7 @@ pub(crate) fn flow_terms_for_cut(
     build_flow_cut_terms(dc_network, branch_idx, &input)
         .into_iter()
         .map(|term| LinearTerm {
-            variable: term.variable_name,
+            var: term.key,
             coefficient: term.coefficient,
         })
         .collect()
@@ -87,7 +87,11 @@ pub(crate) fn flow_slack_name(prefix: &str, branch_name: &str, period: usize) ->
     format!("{prefix}[branch={branch_name},t={}]", period + 1)
 }
 
-pub(crate) fn add_network_flow_slack_variable(model: &mut Model, name: &str) {
+pub(crate) fn add_network_flow_slack_variable(model: &mut Model, name: &str) -> VarRef {
+    let var = VarRef::new(
+        VarFamily::NetworkFlowSlack,
+        model.variables.network_flow_slack.len(),
+    );
     model.variables.network_flow_slack.push(Variable {
         name: name.to_string(),
         lower_bound: 0.0,
@@ -96,9 +100,10 @@ pub(crate) fn add_network_flow_slack_variable(model: &mut Model, name: &str) {
         fixed_value: None,
     });
     model.objective.terms.push(ObjectiveTerm {
-        variable: name.to_string(),
+        var,
         coefficient: NETWORK_FLOW_SLACK_PENALTY_PER_MW,
     });
+    var
 }
 
 /// Extend the cut set with new cuts from violations.
@@ -148,15 +153,15 @@ pub(crate) fn add_flow_cuts(
                 flow_slack_name("flow_slack_upper", branch.name.as_str(), cut_key.period);
             let lower_slack_name =
                 flow_slack_name("flow_slack_lower", branch.name.as_str(), cut_key.period);
-            add_network_flow_slack_variable(model, &upper_slack_name);
-            add_network_flow_slack_variable(model, &lower_slack_name);
+            let upper_slack = add_network_flow_slack_variable(model, &upper_slack_name);
+            let lower_slack = add_network_flow_slack_variable(model, &lower_slack_name);
 
             upper_terms.push(LinearTerm {
-                variable: upper_slack_name,
+                var: upper_slack,
                 coefficient: -1.0,
             });
             lower_terms.push(LinearTerm {
-                variable: lower_slack_name,
+                var: lower_slack,
                 coefficient: 1.0,
             });
         }
@@ -214,23 +219,24 @@ pub(crate) fn add_operational_limit_slacks(model: &mut Model) {
     }
 
     for (constraint_idx, slack_name, coefficient) in slack_specs {
+        let var = VarRef::new(
+            VarFamily::OperationalLimitSlack,
+            model.variables.operational_limit_slack.len(),
+        );
         model.variables.operational_limit_slack.push(Variable {
-            name: slack_name.clone(),
+            name: slack_name,
             lower_bound: 0.0,
             upper_bound: None,
             domain: VariableDomain::Continuous,
             fixed_value: None,
         });
         model.objective.terms.push(ObjectiveTerm {
-            variable: slack_name.clone(),
+            var,
             coefficient: NETWORK_FLOW_SLACK_PENALTY_PER_MW,
         });
         model.constraints.linear_constraints[constraint_idx]
             .terms
-            .push(LinearTerm {
-                variable: slack_name,
-                coefficient,
-            });
+            .push(LinearTerm { var, coefficient });
     }
 }
 
@@ -496,23 +502,35 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
-        add_network_flow_slack_variable, add_operational_limit_slacks,
-        collect_operational_limit_infeasibilities, extend_cut_set, first_slack_column,
-        summarize_added_flow_cut_lines,
+        NETWORK_FLOW_SLACK_PENALTY_PER_MW, add_flow_cuts, add_network_flow_slack_variable,
+        add_operational_limit_slacks, collect_operational_limit_infeasibilities, extend_cut_set,
+        first_slack_column, flow_terms_for_cut, summarize_added_flow_cut_lines,
     };
     use crate::results::{
         AddedFlowCutLineResult, FlowViolation, LineFlowResult, OperationalLimitInfeasibilityRecord,
     };
     use crate::workflow::IterationStage;
-    use labdessem_core::ids::{BranchId, HydroPlantId, ThermalPlantId};
+    use labdessem_core::entities::{PumpingPlant, RenewablePlant};
+    use labdessem_core::ids::{
+        BranchId, HydroPlantId, PumpingPlantId, RenewablePlantId, ThermalPlantId,
+    };
     use labdessem_core::system::{
         OperationalLimit, OperationalLimitTarget, OperationalLimitVariable, System,
     };
     use labdessem_core::test_support::minimal_system_with_hydro;
     use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
-    use labdessem_model::{Model, SolveMode};
-    use labdessem_network::FlowCutKey;
+    use labdessem_io::read_study_from_path;
+    use labdessem_model::{Model, SolveMode, VarFamily, VarRef, names};
+    use labdessem_network::constraints::{
+        FlowCutInput, GeneratorEntry, PumpingEntry, build_flow_cut_terms,
+    };
+    use labdessem_network::{DcNetworkModel, FlowCutKey, NetworkTerm};
     use labdessem_solver::LpSolution;
+
+    fn case_24_barras() -> System {
+        let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
+        read_study_from_path(case).expect("24Barras should be readable")
+    }
 
     fn limit(
         target: OperationalLimitTarget,
@@ -552,8 +570,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn slack_columns_follow_the_limit_rows_that_exist() {
+    fn system_with_limits() -> System {
         let mut system = minimal_system_with_hydro();
         system.thermal_unit_commitment_enabled = true;
         system.hydro_unit_commitment_enabled = true;
@@ -582,6 +599,12 @@ mod tests {
                 (Some(1.0), Some(2.0)),
             ),
         ];
+        system
+    }
+
+    #[test]
+    fn slack_columns_follow_the_limit_rows_that_exist() {
+        let system = system_with_limits();
         let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
         add_network_flow_slack_variable(&mut model, "flow_slack_upper[branch=L1,t=1]");
         add_network_flow_slack_variable(&mut model, "flow_slack_lower[branch=L1,t=1]");
@@ -796,6 +819,231 @@ mod tests {
             actual
                 .iter()
                 .all(|line| line.flow_mw.to_bits() == 0.0_f64.to_bits())
+        );
+    }
+
+    #[test]
+    fn slack_terms_reference_the_slack_just_added() {
+        let system = system_with_limits();
+        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let objective_before = model.objective.terms.len();
+        let upper = add_network_flow_slack_variable(&mut model, "flow_slack_upper[branch=L1,t=1]");
+        let lower = add_network_flow_slack_variable(&mut model, "flow_slack_lower[branch=L1,t=1]");
+        add_operational_limit_slacks(&mut model);
+
+        let network = |idx| VarRef::new(VarFamily::NetworkFlowSlack, idx);
+        let limit = |idx| VarRef::new(VarFamily::OperationalLimitSlack, idx);
+        assert_eq!((upper, lower), (network(0), network(1)));
+        let objective_vars: Vec<VarRef> = model.objective.terms[objective_before..]
+            .iter()
+            .map(|term| term.var)
+            .collect();
+        assert_eq!(
+            objective_vars,
+            vec![
+                network(0),
+                network(1),
+                limit(0),
+                limit(1),
+                limit(2),
+                limit(3),
+                limit(4),
+                limit(5)
+            ]
+        );
+        assert!(
+            model.objective.terms[objective_before..]
+                .iter()
+                .all(|term| term.coefficient.to_bits()
+                    == NETWORK_FLOW_SLACK_PENALTY_PER_MW.to_bits())
+        );
+
+        let mut next_slack = 0;
+        for constraint in &model.constraints.linear_constraints {
+            let (kind, coefficient) = if constraint.name.starts_with("operational_limit_lower") {
+                ("lower", 1.0_f64)
+            } else if constraint.name.starts_with("operational_limit_upper") {
+                ("upper", -1.0_f64)
+            } else {
+                continue;
+            };
+            let slack_term = constraint.terms.last().expect("a limit row has terms");
+            let suffix = constraint
+                .name
+                .strip_prefix(&format!("operational_limit_{kind}"))
+                .expect("prefix checked above");
+            assert_eq!(slack_term.var, limit(next_slack));
+            assert_eq!(slack_term.coefficient.to_bits(), coefficient.to_bits());
+            assert_eq!(
+                model.variables.get(slack_term.var).map(|v| v.name.as_str()),
+                Some(format!("operational_limit_slack_{kind}{suffix}").as_str())
+            );
+            next_slack += 1;
+        }
+        assert_eq!(next_slack, 6);
+    }
+
+    #[test]
+    fn flow_cut_slack_terms_reference_the_slacks_of_their_cut() {
+        let system = case_24_barras();
+        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let cut_keys = BTreeSet::from([key(1, 2), key(0, 0), key(0, 3)]);
+        let start_row = model.constraints.linear_constraints.len();
+        let objective_before = model.objective.terms.len();
+
+        add_flow_cuts(&mut model, &system, &cut_keys, &dc_network, true);
+
+        let slack = |idx| VarRef::new(VarFamily::NetworkFlowSlack, idx);
+        assert_eq!(model.variables.network_flow_slack.len(), 6);
+        let objective_vars: Vec<VarRef> = model.objective.terms[objective_before..]
+            .iter()
+            .map(|term| term.var)
+            .collect();
+        assert_eq!(objective_vars, (0..6).map(slack).collect::<Vec<_>>());
+        for (cut_idx, cut_key) in cut_keys.iter().enumerate() {
+            let branch = &system.branches[cut_key.branch_idx].name;
+            let t = cut_key.period + 1;
+            let flow_terms = flow_terms_for_cut(
+                &model,
+                &system,
+                &dc_network,
+                cut_key.branch_idx,
+                cut_key.period,
+            );
+            for (row, kind, idx, coefficient) in [
+                (2 * cut_idx, "upper", 2 * cut_idx, -1.0_f64),
+                (2 * cut_idx + 1, "lower", 2 * cut_idx + 1, 1.0_f64),
+            ] {
+                let row = &model.constraints.linear_constraints[start_row + row];
+                let (slack_term, generation) = row.terms.split_last().expect("a cut row has terms");
+                assert_eq!(slack_term.var, slack(idx));
+                assert_eq!(slack_term.coefficient.to_bits(), coefficient.to_bits());
+                assert_eq!(
+                    model.variables.get(slack_term.var).map(|v| v.name.as_str()),
+                    Some(format!("flow_slack_{kind}[branch={branch},t={t}]").as_str())
+                );
+                assert_eq!(generation, flow_terms.as_slice());
+            }
+        }
+    }
+
+    /// The pre-ticket path: terms keyed by the variable name, with the name built from the plant,
+    /// unit and period instead of read from `Model::variables` by position.
+    fn flow_terms_by_name(
+        model: &Model,
+        system: &System,
+        dc_network: &DcNetworkModel,
+        period: usize,
+    ) -> Vec<NetworkTerm<String>> {
+        let flow_conversion = system.horizon.period_duration_hours * 0.0036;
+        let mut input = FlowCutInput::<String>::new(flow_conversion);
+        for entry in &model.indexing.thermal_unit_entries {
+            let plant = &system.thermal_plants[entry.plant_idx];
+            let unit = &plant.units[entry.unit_idx];
+            let name = names::thermal_generation_name(&plant.name, &unit.name, period);
+            input.add_thermal(GeneratorEntry::new(plant.bus_id, name));
+        }
+        for entry in &model.indexing.hydro_unit_entries {
+            let plant = &system.hydro_plants[entry.plant_idx];
+            let group = &plant.groups[entry.group_idx];
+            let unit = &group.units[entry.unit_idx];
+            let name = names::hydro_generation_name(&plant.name, &group.name, &unit.name, period);
+            input.add_hydro(GeneratorEntry::new(plant.bus_id, name));
+        }
+        for entry in &model.indexing.renewable_plant_entries {
+            let plant = &system.renewable_plants[entry.plant_idx];
+            let name = names::renewable_generation_name(&plant.name, period);
+            input.add_renewable(GeneratorEntry::new(plant.bus_id, name));
+        }
+        for entry in &model.indexing.pumping_plant_entries {
+            let plant = &system.pumping_plants[entry.plant_idx];
+            let name = names::pumping_name(&plant.name, period);
+            input.add_pumping(PumpingEntry::new(
+                plant.bus_id,
+                name,
+                plant.specific_consumption_mw_per_m3s,
+            ));
+        }
+        build_flow_cut_terms(dc_network, 0, &input)
+    }
+
+    /// Checks the terms of the cut on branch 0 at each of `periods` against the by-name path and
+    /// returns the families seen.
+    fn assert_flow_terms_match_names(system: &System, periods: &[usize]) -> BTreeSet<VarFamily> {
+        let model = Model::from_system(system, SolveMode::LinearProgramming);
+        let dc_network = DcNetworkModel::from_system(system).expect("fixture network is valid");
+        let mut families = BTreeSet::new();
+        for &period in periods {
+            let expected = flow_terms_by_name(&model, system, &dc_network, period);
+            let actual = flow_terms_for_cut(&model, system, &dc_network, 0, period);
+
+            assert_ne!(expected.len(), 0, "the cut must have generation terms");
+            assert_eq!(actual.len(), expected.len());
+            for (got, want) in actual.iter().zip(&expected) {
+                assert!(matches!(
+                    got.var.family,
+                    VarFamily::ThermalGeneration
+                        | VarFamily::HydroGeneration
+                        | VarFamily::RenewableGeneration
+                        | VarFamily::Pumping
+                ));
+                assert_eq!(
+                    model.variables.get(got.var).map(|v| v.name.as_str()),
+                    Some(want.key.as_str())
+                );
+                assert_eq!(got.coefficient.to_bits(), want.coefficient.to_bits());
+                families.insert(got.var.family);
+            }
+        }
+        families
+    }
+
+    #[test]
+    fn flow_cut_terms_carry_generation_refs() {
+        let families = assert_flow_terms_match_names(&case_24_barras(), &[0, 5]);
+
+        assert!(families.contains(&VarFamily::ThermalGeneration));
+        assert!(families.contains(&VarFamily::HydroGeneration));
+    }
+
+    #[test]
+    fn flow_cut_terms_carry_renewable_and_pumping_refs() {
+        let mut system = case_24_barras();
+        let periods = system.horizon.periods;
+        let hydro_ids: Vec<HydroPlantId> = system.hydro_plants.iter().map(|p| p.id).collect();
+        for (k, bus) in system.buses.iter().take(3).enumerate() {
+            system.renewable_plants.push(RenewablePlant {
+                id: RenewablePlantId(k + 1),
+                name: format!("REN-{k}"),
+                submarket_id: bus.submarket_id,
+                bus_id: bus.id,
+                available_generation_mw: vec![10.0 + k as f64; periods],
+            });
+            system.pumping_plants.push(PumpingPlant {
+                id: PumpingPlantId(k + 1),
+                name: format!("USIE-{k}"),
+                submarket_id: bus.submarket_id,
+                bus_id: bus.id,
+                downstream_hydro_id: hydro_ids[k],
+                upstream_hydro_id: hydro_ids[k + 1],
+                min_pumping_hm3: 0.0,
+                max_pumping_hm3: 3.6,
+                specific_consumption_mw_per_m3s: 0.5 + 0.25 * k as f64,
+            });
+        }
+
+        let families = assert_flow_terms_match_names(&system, &[0, 5]);
+
+        assert_eq!(
+            families,
+            BTreeSet::from([
+                VarFamily::ThermalGeneration,
+                VarFamily::HydroGeneration,
+                VarFamily::RenewableGeneration,
+                VarFamily::Pumping,
+            ])
         );
     }
 }

@@ -1,7 +1,8 @@
 use crate::{
     SolveMode,
     indexing::Indexing,
-    variables::{Variable, Variables},
+    layout::{VarFamily, VarRef},
+    variables::Variables,
 };
 use labdessem_core::system::System;
 
@@ -10,9 +11,9 @@ pub enum ObjectiveSense {
     Minimize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ObjectiveTerm {
-    pub variable: String,
+    pub var: VarRef,
     pub coefficient: f64,
 }
 
@@ -38,7 +39,8 @@ impl Objective {
             let unit = &plant.units[entry.unit_idx];
 
             for period in 0..horizon {
-                let generation = &variables.thermal_generation[entry_idx * horizon + period];
+                let generation =
+                    VarRef::new(VarFamily::ThermalGeneration, entry_idx * horizon + period);
                 terms.push(term(
                     generation,
                     unit.variable_cost_per_mwh * period_duration_hours,
@@ -50,7 +52,7 @@ impl Objective {
             let plant = &system.hydro_plants[entry.plant_idx];
 
             for period in 0..horizon {
-                let spillage = &variables.hydro_spillage[entry_idx * horizon + period];
+                let spillage = VarRef::new(VarFamily::HydroSpillage, entry_idx * horizon + period);
                 terms.push(term(spillage, plant.spillage_cost_per_hm3));
             }
         }
@@ -59,7 +61,8 @@ impl Objective {
             let plant = &system.hydro_plants[entry.plant_idx];
 
             for period in 0..horizon {
-                let turbining = &variables.hydro_turbining[entry_idx * horizon + period];
+                let turbining =
+                    VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period);
                 terms.push(term(turbining, plant.turbining_cost_per_hm3));
             }
         }
@@ -74,7 +77,7 @@ impl Objective {
                 .find(|limit| limit.from_submarket_id == from && limit.to_submarket_id == to)
             {
                 terms.push(term(
-                    &variables.interchange[entry_idx],
+                    VarRef::new(VarFamily::Interchange, entry_idx),
                     limit.penalty_cost_per_mwh * period_duration_hours,
                 ));
             }
@@ -91,8 +94,10 @@ impl Objective {
                 let unit = &plant.units[entry.unit_idx];
 
                 for period in 0..horizon {
-                    let startup = &variables.thermal_startup[entry_idx * horizon + period];
-                    let shutdown = &variables.thermal_shutdown[entry_idx * horizon + period];
+                    let startup =
+                        VarRef::new(VarFamily::ThermalStartup, entry_idx * horizon + period);
+                    let shutdown =
+                        VarRef::new(VarFamily::ThermalShutdown, entry_idx * horizon + period);
                     terms.push(term(startup, unit.startup_cost));
                     terms.push(term(shutdown, unit.shutdown_cost));
                     if system.ton_residual_enabled {
@@ -110,8 +115,10 @@ impl Objective {
                             terms.push(term(startup, startup_residual_cost));
 
                             if period + 1 == horizon {
-                                let on =
-                                    &variables.thermal_commitment[entry_idx * horizon + period];
+                                let on = VarRef::new(
+                                    VarFamily::ThermalCommitment,
+                                    entry_idx * horizon + period,
+                                );
                                 let shutdown_residual_cost = thermal_shutdown_residual_cost(
                                     unit,
                                     cmo_per_mwh,
@@ -125,10 +132,8 @@ impl Objective {
             }
         }
 
-        if system.future_cost_enabled
-            && let Some(future_cost) = variables.future_cost.first()
-        {
-            terms.push(term(future_cost, 1.0));
+        if system.future_cost_enabled && !variables.future_cost.is_empty() {
+            terms.push(term(VarRef::new(VarFamily::FutureCost, 0), 1.0));
         }
 
         Self {
@@ -175,9 +180,6 @@ fn thermal_shutdown_residual_cost(
     shutdown_mw_sum * (unit.variable_cost_per_mwh - cmo_per_mwh).max(0.0) * period_duration_hours
 }
 
-fn term(variable: &Variable, coefficient: f64) -> ObjectiveTerm {
-    ObjectiveTerm {
-        variable: variable.name.clone(),
-        coefficient,
-    }
+fn term(var: VarRef, coefficient: f64) -> ObjectiveTerm {
+    ObjectiveTerm { var, coefficient }
 }

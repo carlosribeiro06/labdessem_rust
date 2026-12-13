@@ -3,7 +3,10 @@
 // Rationale: Tests use expect() for cleaner failure messages
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::{Model, ModelError, SolveMode, constraints, objective};
+use crate::variables::Variables;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{Model, ModelError, SolveMode, VarRef, constraints, names, objective};
 use labdessem_core::{
     entities::{
         HydroFphaSegment, HydroGroup, HydroInitialCondition, HydroPlant, HydroUnit,
@@ -19,6 +22,17 @@ use labdessem_core::{
         PumpingPlant, StudyHorizon, Submarket, System,
     },
 };
+
+fn var_name(variables: &Variables, var: VarRef) -> &str {
+    variables
+        .get(var)
+        .map(|variable| variable.name.as_str())
+        .expect("term variable must be inside its family")
+}
+
+fn term_name<'a>(variables: &'a Variables, term: &constraints::LinearTerm) -> &'a str {
+    var_name(variables, term.var)
+}
 
 fn fpha_segments() -> Vec<HydroFphaSegment> {
     vec![HydroFphaSegment {
@@ -412,7 +426,7 @@ fn builds_demand_balance_by_submarket_and_period() {
     let term_names: Vec<_> = first
         .terms
         .iter()
-        .map(|term| term.variable.as_str())
+        .map(|term| term_name(&model.variables, term))
         .collect();
     assert!(term_names.contains(&"thermal_generation[p=UTE-1,u=GT-1,t=1]"));
     assert!(term_names.contains(&"renewable_generation[p=REN-1,t=1]"));
@@ -422,14 +436,14 @@ fn builds_demand_balance_by_submarket_and_period() {
     let incoming = first
         .terms
         .iter()
-        .find(|term| term.variable == "interchange[from=S,to=SE,t=1]")
+        .find(|term| term_name(&model.variables, term) == "interchange[from=S,to=SE,t=1]")
         .expect("incoming interchange term should exist");
     assert_eq!(incoming.coefficient, 1.0);
 
     let outgoing = first
         .terms
         .iter()
-        .find(|term| term.variable == "interchange[from=SE,to=S,t=1]")
+        .find(|term| term_name(&model.variables, term) == "interchange[from=SE,to=S,t=1]")
         .expect("outgoing interchange term should exist");
     assert_eq!(outgoing.coefficient, -1.0);
 }
@@ -485,7 +499,7 @@ fn adds_pumping_to_demand_and_hydro_balances() {
     let pumping_in_demand = demand
         .terms
         .iter()
-        .find(|term| term.variable == "pumping[p=USIE-1,t=1]")
+        .find(|term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]")
         .expect("pumping should enter demand balance");
     assert!((pumping_in_demand.coefficient + 0.5 / 0.0036).abs() < 1e-8);
 
@@ -498,7 +512,10 @@ fn adds_pumping_to_demand_and_hydro_balances() {
         upstream_balance
             .terms
             .iter()
-            .any(|term| term.variable == "pumping[p=USIE-1,t=1]" && term.coefficient == -1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]"
+                    && term.coefficient == -1.0
+            )
     );
 
     let downstream_balance = hydro_balances
@@ -509,7 +526,10 @@ fn adds_pumping_to_demand_and_hydro_balances() {
         downstream_balance
             .terms
             .iter()
-            .any(|term| term.variable == "pumping[p=USIE-1,t=1]" && term.coefficient == 1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]"
+                    && term.coefficient == 1.0
+            )
     );
 }
 
@@ -565,28 +585,41 @@ fn builds_hydro_balance_for_first_period_with_boundary_condition() {
         first
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_volume[p=UHE-1,t=1]" && term.coefficient == 1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=1]"
+                    && term.coefficient == 1.0
+            )
     );
     assert!(
         first
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_volume[p=UHE-1,t=0]" && term.coefficient == -1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=0]"
+                    && term.coefficient == -1.0
+            )
     );
     assert!(first.terms.iter().any(|term| {
-        term.variable == "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]" && term.coefficient == 1.0
+        term_name(&model.variables, term) == "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
+            && term.coefficient == 1.0
     }));
     assert!(
         first
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_spillage[p=UHE-1,t=1]" && term.coefficient == 1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_spillage[p=UHE-1,t=1]"
+                    && term.coefficient == 1.0
+            )
     );
     assert!(
         !first
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_volume[p=UHE-1,t=2]" && term.coefficient == -1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=2]"
+                    && term.coefficient == -1.0
+            )
     );
 }
 
@@ -608,13 +641,19 @@ fn builds_hydro_balance_for_later_periods_with_previous_volume() {
         second
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_volume[p=UHE-1,t=2]" && term.coefficient == 1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=2]"
+                    && term.coefficient == 1.0
+            )
     );
     assert!(
         second
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_volume[p=UHE-1,t=1]" && term.coefficient == -1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=1]"
+                    && term.coefficient == -1.0
+            )
     );
 }
 
@@ -650,12 +689,20 @@ fn builds_hydro_turbining_spillage_and_fpha_constraints() {
         .find(|constraint| constraint.name == "hydro_fpha[p=UHE-1,seg=1,t=1]")
         .expect("hydro FPHA constraint should exist");
     assert_eq!(fpha.sense, constraints::ConstraintSense::LessOrEqual);
-    assert!(fpha.terms.iter().any(|term| term.variable
-        == "hydro_generation[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
-        && term.coefficient == 1.0));
-    assert!(fpha.terms.iter().any(|term| term.variable
-        == "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
-        && (term.coefficient + (2.5 / 0.0036)).abs() < 1e-9));
+    assert!(
+        fpha.terms
+            .iter()
+            .any(|term| term_name(&model.variables, term)
+                == "hydro_generation[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
+                && term.coefficient == 1.0)
+    );
+    assert!(
+        fpha.terms
+            .iter()
+            .any(|term| term_name(&model.variables, term)
+                == "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
+                && (term.coefficient + (2.5 / 0.0036)).abs() < 1e-9)
+    );
 }
 
 #[test]
@@ -670,23 +717,39 @@ fn sums_all_upstream_plants_in_hydro_balance() {
         .find(|constraint| constraint.name == "hydro_balance[p=UHE-C,t=1]")
         .expect("hydro balance with multiple upstreams should exist");
 
-    assert!(balance.terms.iter().any(|term| term.variable
-        == "hydro_turbining[p=UHE-A,g=CJ-A,u=UG-A,t=1]"
-        && term.coefficient == -1.0));
     assert!(
         balance
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_spillage[p=UHE-A,t=1]" && term.coefficient == -1.0)
+            .any(|term| term_name(&model.variables, term)
+                == "hydro_turbining[p=UHE-A,g=CJ-A,u=UG-A,t=1]"
+                && term.coefficient == -1.0)
     );
-    assert!(balance.terms.iter().any(|term| term.variable
-        == "hydro_turbining[p=UHE-B,g=CJ-B,u=UG-B,t=1]"
-        && term.coefficient == -1.0));
     assert!(
         balance
             .terms
             .iter()
-            .any(|term| term.variable == "hydro_spillage[p=UHE-B,t=1]" && term.coefficient == -1.0)
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_spillage[p=UHE-A,t=1]"
+                    && term.coefficient == -1.0
+            )
+    );
+    assert!(
+        balance
+            .terms
+            .iter()
+            .any(|term| term_name(&model.variables, term)
+                == "hydro_turbining[p=UHE-B,g=CJ-B,u=UG-B,t=1]"
+                && term.coefficient == -1.0)
+    );
+    assert!(
+        balance
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_spillage[p=UHE-B,t=1]"
+                    && term.coefficient == -1.0
+            )
     );
 }
 
@@ -706,7 +769,8 @@ fn adds_diversion_flows_to_hydro_balance() {
         .expect("hydro balance with diversion upstream should exist");
 
     assert!(diversion_destination_balance.terms.iter().any(|term| {
-        term.variable == "hydro_diversion[p=UHE-A,t=1]" && term.coefficient == -1.0
+        term_name(&model.variables, term) == "hydro_diversion[p=UHE-A,t=1]"
+            && term.coefficient == -1.0
     }));
 
     let diversion_origin_balance = model
@@ -717,7 +781,8 @@ fn adds_diversion_flows_to_hydro_balance() {
         .expect("hydro balance with diversion outflow should exist");
 
     assert!(diversion_origin_balance.terms.iter().any(|term| {
-        term.variable == "hydro_diversion[p=UHE-A,t=1]" && term.coefficient == 1.0
+        term_name(&model.variables, term) == "hydro_diversion[p=UHE-A,t=1]"
+            && term.coefficient == 1.0
     }));
 }
 
@@ -737,12 +802,23 @@ fn builds_channeling_constraints_for_commitment_modes() {
         hydro_lower.sense,
         constraints::ConstraintSense::GreaterOrEqual
     );
-    assert!(hydro_lower.terms.iter().any(|term| term.variable
-        == "hydro_generation[p=UHE-1,g=CJ-1,u=UG-1,t=2]"
-        && term.coefficient == 1.0));
-    assert!(hydro_lower.terms.iter().any(|term| term.variable
-        == "hydro_on[p=UHE-1,g=CJ-1,u=UG-1,t=2]"
-        && term.coefficient == -5.0));
+    assert!(
+        hydro_lower
+            .terms
+            .iter()
+            .any(|term| term_name(&model.variables, term)
+                == "hydro_generation[p=UHE-1,g=CJ-1,u=UG-1,t=2]"
+                && term.coefficient == 1.0)
+    );
+    assert!(
+        hydro_lower
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "hydro_on[p=UHE-1,g=CJ-1,u=UG-1,t=2]"
+                    && term.coefficient == -5.0
+            )
+    );
 }
 
 #[test]
@@ -900,10 +976,10 @@ fn builds_pumping_operational_limits() {
         .expect("pumping operational limit should exist");
     assert!((limit.rhs - 0.36).abs() < 1e-10);
     assert!(
-        limit
-            .terms
-            .iter()
-            .any(|term| term.variable == "pumping[p=USIE-1,t=1]" && term.coefficient == 1.0)
+        limit.terms.iter().any(
+            |term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]"
+                && term.coefficient == 1.0
+        )
     );
 }
 
@@ -949,18 +1025,28 @@ fn builds_thermal_min_up_down_constraints_with_remaining_initial_on_time() {
         first_ton
             .terms
             .iter()
-            .any(|term| term.variable == "thermal_on[p=UTE-1,u=GT-1,t=1]"
-                && term.coefficient == -3.0)
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
+                    && term.coefficient == -3.0
+            )
     );
     assert!(
-        first_ton.terms.iter().any(
-            |term| term.variable == "thermal_on[p=UTE-1,u=GT-1,t=2]" && term.coefficient == 1.0
-        )
+        first_ton
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=2]"
+                    && term.coefficient == 1.0
+            )
     );
     assert!(
-        first_ton.terms.iter().any(
-            |term| term.variable == "thermal_on[p=UTE-1,u=GT-1,t=3]" && term.coefficient == 1.0
-        )
+        first_ton
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=3]"
+                    && term.coefficient == 1.0
+            )
     );
 }
 
@@ -989,16 +1075,31 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
     assert_eq!(first_transition.sense, constraints::ConstraintSense::Equal);
     assert_eq!(first_transition.rhs, 1.0);
     assert!(
-        first_transition.terms.iter().any(
-            |term| term.variable == "thermal_on[p=UTE-1,u=GT-1,t=1]" && term.coefficient == 1.0
-        )
+        first_transition
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
+                    && term.coefficient == 1.0
+            )
     );
-    assert!(first_transition.terms.iter().any(|term| term.variable
-        == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
-        && term.coefficient == -1.0));
-    assert!(first_transition.terms.iter().any(|term| term.variable
-        == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]"
-        && term.coefficient == 1.0));
+    assert!(
+        first_transition
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
+                    && term.coefficient == -1.0
+            )
+    );
+    assert!(
+        first_transition
+            .terms
+            .iter()
+            .any(|term| term_name(&model.variables, term)
+                == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]"
+                && term.coefficient == 1.0)
+    );
 
     let first_lower = ramps
         .iter()
@@ -1009,22 +1110,41 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
         constraints::ConstraintSense::GreaterOrEqual
     );
     assert_eq!(first_lower.rhs, 0.0);
-    assert!(first_lower.terms.iter().any(|term| term.variable
-        == "thermal_generation[p=UTE-1,u=GT-1,t=1]"
-        && term.coefficient == 1.0));
     assert!(
         first_lower
             .terms
             .iter()
-            .any(|term| term.variable == "thermal_on[p=UTE-1,u=GT-1,t=1]"
-                && term.coefficient == -20.0)
+            .any(|term| term_name(&model.variables, term)
+                == "thermal_generation[p=UTE-1,u=GT-1,t=1]"
+                && term.coefficient == 1.0)
     );
-    assert!(first_lower.terms.iter().any(|term| term.variable
-        == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
-        && term.coefficient == 20.0));
-    assert!(first_lower.terms.iter().any(|term| term.variable
-        == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
-        && term.coefficient == -20.0));
+    assert!(
+        first_lower
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
+                    && term.coefficient == -20.0
+            )
+    );
+    assert!(
+        first_lower
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
+                    && term.coefficient == 20.0
+            )
+    );
+    assert!(
+        first_lower
+            .terms
+            .iter()
+            .any(
+                |term| term_name(&model.variables, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
+                    && term.coefficient == -20.0
+            )
+    );
 }
 
 #[test]
@@ -1038,7 +1158,9 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
         .objective
         .terms
         .iter()
-        .find(|term| term.variable == "thermal_generation[p=UTE-1,u=GT-1,t=1]")
+        .find(|term| {
+            var_name(&model.variables, term.var) == "thermal_generation[p=UTE-1,u=GT-1,t=1]"
+        })
         .expect("thermal generation cost should exist");
     assert_eq!(thermal_cost.coefficient, 100.0);
 
@@ -1046,7 +1168,7 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
         .objective
         .terms
         .iter()
-        .find(|term| term.variable == "hydro_spillage[p=UHE-1,t=1]")
+        .find(|term| var_name(&model.variables, term.var) == "hydro_spillage[p=UHE-1,t=1]")
         .expect("spillage cost should exist");
     assert_eq!(spillage_cost.coefficient, 0.0);
 
@@ -1054,7 +1176,7 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
         .objective
         .terms
         .iter()
-        .find(|term| term.variable == "interchange[from=SE,to=S,t=1]")
+        .find(|term| var_name(&model.variables, term.var) == "interchange[from=SE,to=S,t=1]")
         .expect("interchange penalty should exist");
     assert_eq!(interchange_cost.coefficient, 2.0);
 
@@ -1063,7 +1185,7 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
             .objective
             .terms
             .iter()
-            .any(|term| term.variable.starts_with("thermal_startup["))
+            .any(|term| var_name(&model.variables, term.var).starts_with("thermal_startup["))
     );
 }
 
@@ -1076,7 +1198,7 @@ fn builds_objective_with_startup_and_shutdown_costs_in_commitment_modes() {
         .objective
         .terms
         .iter()
-        .find(|term| term.variable == "thermal_startup[p=UTE-1,u=GT-1,t=1]")
+        .find(|term| var_name(&model.variables, term.var) == "thermal_startup[p=UTE-1,u=GT-1,t=1]")
         .expect("thermal startup cost should exist");
     assert_eq!(thermal_startup.coefficient, 10.0);
 
@@ -1084,7 +1206,7 @@ fn builds_objective_with_startup_and_shutdown_costs_in_commitment_modes() {
         .objective
         .terms
         .iter()
-        .find(|term| term.variable == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]")
+        .find(|term| var_name(&model.variables, term.var) == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]")
         .expect("thermal shutdown cost should exist");
     assert_eq!(thermal_shutdown.coefficient, 5.0);
 }
@@ -1125,7 +1247,7 @@ fn adds_future_cost_variable_constraints_and_objective_when_enabled() {
         .objective
         .terms
         .iter()
-        .find(|term| term.variable == "future_cost")
+        .find(|term| var_name(&model.variables, term.var) == "future_cost")
         .expect("future cost must enter the objective");
     assert_eq!(future_cost_term.coefficient, 1.0);
 
@@ -1177,13 +1299,12 @@ fn future_cost_cut_couples_total_final_volume() {
     assert!(
         cut.terms
             .iter()
-            .any(|term| term.variable == "future_cost" && term.coefficient == 1.0)
+            .any(|term| term_name(&model.variables, term) == "future_cost"
+                && term.coefficient == 1.0)
     );
-    assert!(
-        cut.terms
-            .iter()
-            .any(|term| term.variable == final_volume.name && term.coefficient == 3.0)
-    );
+    assert!(cut.terms.iter().any(
+        |term| term_name(&model.variables, term) == final_volume.name && term.coefficient == 3.0
+    ));
 }
 
 fn computed_fpha_segments() -> Vec<HydroFphaSegment> {
@@ -1315,8 +1436,13 @@ fn fpha_rows_split_volume_coefficient_across_period_slots() -> Result<(), Box<dy
         let terms = row
             .terms
             .iter()
-            .filter(|term| term.variable.starts_with("hydro_volume["))
-            .map(|term| (term.variable.clone(), term.coefficient))
+            .filter(|term| term_name(&model.variables, term).starts_with("hydro_volume["))
+            .map(|term| {
+                (
+                    term_name(&model.variables, term).to_owned(),
+                    term.coefficient,
+                )
+            })
             .collect();
         Ok((terms, row.rhs))
     };
@@ -1357,12 +1483,7 @@ fn extend_with_max_swallowing_adds_plant_rows() {
 
     model
         .constraints
-        .extend_with_max_swallowing(
-            &system,
-            &model.indexing,
-            &model.variables,
-            &max_swallowing_bounds,
-        )
+        .extend_with_max_swallowing(&system, &model.indexing, &max_swallowing_bounds)
         .expect("all bounds are present");
 
     let max_swallowing_constraints = model.constraints.max_swallowing();
@@ -1394,7 +1515,6 @@ fn extend_with_max_swallowing_missing_bound_is_error() {
     let result = model.constraints.extend_with_max_swallowing(
         &system,
         &model.indexing,
-        &model.variables,
         &max_swallowing_bounds,
     );
 
@@ -1424,12 +1544,7 @@ fn extend_with_max_swallowing_sums_every_unit_of_the_plant() {
 
     model
         .constraints
-        .extend_with_max_swallowing(
-            &system,
-            &model.indexing,
-            &model.variables,
-            &max_swallowing_bounds,
-        )
+        .extend_with_max_swallowing(&system, &model.indexing, &max_swallowing_bounds)
         .expect("all bounds are present");
 
     let max_swallowing_constraints = model.constraints.max_swallowing();
@@ -1453,7 +1568,11 @@ fn extend_with_max_swallowing_sums_every_unit_of_the_plant() {
     .iter()
     .map(|(group, unit)| hydro_turbining_name("UHE-MULTI", group, unit, 0))
     .collect();
-    let actual: Vec<&str> = row.terms.iter().map(|t| t.variable.as_str()).collect();
+    let actual: Vec<&str> = row
+        .terms
+        .iter()
+        .map(|t| term_name(&model.variables, t))
+        .collect();
     assert_eq!(actual, expected);
     assert!(
         row.terms
@@ -1592,4 +1711,617 @@ fn build_multi_group_system() -> System {
         renewable_plants: vec![],
         inflow_history: vec![],
     }
+}
+
+fn case_24_barras() -> System {
+    let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
+    labdessem_io::read_study_from_path(case).expect("24Barras should be readable")
+}
+
+/// 24Barras (48 periods, four chained hydro plants with 4/2/3/8 units, three thermal plants, two
+/// submarkets) extended so that every term builder runs on entries past the first one: renewables,
+/// two pumping plants, diversions, one operational limit per variable kind and, with `fpha`, FPHA
+/// segments instead of productivity rows.
+fn rich_system(fpha: bool) -> System {
+    let mut system = case_24_barras();
+    let periods = system.horizon.periods;
+    let thermal_submarket = system.thermal_plants[0].submarket_id;
+    let hydro_submarket = system.hydro_plants[0].submarket_id;
+    let bus_of = |submarket_id: SubmarketId| {
+        system
+            .buses
+            .iter()
+            .find(|bus| bus.submarket_id == submarket_id)
+            .expect("every submarket has a bus")
+            .id
+    };
+    let (thermal_bus, hydro_bus) = (bus_of(thermal_submarket), bus_of(hydro_submarket));
+    let hydro_ids: Vec<HydroPlantId> = system.hydro_plants.iter().map(|plant| plant.id).collect();
+    let hydro_targets: Vec<(OperationalLimitTarget, String)> = system
+        .hydro_plants
+        .iter()
+        .map(|plant| {
+            (
+                OperationalLimitTarget::HydroPlant(plant.id),
+                plant.name.clone(),
+            )
+        })
+        .collect();
+    let thermal_target = (
+        OperationalLimitTarget::ThermalPlant(system.thermal_plants[2].id),
+        system.thermal_plants[2].name.clone(),
+    );
+
+    system.fpha_enabled = fpha;
+    if fpha {
+        for plant in &mut system.hydro_plants {
+            plant.fpha_segments = computed_fpha_segments();
+        }
+    }
+    system.ton_residual_enabled = true;
+    system.residual_costs = vec![labdessem_core::system::ResidualCost {
+        submarket_id: thermal_submarket,
+        cmo_per_mwh: 50.0,
+    }];
+
+    for (k, (submarket_id, bus_id)) in [
+        (thermal_submarket, thermal_bus),
+        (hydro_submarket, hydro_bus),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        system.renewable_plants.push(RenewablePlant {
+            id: RenewablePlantId(k + 1),
+            name: format!("REN-{k}"),
+            submarket_id,
+            bus_id,
+            available_generation_mw: vec![5.0 + k as f64; periods],
+        });
+        system.pumping_plants.push(PumpingPlant {
+            id: PumpingPlantId(k + 1),
+            name: format!("USIE-{k}"),
+            submarket_id,
+            bus_id,
+            downstream_hydro_id: hydro_ids[[1, 0][k]],
+            upstream_hydro_id: hydro_ids[[3, 2][k]],
+            min_pumping_hm3: 0.0,
+            max_pumping_hm3: 5.0,
+            specific_consumption_mw_per_m3s: 0.5 + 0.25 * k as f64,
+        });
+    }
+
+    system.hydro_plants[1].diversion_plant_id = Some(hydro_ids[3]);
+    system.hydro_plants[3].diversion_upstream_plant_ids = vec![hydro_ids[1]];
+    system.hydro_plants[0].diversion_plant_id = Some(hydro_ids[2]);
+    system.hydro_plants[2].diversion_upstream_plant_ids = vec![hydro_ids[0]];
+
+    let limit = |(target, plant_name): (OperationalLimitTarget, String), variable, start_period| {
+        OperationalLimit {
+            target,
+            plant_name,
+            variable,
+            start_period,
+            end_period: start_period + 3,
+            lower_bound: Some(1.0),
+            upper_bound: Some(9.0),
+        }
+    };
+    system.operational_limits = vec![
+        limit(thermal_target, OperationalLimitVariable::Generation, 5),
+        limit(
+            hydro_targets[3].clone(),
+            OperationalLimitVariable::Generation,
+            7,
+        ),
+        limit(
+            hydro_targets[1].clone(),
+            OperationalLimitVariable::Spillage,
+            9,
+        ),
+        limit(
+            hydro_targets[2].clone(),
+            OperationalLimitVariable::Volume,
+            11,
+        ),
+        limit(
+            hydro_targets[1].clone(),
+            OperationalLimitVariable::Turbining,
+            13,
+        ),
+        limit(
+            hydro_targets[3].clone(),
+            OperationalLimitVariable::Defluence,
+            15,
+        ),
+        limit(
+            hydro_targets[2].clone(),
+            OperationalLimitVariable::Diversion,
+            17,
+        ),
+        limit(
+            (
+                OperationalLimitTarget::PumpingPlant(PumpingPlantId(2)),
+                "USIE-1".into(),
+            ),
+            OperationalLimitVariable::Pumping,
+            19,
+        ),
+    ];
+    system
+}
+
+fn hydro_units(plant: &HydroPlant) -> impl Iterator<Item = (&str, &str)> {
+    plant.groups.iter().flat_map(|group| {
+        group
+            .units
+            .iter()
+            .map(move |unit| (group.name.as_str(), unit.name.as_str()))
+    })
+}
+
+fn interchange_name(from: &str, to: &str, period: usize) -> String {
+    format!("interchange[from={from},to={to},t={}]", period + 1)
+}
+
+fn limit_label(variable: OperationalLimitVariable) -> &'static str {
+    match variable {
+        OperationalLimitVariable::Generation => "GER",
+        OperationalLimitVariable::Spillage => "VERT",
+        OperationalLimitVariable::Volume => "VOL",
+        OperationalLimitVariable::Defluence => "DEFLU",
+        OperationalLimitVariable::Turbining => "TURB",
+        OperationalLimitVariable::Diversion => "QDES",
+        OperationalLimitVariable::Pumping => "QBOM",
+    }
+}
+
+/// The terms a row must carry, derived from the entities and the row name alone, with variables
+/// spelled by `names` instead of by `VarRef`.
+fn expected_row_terms(
+    system: &System,
+    kind: &str,
+    fields: &BTreeMap<&str, &str>,
+    period: usize,
+) -> Vec<(String, f64)> {
+    let flow_conversion = system.horizon.period_duration_hours * 0.0036;
+    let hydro_named = |name: &str| {
+        system
+            .hydro_plants
+            .iter()
+            .find(|plant| plant.name == name)
+            .expect("row names an existing hydro plant")
+    };
+    let hydro_with_id = |id: HydroPlantId| {
+        system
+            .hydro_plants
+            .iter()
+            .find(|plant| plant.id == id)
+            .expect("plant id exists")
+    };
+    let generation = |plant: &HydroPlant, coefficient: f64| -> Vec<(String, f64)> {
+        hydro_units(plant)
+            .map(|(group, unit)| {
+                (
+                    names::hydro_generation_name(&plant.name, group, unit, period),
+                    coefficient,
+                )
+            })
+            .collect()
+    };
+    let turbining = |plant: &HydroPlant, coefficient: f64| -> Vec<(String, f64)> {
+        hydro_units(plant)
+            .map(|(group, unit)| {
+                (
+                    names::hydro_turbining_name(&plant.name, group, unit, period),
+                    coefficient,
+                )
+            })
+            .collect()
+    };
+    let spillage = |plant: &HydroPlant| names::hydro_spillage_name(&plant.name, period);
+    let diversion = |plant: &HydroPlant| names::hydro_diversion_name(&plant.name, period);
+
+    match kind {
+        "demand_balance" => {
+            let submarket = system
+                .submarkets
+                .iter()
+                .find(|submarket| submarket.name == fields["submarket"])
+                .expect("row names an existing submarket");
+            let mut terms = Vec::new();
+            for plant in system
+                .thermal_plants
+                .iter()
+                .filter(|plant| plant.submarket_id == submarket.id)
+            {
+                for unit in &plant.units {
+                    terms.push((
+                        names::thermal_generation_name(&plant.name, &unit.name, period),
+                        1.0,
+                    ));
+                }
+            }
+            for plant in system
+                .hydro_plants
+                .iter()
+                .filter(|plant| plant.submarket_id == submarket.id)
+            {
+                terms.extend(generation(plant, 1.0));
+            }
+            for plant in system
+                .renewable_plants
+                .iter()
+                .filter(|plant| plant.submarket_id == submarket.id)
+            {
+                terms.push((names::renewable_generation_name(&plant.name, period), 1.0));
+            }
+            for other in system
+                .submarkets
+                .iter()
+                .filter(|other| other.id != submarket.id)
+            {
+                terms.push((interchange_name(&other.name, &submarket.name, period), 1.0));
+                terms.push((interchange_name(&submarket.name, &other.name, period), -1.0));
+            }
+            for plant in system
+                .pumping_plants
+                .iter()
+                .filter(|plant| plant.submarket_id == submarket.id)
+            {
+                terms.push((
+                    names::pumping_name(&plant.name, period),
+                    -(plant.specific_consumption_mw_per_m3s / flow_conversion),
+                ));
+            }
+            terms
+        }
+        "interchange_limit" => {
+            vec![(interchange_name(fields["from"], fields["to"], period), 1.0)]
+        }
+        "hydro_balance" => {
+            let plant = hydro_named(fields["p"]);
+            let mut terms = vec![
+                (names::hydro_volume_name(&plant.name, period + 1), 1.0),
+                (names::hydro_volume_name(&plant.name, period), -1.0),
+                (spillage(plant), 1.0),
+                (diversion(plant), 1.0),
+            ];
+            terms.extend(turbining(plant, 1.0));
+            for upstream in plant.upstream_plant_ids.iter().map(|id| hydro_with_id(*id)) {
+                terms.extend(turbining(upstream, -1.0));
+                terms.push((spillage(upstream), -1.0));
+            }
+            for upstream in plant
+                .diversion_upstream_plant_ids
+                .iter()
+                .map(|id| hydro_with_id(*id))
+            {
+                terms.push((diversion(upstream), -1.0));
+            }
+            for pumping in &system.pumping_plants {
+                let var = names::pumping_name(&pumping.name, period);
+                if pumping.downstream_hydro_id == plant.id {
+                    terms.push((var.clone(), 1.0));
+                }
+                if pumping.upstream_hydro_id == plant.id {
+                    terms.push((var, -1.0));
+                }
+            }
+            terms
+        }
+        "hydro_turbining_upper" | "hydro_turbining_lower" => vec![(
+            names::hydro_turbining_name(fields["p"], fields["g"], fields["u"], period),
+            1.0,
+        )],
+        "hydro_spillage_nonnegative" => vec![(spillage(hydro_named(fields["p"])), 1.0)],
+        "hydro_fpha" => {
+            let plant = hydro_named(fields["p"]);
+            let segment = plant
+                .fpha_segments
+                .iter()
+                .find(|segment| segment.segment.to_string() == fields["seg"])
+                .expect("row names an existing segment");
+            let half_volume = 0.5 * segment.correction_factor * segment.volume_coefficient;
+            let mut terms = generation(plant, 1.0);
+            terms.extend(turbining(
+                plant,
+                -(segment.correction_factor * segment.turbining_coefficient / flow_conversion),
+            ));
+            if period > 0 {
+                terms.push((names::hydro_volume_name(&plant.name, period), -half_volume));
+            }
+            terms.push((
+                names::hydro_volume_name(&plant.name, period + 1),
+                -half_volume,
+            ));
+            terms.push((
+                spillage(plant),
+                -(segment.correction_factor * segment.lateral_flow_coefficient / flow_conversion),
+            ));
+            terms
+        }
+        "hydro_generation_turbining_coupling" => {
+            let plant = hydro_named(fields["p"]);
+            let max_productivity = plant
+                .fpha_segments
+                .iter()
+                .map(|segment| {
+                    segment.correction_factor * segment.turbining_coefficient / flow_conversion
+                })
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .fold(0.0, f64::max);
+            vec![
+                (
+                    names::hydro_generation_name(fields["p"], fields["g"], fields["u"], period),
+                    1.0,
+                ),
+                (
+                    names::hydro_turbining_name(fields["p"], fields["g"], fields["u"], period),
+                    -max_productivity,
+                ),
+            ]
+        }
+        "hydro_productivity" => {
+            let plant = hydro_named(fields["p"]);
+            let mut terms = generation(plant, 1.0);
+            terms.extend(turbining(
+                plant,
+                -(plant.specific_productivity_mw_per_m3s / flow_conversion),
+            ));
+            terms
+        }
+        "engmax" => turbining(hydro_named(fields["p"]), 1.0),
+        "operational_limit_lower" | "operational_limit_upper" => {
+            let limit = system
+                .operational_limits
+                .iter()
+                .find(|limit| {
+                    limit.plant_name == fields["p"] && limit_label(limit.variable) == fields["var"]
+                })
+                .expect("row comes from an existing limit");
+            let name = fields["p"];
+            match (limit.target, limit.variable) {
+                (OperationalLimitTarget::ThermalPlant(_), OperationalLimitVariable::Generation) => {
+                    system
+                        .thermal_plants
+                        .iter()
+                        .find(|plant| plant.name == name)
+                        .expect("thermal plant exists")
+                        .units
+                        .iter()
+                        .map(|unit| {
+                            (
+                                names::thermal_generation_name(name, &unit.name, period),
+                                1.0,
+                            )
+                        })
+                        .collect()
+                }
+                (OperationalLimitTarget::HydroPlant(_), OperationalLimitVariable::Generation) => {
+                    generation(hydro_named(name), 1.0)
+                }
+                (_, OperationalLimitVariable::Spillage) => {
+                    vec![(spillage(hydro_named(name)), 1.0)]
+                }
+                (_, OperationalLimitVariable::Volume) => {
+                    vec![(names::hydro_volume_name(name, period + 1), 1.0)]
+                }
+                (_, OperationalLimitVariable::Turbining) => turbining(hydro_named(name), 1.0),
+                (_, OperationalLimitVariable::Defluence) => {
+                    let plant = hydro_named(name);
+                    let mut terms = turbining(plant, 1.0);
+                    terms.push((spillage(plant), 1.0));
+                    terms
+                }
+                (_, OperationalLimitVariable::Diversion) => {
+                    vec![(diversion(hydro_named(name)), 1.0)]
+                }
+                (_, OperationalLimitVariable::Pumping) => {
+                    vec![(names::pumping_name(name, period), 1.0)]
+                }
+                (_, OperationalLimitVariable::Generation) => {
+                    unreachable!("generation limits target a thermal or hydro plant")
+                }
+            }
+        }
+        _ => unreachable!("no oracle for row kind {kind}"),
+    }
+}
+
+fn assert_rows_name_their_variables(fpha: bool) {
+    let system = rich_system(fpha);
+    let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+    let mut bounds = MaxSwallowingBounds::new(system.hydro_plants.len() * system.horizon.periods);
+    for plant_idx in 0..system.hydro_plants.len() {
+        for period in 0..system.horizon.periods {
+            bounds.set(plant_idx, period, 100.0);
+        }
+    }
+    model
+        .constraints
+        .extend_with_max_swallowing(&system, &model.indexing, &bounds)
+        .expect("every plant and period has a bound");
+
+    let mut active_cuts = system.future_cost_cuts.iter().filter(|cut| cut.is_active);
+    let mut seen = BTreeSet::new();
+    for row in &model.constraints.linear_constraints {
+        let Some((kind, body)) = row.name.split_once('[') else {
+            continue;
+        };
+        let fields: BTreeMap<&str, &str> = body
+            .trim_end_matches(']')
+            .split(',')
+            .map(|field| field.split_once('=').expect("row fields are key=value"))
+            .collect();
+        let expected = if kind == "future_cost_cut" {
+            let cut = active_cuts.next().expect("one row per active cut");
+            let mut terms = vec![("future_cost".to_string(), 1.0)];
+            for (plant, coefficient) in system.hydro_plants.iter().zip(&cut.coefficients) {
+                if coefficient.abs() > 1e-12 {
+                    terms.push((
+                        names::hydro_volume_name(&plant.name, system.horizon.periods),
+                        -coefficient,
+                    ));
+                }
+            }
+            terms
+        } else {
+            let period = fields["t"].parse::<usize>().expect("t is a number") - 1;
+            expected_row_terms(&system, kind, &fields, period)
+        };
+        seen.insert(match fields.get("var") {
+            Some(label) => format!("{kind}:{label}"),
+            None => kind.to_string(),
+        });
+
+        let bits = |terms: &[(String, f64)]| {
+            let mut bits: Vec<(String, u64)> = terms
+                .iter()
+                .map(|(name, coefficient)| (name.clone(), coefficient.to_bits()))
+                .collect();
+            bits.sort();
+            bits
+        };
+        let actual: Vec<(String, f64)> = row
+            .terms
+            .iter()
+            .map(|term| {
+                (
+                    term_name(&model.variables, term).to_string(),
+                    term.coefficient,
+                )
+            })
+            .collect();
+        assert_eq!(bits(&actual), bits(&expected), "terms of {}", row.name);
+    }
+    assert!(active_cuts.next().is_none(), "one row per active cut");
+
+    let mut kinds = vec![
+        "demand_balance",
+        "hydro_balance",
+        "interchange_limit",
+        "hydro_turbining_upper",
+        "hydro_turbining_lower",
+        "hydro_spillage_nonnegative",
+        "future_cost_cut",
+        "engmax",
+    ];
+    kinds.extend(if fpha {
+        vec!["hydro_fpha", "hydro_generation_turbining_coupling"]
+    } else {
+        vec!["hydro_productivity"]
+    });
+    for kind in kinds {
+        assert!(seen.contains(kind), "no {kind} row was checked");
+    }
+    for label in ["GER", "VERT", "VOL", "DEFLU", "TURB", "QDES", "QBOM"] {
+        for bound in ["lower", "upper"] {
+            let key = format!("operational_limit_{bound}:{label}");
+            assert!(seen.contains(&key), "no {key} row was checked");
+        }
+    }
+}
+
+#[test]
+fn constraint_terms_name_the_variables_of_their_row_with_productivity() {
+    assert_rows_name_their_variables(false);
+}
+
+#[test]
+fn constraint_terms_name_the_variables_of_their_row_with_fpha() {
+    assert_rows_name_their_variables(true);
+}
+
+#[test]
+fn objective_terms_name_the_variables_they_price() {
+    let system = rich_system(false);
+    let model = Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming);
+    let hours = system.horizon.period_duration_hours;
+    let horizon = system.horizon.periods;
+
+    // name -> (first coefficient when it is checked, number of terms on that variable)
+    let mut expected: BTreeMap<String, (Option<f64>, usize)> = BTreeMap::new();
+    for plant in &system.thermal_plants {
+        for unit in &plant.units {
+            for period in 0..horizon {
+                let name = |f: fn(&str, &str, usize) -> String| f(&plant.name, &unit.name, period);
+                expected.insert(
+                    name(names::thermal_generation_name),
+                    (Some(unit.variable_cost_per_mwh * hours), 1),
+                );
+                expected.insert(
+                    name(names::thermal_startup_name),
+                    (Some(unit.startup_cost), 2),
+                );
+                expected.insert(
+                    name(names::thermal_shutdown_name),
+                    (Some(unit.shutdown_cost), 1),
+                );
+                if period + 1 == horizon {
+                    expected.insert(name(names::thermal_commitment_name), (None, 1));
+                }
+            }
+        }
+    }
+    for plant in &system.hydro_plants {
+        for period in 0..horizon {
+            expected.insert(
+                names::hydro_spillage_name(&plant.name, period),
+                (Some(plant.spillage_cost_per_hm3), 1),
+            );
+            for (group, unit) in hydro_units(plant) {
+                expected.insert(
+                    names::hydro_turbining_name(&plant.name, group, unit, period),
+                    (Some(plant.turbining_cost_per_hm3), 1),
+                );
+            }
+        }
+    }
+    for limit in &system.interchange_limits {
+        let name_of = |id| {
+            &system
+                .submarkets
+                .iter()
+                .find(|submarket| submarket.id == id)
+                .expect("limit names an existing submarket")
+                .name
+        };
+        for period in 0..horizon {
+            expected.insert(
+                interchange_name(
+                    name_of(limit.from_submarket_id),
+                    name_of(limit.to_submarket_id),
+                    period,
+                ),
+                (Some(limit.penalty_cost_per_mwh * hours), 1),
+            );
+        }
+    }
+    expected.insert("future_cost".into(), (Some(1.0), 1));
+
+    let mut actual: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    for term in &model.objective.terms {
+        actual
+            .entry(var_name(&model.variables, term.var))
+            .or_default()
+            .push(term.coefficient);
+    }
+    for (name, coefficients) in &actual {
+        assert!(
+            expected.contains_key(*name),
+            "{name} is priced but not expected"
+        );
+        let (first, count) = &expected[*name];
+        assert_eq!(coefficients.len(), *count, "term count of {name}");
+        if let Some(first) = first {
+            assert_eq!(coefficients[0].to_bits(), first.to_bits(), "cost of {name}");
+        }
+    }
+    let unpriced: Vec<&String> = expected
+        .keys()
+        .filter(|name| !actual.contains_key(name.as_str()))
+        .take(5)
+        .collect();
+    assert!(unpriced.is_empty(), "expected but not priced: {unpriced:?}");
 }

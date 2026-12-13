@@ -82,37 +82,34 @@ pub enum ConstraintSense {
     Equal,
 }
 
-/// A term in a network flow constraint.
+/// A term in a network flow constraint. `key` identifies the LP column to the caller.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NetworkTerm {
-    pub variable_name: String,
+pub struct NetworkTerm<K> {
+    pub key: K,
     pub coefficient: f64,
 }
 
-impl NetworkTerm {
+impl<K> NetworkTerm<K> {
     #[must_use]
-    pub fn new(variable_name: impl Into<String>, coefficient: f64) -> Self {
-        Self {
-            variable_name: variable_name.into(),
-            coefficient,
-        }
+    pub fn new(key: K, coefficient: f64) -> Self {
+        Self { key, coefficient }
     }
 }
 
 /// A network constraint ready for LP/MILP integration.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NetworkConstraint {
+pub struct NetworkConstraint<K> {
     pub name: String,
-    pub terms: Vec<NetworkTerm>,
+    pub terms: Vec<NetworkTerm<K>>,
     pub sense: ConstraintSense,
     pub rhs: f64,
 }
 
-impl NetworkConstraint {
+impl<K> NetworkConstraint<K> {
     #[must_use]
     pub fn new(
         name: impl Into<String>,
-        terms: Vec<NetworkTerm>,
+        terms: Vec<NetworkTerm<K>>,
         sense: ConstraintSense,
         rhs: f64,
     ) -> Self {
@@ -125,17 +122,17 @@ impl NetworkConstraint {
     }
 
     #[must_use]
-    pub fn leq(name: impl Into<String>, terms: Vec<NetworkTerm>, rhs: f64) -> Self {
+    pub fn leq(name: impl Into<String>, terms: Vec<NetworkTerm<K>>, rhs: f64) -> Self {
         Self::new(name, terms, ConstraintSense::LessOrEqual, rhs)
     }
 
     #[must_use]
-    pub fn geq(name: impl Into<String>, terms: Vec<NetworkTerm>, rhs: f64) -> Self {
+    pub fn geq(name: impl Into<String>, terms: Vec<NetworkTerm<K>>, rhs: f64) -> Self {
         Self::new(name, terms, ConstraintSense::GreaterOrEqual, rhs)
     }
 
     #[must_use]
-    pub fn eq(name: impl Into<String>, terms: Vec<NetworkTerm>, rhs: f64) -> Self {
+    pub fn eq(name: impl Into<String>, terms: Vec<NetworkTerm<K>>, rhs: f64) -> Self {
         Self::new(name, terms, ConstraintSense::Equal, rhs)
     }
 }
@@ -147,7 +144,7 @@ mod tests {
     #[test]
     fn test_network_term_construction() {
         let term = NetworkTerm::new("x", 2.5);
-        assert_eq!(term.variable_name, "x");
+        assert_eq!(term.key, "x");
         assert!((term.coefficient - 2.5).abs() < 1e-9);
     }
 

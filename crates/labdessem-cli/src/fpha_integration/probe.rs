@@ -23,7 +23,7 @@ use labdessem_model::production::{
     FitPlantParams, FittingBounds, ProductionFunction, build_fit_params, build_grid,
     build_long_term_mean_inflow_table, compute_alpha_fpha, fit_context,
 };
-use labdessem_model::{Model, SolveMode};
+use labdessem_model::{Model, SolveMode, VarFamily};
 
 use super::{FphaComputeError, FphaComputeResult, fit_failure_text};
 
@@ -71,19 +71,19 @@ pub(super) struct EnvelopeRow {
     pub(super) spillage_mw_per_m3s: f64,
 }
 
-fn coefficients_of(row: &LinearConstraint, variable_prefix: &str) -> Vec<f64> {
+fn coefficients_of(row: &LinearConstraint, family: VarFamily) -> Vec<f64> {
     row.terms
         .iter()
-        .filter(|term| term.variable.starts_with(variable_prefix))
+        .filter(|term| term.var.family == family)
         .map(|term| term.coefficient)
         .collect()
 }
 
-fn single_coefficient(row: &LinearConstraint, variable_prefix: &str) -> f64 {
-    let coefficients = coefficients_of(row, variable_prefix);
+fn single_coefficient(row: &LinearConstraint, family: VarFamily) -> f64 {
+    let coefficients = coefficients_of(row, family);
     assert!(
         coefficients.len() == 1,
-        "{}: expected exactly one {variable_prefix} term, found {}",
+        "{}: expected exactly one {family:?} term, found {}",
         row.name,
         coefficients.len()
     );
@@ -96,13 +96,13 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
         "{}: an FPHA row must be an upper bound on generation",
         row.name
     );
-    let generation = coefficients_of(row, "hydro_generation[");
+    let generation = coefficients_of(row, VarFamily::HydroGeneration);
     assert!(
         !generation.is_empty() && generation.iter().all(|coefficient| *coefficient == 1.0),
         "{}: every generation term must have coefficient 1",
         row.name
     );
-    let turbining = coefficients_of(row, "hydro_turbining[");
+    let turbining = coefficients_of(row, VarFamily::HydroTurbining);
     let unit_turbining = *turbining
         .first()
         .expect("an FPHA row must contain at least one turbining term");
@@ -114,7 +114,7 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
         row.name
     );
 
-    let volume = coefficients_of(row, "hydro_volume[");
+    let volume = coefficients_of(row, VarFamily::HydroVolume);
     assert!(
         volume.len() == 2 && volume[0] == volume[1],
         "{}: expected two equal hydro_volume terms (the halves on the period-mean volume), found {volume:?}",
@@ -129,7 +129,7 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
         rhs_mw: row.rhs,
         volume_mw_per_hm3: -(volume[0] + volume[1]),
         turbining_mw_per_m3s: -unit_turbining * flow_conversion,
-        spillage_mw_per_m3s: -single_coefficient(row, "hydro_spillage[") * flow_conversion,
+        spillage_mw_per_m3s: -single_coefficient(row, VarFamily::HydroSpillage) * flow_conversion,
     }
 }
 

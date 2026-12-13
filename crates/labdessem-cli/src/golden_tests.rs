@@ -659,7 +659,6 @@ fn golden_models_convert_without_error(id: &str, outcome: &RunOutcome) {
                 .extend_with_max_swallowing(
                     &outcome.system,
                     &Indexing::from_system(&outcome.system),
-                    &model.variables,
                     &swallowing.used,
                 )
                 .unwrap_or_else(|error| panic!("conversion: {id}: {error}"));

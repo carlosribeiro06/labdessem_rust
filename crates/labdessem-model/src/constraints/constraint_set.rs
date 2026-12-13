@@ -28,33 +28,25 @@ impl ConstraintSet {
         variables: &Variables,
         solve_mode: SolveMode,
     ) -> Self {
-        let mut linear_constraints = build_demand_balance_constraints(system, indexing, variables);
-        linear_constraints.extend(build_hydro_balance_constraints(system, indexing, variables));
-        linear_constraints.extend(build_interchange_limit_constraints(
-            system, indexing, variables,
-        ));
-        linear_constraints.extend(build_hydro_turbining_limit_constraints(
-            system, indexing, variables,
-        ));
+        let mut linear_constraints = build_demand_balance_constraints(system, indexing);
+        linear_constraints.extend(build_hydro_balance_constraints(system, indexing));
+        linear_constraints.extend(build_interchange_limit_constraints(system, indexing));
+        linear_constraints.extend(build_hydro_turbining_limit_constraints(system, indexing));
         linear_constraints.extend(build_hydro_spillage_nonnegativity_constraints(
-            indexing, variables, system,
+            indexing, system,
         ));
         if system.fpha_enabled {
-            linear_constraints.extend(build_hydro_fpha_constraints(system, indexing, variables));
+            linear_constraints.extend(build_hydro_fpha_constraints(system, indexing));
             linear_constraints.extend(build_hydro_generation_turbining_coupling_constraints(
-                system, indexing, variables,
+                system, indexing,
             ));
         } else {
-            linear_constraints.extend(build_hydro_productivity_constraints(
-                system, indexing, variables,
-            ));
+            linear_constraints.extend(build_hydro_productivity_constraints(system, indexing));
         }
         if system.future_cost_enabled {
             linear_constraints.extend(build_future_cost_constraints(system, indexing, variables));
         }
-        linear_constraints.extend(build_operational_limit_constraints(
-            system, indexing, variables,
-        ));
+        linear_constraints.extend(build_operational_limit_constraints(system, indexing));
 
         if matches!(
             solve_mode,
@@ -218,11 +210,10 @@ impl ConstraintSet {
         &mut self,
         system: &System,
         indexing: &Indexing,
-        variables: &Variables,
         max_swallowing_bounds: &MaxSwallowingBounds,
     ) -> Result<(), ModelError> {
         let max_swallowing_constraints =
-            build_max_swallowing_constraints(system, indexing, variables, max_swallowing_bounds)?;
+            build_max_swallowing_constraints(system, indexing, max_swallowing_bounds)?;
         self.linear_constraints.extend(max_swallowing_constraints);
         Ok(())
     }
