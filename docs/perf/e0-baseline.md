@@ -132,3 +132,119 @@ The lines below are the harness's stderr output (`cargo test -p labdessem-cli --
 - g8_familias: modes=MILP,LP-CALC-CMO engmax=yes dropped_terms=0 dropped_objective_terms=0 overwritten_objective_terms=0 duplicate_names=0
 - not covered: flow cut rows, network flow slack columns and operational limit slack rows (built by pub(crate) helpers of labdessem-simulation); g6_erro_engolimento (the run ends in an error)
 - verdict: zero
+
+## Measurement
+
+The "before" numbers that E1 to E4 cite. The section records measured values of the unchanged
+code and nothing else.
+
+- machine: Intel(R) Core(TM) Ultra 7 265U, 14 CPUs, 15.35 GiB, 6.18.58.1-microsoft-standard-WSL2, glibc 2.39, cc 13.3.0, fma yes
+- commit: 2c281842e23815bc48245f00140adc3faeb59e9a (the library, solver and CLI code measured; the only code change on top of it is the six phase fields that `heap_profile.rs` prints on each `step=` line, committed with this section)
+- profile: profiling (release + line tables)
+- highs threads: 1
+- cpu profiler: none available (perf, valgrind, heaptrack, flamegraph absent)
+- heap profiler: dhat 0.3.3, through the `heap_profile` test binary; `max_bytes` is the heap at the global peak
+- 24barras: wall_median_s=1.02 max_rss_kb=50636 dhat_max_bytes=22658218 dhat_total_blocks=601276 dominant_phase=solver (97.81%)
+- synthetic: wall_median_s=5.906 max_rss_kb=249796 dhat_max_bytes=132938075 dhat_total_blocks=3011094 dominant_phase=solver (96.79%)
+- runs (sorted, 5 each, spread under 20% of the median, so no `noise` line): 24barras 1.01 1.02 1.02 1.03 1.09 s; synthetic 5.688 5.699 5.906 6.094 6.194 s
+- solver phase: includes the F1 row assembly scan in HighsSolver::build_and_solve (O(rows x nnz)); the ticket-051 recommendation is read from the post-F1 numbers of ticket-039
+
+What each number measures:
+
+| Number | 24barras | synthetic |
+|--------|----------|-----------|
+| `wall_median_s` | `/usr/bin/time -f %e` of `labdessem run <copy> --threads 1`: the whole process, CSV write included | `wall_s` of `heap_profile synthetic --no-dhat`: generating the case plus the simulation |
+| `max_rss_kb` | `Maximum resident set size` of one `/usr/bin/time -v` run of the CLI | largest `Maximum resident set size` of the 5 `/usr/bin/time -v` runs of the `heap_profile` binary |
+| `dhat_*` | `heap_profile 24barras`: reading and simulation only, no CSV write | `heap_profile synthetic`, one run under dhat |
+| phases | `step=` lines of `heap_profile 24barras --no-dhat` | `step=` lines of `heap_profile synthetic --no-dhat` |
+
+- Wall time comes only from runs without dhat. The dhat runs took `wall_s=2.103` (24barras) and `wall_s=12.060` (synthetic) and are not used for time.
+- The heap peak (`dhat_max_bytes`) and the RSS (`max_rss_kb`) measure different things; neither replaces the other.
+- The CLI `phases:` line carries no `stage_total`, so the sums and `other` of both cases come from the
+  `step=` lines of `heap_profile`, which print the six fields of `PhaseTimes`. For 24barras the run is the median of 5
+  `--no-dhat` runs by `wall_s` (1.068 1.075 1.119 1.137 1.140 s; the 3rd is used). The synthetic run is the
+  median run of the 5 above (run 4, `wall_s=5.906`).
+- `other` = sum of `stage_total` minus the sum of build, template, solver and extract. Percentages are over the sum of `stage_total`.
+- The `solver` phase covers `load_model` plus `solve`: the row assembly of `HighsSolver::build_and_solve`
+  (labdessem code), good_lp building the HiGHS problem, and the HiGHS solve. It does not separate good_lp from HiGHS.
+
+### 24barras
+
+`examples/24Barras`, in a copy (`run` writes `RESULTADOS/` inside the case), `--threads 1`, 2 steps, `cuts=1632 network_slack=0 limit_slack=0`.
+
+`phases:` lines of the median CLI run (the 3rd of 5 after `sort -n`, run 5, 1.02 s):
+
+```text
+  MILP #01 | obj = 4497678.4970 | violations = 0 | time = 0.724s
+    phases: build 0.006s | template 0.005s | solver 0.718s | extract 0.000s | relaxed 0
+  LP-CALC-CMO #01 | obj = 4497678.4970 | violations = 0 | time = 0.277s
+    phases: build 0.004s | template 0.005s | solver 0.271s | extract 0.000s | relaxed 0
+```
+
+Phases summed over the steps (from the `heap_profile 24barras --no-dhat` median run):
+
+| Phase | Sum (s) | % of stage_total |
+|-------|---------|------------------|
+| model_build | 0.012152 | 1.10 |
+| template | 0.011208 | 1.01 |
+| solver | 1.083171 | 97.81 |
+| extraction | 0.000010 | 0.00 |
+| other | 0.000862 | 0.08 |
+| stage_total | 1.107403 | 100.00 |
+
+| Step | Rows | Columns | total_s |
+|------|------|---------|---------|
+| MILP#01 | 6742 | 2885 | 0.799406 |
+| LP-CALC-CMO#01 | 6742 | 2885 | 0.307997 |
+
+dhat: `max_bytes=22658218 max_blocks=97248 total_bytes=126275222 total_blocks=601276`.
+
+### synthetic
+
+Named case of ticket-020, copied from the `heap_profile case=` line:
+`heap_profile case=synthetic seed=2026 dims=buses:150,branches:250,thermals:60,hydros:20,submarkets:4,periods:24,factor:4.0`.
+Result of the run: `cuts=36 network_slack=0 limit_slack=0`, so the case solves without slack, as ticket-020 fixed.
+
+The dimensions are smaller than the 300 buses, 500 branches and 48 periods of the ticket texts: at that size
+one `LP-CALC-CMO` solve (52993 rows x 8468 columns) took 217-230 s and a run took 240-387 s without dhat
+(commit `a47f07e` records the factor search at both sizes).
+
+RSS of the 5 runs (kB, in run order): 249632 249796 249604 249768 249640.
+
+Phases summed over the steps (median run, run 4):
+
+| Phase | Sum (s) | % of stage_total |
+|-------|---------|------------------|
+| model_build | 0.094484 | 1.66 |
+| template | 0.078723 | 1.38 |
+| solver | 5.522231 | 96.79 |
+| extraction | 0.000027 | 0.00 |
+| other | 0.009820 | 0.17 |
+| stage_total | 5.705285 | 100.00 |
+
+| Step | Rows | Columns | total_s |
+|------|------|---------|---------|
+| LP#01 | 2497 | 4244 | 0.023597 |
+| LP#02 | 2565 | 4244 | 0.030899 |
+| LP#03 | 2569 | 4244 | 0.031923 |
+| MILP#01 | 2569 | 4244 | 0.031859 |
+| LP-CALC-CMO#01 | 14497 | 4244 | 5.587007 |
+
+dhat: `max_bytes=132938075 max_blocks=965719 total_bytes=571741153 total_blocks=3011094`.
+
+### Reproduce
+
+`<heap_profile>` is the path `cargo test --no-run` prints on the `Executable tests/heap_profile.rs (...)` line.
+With cargo 1.100 it is `target/profiling/build/labdessem-simulation/<hash>/out/heap_profile-<hash>`, not under `target/profiling/deps/`.
+
+```bash
+cargo build --profile profiling -p labdessem-cli
+cargo test --profile profiling -p labdessem-simulation --features slow-tests --test heap_profile --no-run
+W=$(mktemp -d); cp -r examples/24Barras "$W/c"
+/usr/bin/time -f %e target/profiling/labdessem run "$W/c" --threads 1    # 5 runs, median is the 3rd after sort -n
+/usr/bin/time -v target/profiling/labdessem run "$W/c" --threads 1      # Maximum resident set size
+<heap_profile> 24barras                                                   # dhat
+<heap_profile> 24barras --no-dhat                                         # step= lines with phases
+/usr/bin/time -v <heap_profile> synthetic --no-dhat                       # 5 runs
+<heap_profile> synthetic                                                  # dhat
+```

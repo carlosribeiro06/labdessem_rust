@@ -117,14 +117,21 @@ fn main() {
     let stats = profiler.is_some().then(dhat::HeapStats::get);
 
     for step in &result.steps {
+        let phases = &step.phase_times;
         println!(
-            "heap_profile step={}#{:02} rows={} cols={} status={} solve_s={:.3}",
+            "heap_profile step={}#{:02} rows={} cols={} status={} solve_s={:.3} build_s={:.6} template_s={:.6} solver_s={:.6} extract_s={:.6} total_s={:.6} relaxed={}",
             step.stage.label(),
             step.iteration,
             step.constraint_count,
             step.variable_count,
             step.solution_status,
-            step.solve_time.as_secs_f64()
+            step.solve_time.as_secs_f64(),
+            phases.model_build.as_secs_f64(),
+            phases.template.as_secs_f64(),
+            phases.solver.as_secs_f64(),
+            phases.extraction.as_secs_f64(),
+            phases.stage_total.as_secs_f64(),
+            phases.relaxed_resolves
         );
     }
     println!(
