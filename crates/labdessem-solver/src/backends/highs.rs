@@ -7,6 +7,7 @@ use good_lp::{
     constraint, default_solver, variable,
 };
 
+use super::row_storage::RowStorage;
 use crate::{
     Basis, BasisStatus, HighsProfile, LpTemplate, RowBatch, SolutionView, SolverError,
     SolverInterface, SolverStatistics, VariableDomain,
@@ -37,6 +38,9 @@ pub struct HighsSolver {
 
     /// Loaded template (cached for constraint iteration)
     template_cache: Option<LpTemplateCache>,
+
+    /// Row-wise copy of the cached matrix (kept outside the cache so its capacity survives loads)
+    rows: RowStorage,
 
     /// Internal primal buffer (length: `num_cols`)
     primal_buffer: Vec<f64>,
@@ -92,6 +96,7 @@ impl HighsSolver {
             num_cols: 0,
             num_rows: 0,
             template_cache: None,
+            rows: RowStorage::default(),
             primal_buffer: Vec::new(),
             dual_buffer: Vec::new(),
             reduced_cost_buffer: Vec::new(),
@@ -150,24 +155,15 @@ impl HighsSolver {
         self.constraints.clear();
         self.row_dual_negated.clear();
         for row in 0..cache.num_rows {
-            let mut row_terms = Vec::new();
-
-            // Iterate through all columns to find coefficients for this row
-            for col in 0..cache.num_cols {
-                let col_start = cache.col_starts[col] as usize;
-                let col_end = cache.col_starts[col + 1] as usize;
-
-                for k in col_start..col_end {
-                    if cache.row_indices[k] as usize == row {
-                        row_terms.push((self.variables[col], cache.values[k]));
-                    }
-                }
-            }
-
             let row_lb = cache.row_lower[row];
             let row_ub = cache.row_upper[row];
 
-            let expr: Expression = row_terms.iter().map(|&(var, coef)| coef * var).sum();
+            let (cols, vals) = self.rows.row(row);
+            let expr: Expression = cols
+                .iter()
+                .zip(vals)
+                .map(|(&col, &coef)| coef * self.variables[col])
+                .sum();
 
             // Determine constraint type based on bounds
             let is_equal = (row_ub - row_lb).abs() < 1e-10;
@@ -301,7 +297,7 @@ impl SolverInterface for HighsSolver {
         self.num_rows = num_rows;
 
         // Cache template data
-        self.template_cache = Some(LpTemplateCache {
+        let cache = LpTemplateCache {
             col_starts,
             row_indices,
             values,
@@ -313,7 +309,14 @@ impl SolverInterface for HighsSolver {
             col_domains,
             num_cols,
             num_rows,
-        });
+        };
+        self.rows.load_from_csc(
+            num_rows,
+            &cache.col_starts,
+            &cache.row_indices,
+            &cache.values,
+        );
+        self.template_cache = Some(cache);
 
         // Resize buffers
         self.primal_buffer.resize(self.num_cols, 0.0);
@@ -369,6 +372,15 @@ impl SolverInterface for HighsSolver {
             }
 
             cache.num_rows += rows.num_rows;
+
+            // The CSC copy above is still the source of truth: re-transpose it so `self.rows`
+            // keeps matching the cache until ticket-026 appends to `self.rows` directly.
+            self.rows.load_from_csc(
+                cache.num_rows,
+                &cache.col_starts,
+                &cache.row_indices,
+                &cache.values,
+            );
         }
 
         self.num_rows += rows.num_rows;

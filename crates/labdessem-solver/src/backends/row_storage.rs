@@ -1,0 +1,223 @@
+//! Row-wise copy of a CSC matrix, built once per load.
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static STEPS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+fn step() {
+    STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+/// CSR view of the loaded CSC matrix. Buffers only grow, so the capacity survives successive loads.
+#[derive(Default)]
+pub(crate) struct RowStorage {
+    row_starts: Vec<usize>,
+    row_cols: Vec<usize>,
+    row_vals: Vec<f64>,
+    cursor: Vec<usize>,
+}
+
+impl RowStorage {
+    /// Transposes a validated CSC matrix with a stable counting sort.
+    ///
+    /// Within a row, entries are ordered by column ascending and, inside a column, by `k`
+    /// ascending: the order the row terms reach the solver, which is part of the result contract.
+    pub(crate) fn load_from_csc(
+        &mut self,
+        num_rows: usize,
+        col_starts: &[i32],
+        row_indices: &[i32],
+        values: &[f64],
+    ) {
+        self.row_starts.clear();
+        self.row_starts.resize(num_rows + 1, 0);
+        for bounds in col_starts.windows(2) {
+            #[cfg(test)]
+            step();
+            for k in bounds[0] as usize..bounds[1] as usize {
+                #[cfg(test)]
+                step();
+                self.row_starts[row_indices[k] as usize + 1] += 1;
+            }
+        }
+
+        let mut total = 0;
+        for start in &mut self.row_starts {
+            #[cfg(test)]
+            step();
+            total += *start;
+            *start = total;
+        }
+
+        self.cursor.clear();
+        self.cursor.extend_from_slice(&self.row_starts[..num_rows]);
+
+        self.row_cols.clear();
+        self.row_cols.resize(values.len(), 0);
+        self.row_vals.clear();
+        self.row_vals.resize(values.len(), 0.0);
+        for (col, bounds) in col_starts.windows(2).enumerate() {
+            #[cfg(test)]
+            step();
+            for k in bounds[0] as usize..bounds[1] as usize {
+                #[cfg(test)]
+                step();
+                let row = row_indices[k] as usize;
+                let pos = self.cursor[row];
+                self.row_cols[pos] = col;
+                self.row_vals[pos] = values[k];
+                self.cursor[row] = pos + 1;
+            }
+        }
+    }
+
+    pub(crate) fn row(&self, row: usize) -> (&[usize], &[f64]) {
+        let range = self.row_starts[row]..self.row_starts[row + 1];
+        (&self.row_cols[range.clone()], &self.row_vals[range])
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::{RowStorage, STEPS};
+
+    struct Csc {
+        num_rows: usize,
+        col_starts: Vec<i32>,
+        row_indices: Vec<i32>,
+        values: Vec<f64>,
+    }
+
+    fn index(value: usize) -> i32 {
+        i32::try_from(value).expect("fixture index fits i32")
+    }
+
+    /// Column `c` has `c % 4` entries on rows `(stride * c + 5 * j) % num_rows`, repeats its first
+    /// entry with another value when `c % 3 == 0`, and is empty when `c % 7 == 6`.
+    fn formula_csc(num_rows: usize, num_cols: usize, stride: usize) -> Csc {
+        let mut col_starts = vec![0];
+        let mut row_indices = Vec::new();
+        let mut values = Vec::new();
+        for col in 0..num_cols {
+            if num_rows > 0 && col % 7 != 6 {
+                let count = col % 4;
+                for j in 0..count {
+                    row_indices.push(index((stride * col + 5 * j) % num_rows));
+                    values.push(f64::from(index(row_indices.len())) / 7.0);
+                }
+                if col % 3 == 0 && count > 0 {
+                    let first = row_indices[row_indices.len() - count];
+                    row_indices.push(first);
+                    values.push(f64::from(index(row_indices.len())) + 0.25);
+                }
+            }
+            col_starts.push(index(row_indices.len()));
+        }
+        Csc {
+            num_rows,
+            col_starts,
+            row_indices,
+            values,
+        }
+    }
+
+    fn load(storage: &mut RowStorage, csc: &Csc) {
+        storage.load_from_csc(csc.num_rows, &csc.col_starts, &csc.row_indices, &csc.values);
+    }
+
+    /// The `O(rows * nnz)` scan that `build_and_solve` used before the transpose.
+    fn reference_rows(csc: &Csc) -> Vec<Vec<(usize, u64)>> {
+        let num_cols = csc.col_starts.len() - 1;
+        (0..csc.num_rows)
+            .map(|row| {
+                let mut terms = Vec::new();
+                for col in 0..num_cols {
+                    for k in csc.col_starts[col] as usize..csc.col_starts[col + 1] as usize {
+                        if csc.row_indices[k] as usize == row {
+                            terms.push((col, csc.values[k].to_bits()));
+                        }
+                    }
+                }
+                terms
+            })
+            .collect()
+    }
+
+    #[test]
+    fn row_assembly_matches_reference_transpose() {
+        let cases = [(0, 5), (1, 12), (7, 30), (40, 30), (97, 100)];
+        let mut storage = RowStorage::default();
+        let mut saw_empty_row = false;
+        let mut saw_empty_col = false;
+        let mut saw_repeated_pair = false;
+        for (num_rows, num_cols) in cases {
+            let csc = formula_csc(num_rows, num_cols, 3);
+            let expected = reference_rows(&csc);
+            load(&mut storage, &csc);
+            for (row, expected_terms) in expected.iter().enumerate() {
+                let (cols, vals) = storage.row(row);
+                let got: Vec<(usize, u64)> = cols
+                    .iter()
+                    .zip(vals)
+                    .map(|(&col, value)| (col, value.to_bits()))
+                    .collect();
+                assert_eq!(
+                    &got, expected_terms,
+                    "case {num_rows}x{num_cols}, row {row}"
+                );
+                saw_empty_row |= got.is_empty();
+                saw_repeated_pair |= got.windows(2).any(|pair| pair[0].0 == pair[1].0);
+            }
+            saw_empty_col |= csc
+                .col_starts
+                .windows(2)
+                .any(|bounds| bounds[0] == bounds[1]);
+        }
+        assert!(
+            saw_empty_row && saw_empty_col && saw_repeated_pair,
+            "fixtures lost coverage"
+        );
+    }
+
+    fn steps_to_load(num_rows: usize, num_cols: usize) -> u64 {
+        let csc = formula_csc(num_rows, num_cols, 3);
+        STEPS.with(|steps| steps.set(0));
+        load(&mut RowStorage::default(), &csc);
+        STEPS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn row_transpose_work_is_linear() {
+        // 84 = lcm(4, 3, 7): the column pattern repeats, so nnz scales exactly with the columns.
+        let small = steps_to_load(100, 168);
+        let large = steps_to_load(400, 672);
+        assert!(small > 0);
+        assert!(
+            large * 2 <= small * 9,
+            "steps(4n) = {large}, steps(n) = {small}"
+        );
+    }
+
+    #[test]
+    fn load_from_csc_reuses_capacity() {
+        let capacities = |storage: &RowStorage| {
+            [
+                storage.row_starts.capacity(),
+                storage.row_cols.capacity(),
+                storage.row_vals.capacity(),
+                storage.cursor.capacity(),
+            ]
+        };
+        let mut storage = RowStorage::default();
+        load(&mut storage, &formula_csc(40, 30, 3));
+        let before = capacities(&storage);
+        load(&mut storage, &formula_csc(40, 30, 11));
+        assert_eq!(capacities(&storage), before);
+    }
+}
