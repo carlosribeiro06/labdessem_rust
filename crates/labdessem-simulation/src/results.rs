@@ -15,10 +15,8 @@ pub use labdessem_network::{
     AddedFlowCutLineResult, CmbRecord, FlowCutMapping, FlowViolation, LineFlowResult,
 };
 
-/// Wall time of the phases of one stage solve. `solver` covers `load_model` + `solve`: the
-/// row assembly in `HighsSolver::build_and_solve` (labdessem code, the O(rows x nnz) scan that
-/// E1 removes), good_lp building the HiGHS problem and HiGHS solving it. The last two run
-/// inside one good_lp call and cannot be split without forking good_lp (ADR-001).
+/// Wall time of the phases of one stage solve. `solver` covers `load_model` (presenting the LP
+/// to HiGHS on the resident instance) and `solve` (HiGHS solving it), as in ADR-020.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PhaseTimes {
     /// `build_model` calls (stage model + flow cuts + slacks).

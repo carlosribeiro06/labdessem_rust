@@ -130,7 +130,7 @@ impl fmt::Display for SolverError {
                 kind: UnsupportedRowKind::Range,
             } => write!(
                 f,
-                "row {row} has two finite, different bounds (range row), which the good_lp backend does not support"
+                "row {row} has two finite, different bounds (range row), which the HiGHS backend does not support"
             ),
             Self::UnsupportedRow {
                 row,
@@ -267,7 +267,7 @@ mod tests {
         };
         assert_eq!(
             range.to_string(),
-            "row 3 has two finite, different bounds (range row), which the good_lp backend does not support"
+            "row 3 has two finite, different bounds (range row), which the HiGHS backend does not support"
         );
         let free = SolverError::UnsupportedRow {
             row: 7,
