@@ -3,12 +3,12 @@
 use std::time::Instant;
 
 use fnv::{FnvBuildHasher, FnvHashMap};
-use highs::{Col, HighsModelStatus, HighsSolutionStatus, RowProblem, Sense};
+use highs::{Col, HighsModelStatus, RowProblem, Sense};
 
 use super::row_storage::RowStorage;
 use crate::{
     Basis, BasisStatus, HighsProfile, LpTemplate, RowBatch, SolutionView, SolverError,
-    SolverInterface, SolverStatistics, UnsupportedRowKind, VariableDomain,
+    SolverInterface, SolverStatistics, UnsupportedRowKind, VariableDomain, highs_ffi,
 };
 
 /// The `HiGHS` row a row's bounds map to, with its right-hand side.
@@ -246,6 +246,8 @@ impl HighsSolver {
         }
         let solved = model.solve();
 
+        // The LP duals go straight into `dual_buffer`; a MILP publishes none.
+        let row_dual = (!use_binary).then_some(self.dual_buffer.as_mut_slice());
         let outcome = match solved.status() {
             HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
                 Err(SolverError::Infeasible)
@@ -266,10 +268,12 @@ impl HighsSolver {
             | HighsModelStatus::Optimal
             | HighsModelStatus::ObjectiveBound
             | HighsModelStatus::ObjectiveTarget => {
-                if solved.primal_solution_status() == HighsSolutionStatus::Feasible {
-                    Ok(solved.get_solution())
-                } else {
-                    Err(unexpected_status("NoSolutionFound"))
+                match highs_ffi::primal_solution_feasible(&solved) {
+                    Ok(true) => {
+                        highs_ffi::read_solution(&solved, &mut self.primal_buffer, row_dual)
+                    }
+                    Ok(false) => Err(unexpected_status("NoSolutionFound")),
+                    Err(error) => Err(error),
                 }
             }
             _ => Err(unexpected_status("Unknown")),
@@ -279,29 +283,23 @@ impl HighsSolver {
         self.last_solve_time = elapsed;
         self.statistics.total_solve_time_seconds += elapsed;
 
-        let solution = outcome.inspect_err(|_| self.statistics.failure_count += 1)?;
-
-        self.primal_buffer.copy_from_slice(solution.columns());
+        outcome.inspect_err(|_| self.statistics.failure_count += 1)?;
 
         debug_assert_eq!(self.objective_order.len(), cache.num_cols);
         self.last_objective = 0.0
             + self
                 .objective_order
                 .iter()
-                .map(|&col| (0.0 + cache.objective[col]) * solution.columns()[col])
+                .map(|&col| (0.0 + cache.objective[col]) * self.primal_buffer[col])
                 .sum::<f64>();
 
-        // Extract dual values (only for LP, not MILP)
         if use_binary {
             self.dual_buffer.fill(0.0);
         } else {
-            for ((slot, &dual), &negated) in self
-                .dual_buffer
-                .iter_mut()
-                .zip(solution.dual_rows())
-                .zip(&self.row_dual_negated)
-            {
-                *slot = if negated { -dual } else { dual };
+            for (slot, &negated) in self.dual_buffer.iter_mut().zip(&self.row_dual_negated) {
+                if negated {
+                    *slot = -*slot;
+                }
             }
         }
 
@@ -623,6 +621,53 @@ mod tests {
             ..two_var_lp()
         };
         assert_row_dual_matches_finite_difference(template, |rhs| (rhs, rhs), 2.0, 1.0);
+    }
+
+    #[test]
+    fn read_solution_rejects_short_buffer() {
+        const SENTINEL: f64 = 7.0;
+
+        // min x + 2y s.t. x + y >= 1: two columns, one row
+        let mut problem = RowProblem::new();
+        let x = problem.add_column(1.0, 0.0..10.0);
+        let y = problem.add_column(2.0, 0.0..10.0);
+        problem.add_row(1.0.., [(x, 1.0), (y, 1.0)]);
+        let solved = problem.optimise(Sense::Minimise).solve();
+
+        let mut short_primal = [SENTINEL; 1];
+        let mut row_dual = [SENTINEL; 1];
+        let error =
+            crate::highs_ffi::read_solution(&solved, &mut short_primal, Some(&mut row_dual))
+                .expect_err("a primal buffer shorter than the column count must be rejected");
+        assert!(
+            matches!(&error, SolverError::InternalError { message, .. } if message.contains("Highs_getSolution")),
+            "expected InternalError naming Highs_getSolution, got {error:?}"
+        );
+        assert_eq!(
+            short_primal, [SENTINEL; 1],
+            "the short buffer must stay untouched"
+        );
+        assert_eq!(
+            row_dual, [SENTINEL; 1],
+            "no buffer is written when one is rejected"
+        );
+
+        let mut primal = [SENTINEL; 2];
+        let mut long_row_dual = [SENTINEL; 2];
+        crate::highs_ffi::read_solution(&solved, &mut primal, Some(&mut long_row_dual))
+            .expect_err("a row dual buffer longer than the row count must be rejected");
+        assert_eq!(primal, [SENTINEL; 2]);
+
+        let mut row_dual = [SENTINEL; 1];
+        crate::highs_ffi::read_solution(&solved, &mut primal, Some(&mut row_dual))
+            .expect("buffers of the model size are read");
+        // Optimal vertex x = 1, y = 0 with dual 1: exact up to HiGHS's feasibility tolerance (1e-7).
+        for (got, expected) in [(primal[0], 1.0), (primal[1], 0.0), (row_dual[0], 1.0)] {
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "got {got}, expected {expected}"
+            );
+        }
     }
 
     #[test]

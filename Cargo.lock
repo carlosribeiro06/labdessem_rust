@@ -839,6 +839,7 @@ dependencies = [
  "dhat",
  "fnv",
  "highs",
+ "highs-sys",
  "labdessem-io",
  "labdessem-model",
 ]
