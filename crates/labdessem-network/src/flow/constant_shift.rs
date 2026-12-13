@@ -22,7 +22,7 @@ pub fn constant_load_shift(
                 .iter()
                 .find(|candidate| candidate.id == *bus_id)
                 .expect("bus should exist for non-slack PTDF position");
-            dc_network.ptdf_rows[branch_idx][bus_pos] * bus.demand_mw[period]
+            dc_network.ptdf_row_for_branch(branch_idx)[bus_pos] * bus.demand_mw[period]
         })
         .sum()
 }

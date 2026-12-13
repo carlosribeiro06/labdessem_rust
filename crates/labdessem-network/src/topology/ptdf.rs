@@ -25,7 +25,7 @@ use crate::linalg::{Matrix, invert_matrix, multiply_matrices};
 
 /// Compute the PTDF matrix from system data.
 ///
-/// Returns a matrix where `PTDF[l][n]` is the sensitivity of flow on branch `l`
+/// Returns a matrix where `PTDF[(l, n)]` is the sensitivity of flow on branch `l`
 /// to injection at non-slack bus `n`.
 ///
 /// # Errors
@@ -34,18 +34,15 @@ use crate::linalg::{Matrix, invert_matrix, multiply_matrices};
 pub fn compute_ptdf(
     system: &System,
     non_slack_bus_positions: &HashMap<BusId, usize>,
-) -> Result<Vec<Vec<f64>>, NetworkError> {
-    // The `Vec<Vec<f64>>` conversions at the entry and the exit are a temporary adapter:
-    // ticket-030 moves the builders and `DcNetworkModel` to `Matrix` and removes it.
-    let reduced_b = Matrix::from_rows(&build_reduced_susceptance(system, non_slack_bus_positions))?;
+) -> Result<Matrix, NetworkError> {
+    let reduced_b = build_reduced_susceptance(system, non_slack_bus_positions);
+    // Building D from rows is temporary: ticket-032 replaces D by a diagonal vector.
     let branch_susceptance_diag = Matrix::from_rows(&build_branch_susceptance_diag(system))?;
-    let reduced_incidence =
-        Matrix::from_rows(&build_reduced_incidence(system, non_slack_bus_positions))?;
+    let reduced_incidence = build_reduced_incidence(system, non_slack_bus_positions);
 
     let inverse_reduced_b = invert_matrix(&reduced_b)?;
     let branch_times_incidence = multiply_matrices(&branch_susceptance_diag, &reduced_incidence)?;
-    let ptdf = multiply_matrices(&branch_times_incidence, &inverse_reduced_b)?;
-    Ok((0..ptdf.rows()).map(|row| ptdf.row(row).to_vec()).collect())
+    multiply_matrices(&branch_times_incidence, &inverse_reduced_b)
 }
 
 #[cfg(test)]
@@ -106,7 +103,7 @@ mod tests {
         let positions: HashMap<BusId, usize> = HashMap::new();
         let system = minimal_system(vec![]);
         let result = compute_ptdf(&system, &positions).unwrap();
-        assert_eq!(result, [] as [Vec<f64>; 0]);
+        assert_eq!(result, Matrix::zeros(0, 0));
     }
 
     #[test]
@@ -122,10 +119,10 @@ mod tests {
         let system = minimal_system(vec![make_branch(1, 0, 1, 0.1)]);
 
         let result = compute_ptdf(&system, &positions).unwrap();
-        assert_eq!(result.len(), 1); // 1 branch
-        assert_eq!(result[0].len(), 1); // 1 non-slack bus
+        assert_eq!(result.rows(), 1); // 1 branch
+        assert_eq!(result.cols(), 1); // 1 non-slack bus
         // Magnitude should be 1.0 (sign depends on convention)
-        assert!((result[0][0].abs() - 1.0).abs() < 1e-9);
+        assert!((result[(0, 0)].abs() - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -146,20 +143,20 @@ mod tests {
         ]);
 
         let result = compute_ptdf(&system, &positions).unwrap();
-        assert_eq!(result.len(), 2); // 2 branches
-        assert_eq!(result[0].len(), 2); // 2 non-slack buses
+        assert_eq!(result.rows(), 2); // 2 branches
+        assert_eq!(result.cols(), 2); // 2 non-slack buses
 
         // Branch 0-1: carries all injection from buses 1 and 2 (both exit through this branch)
         // |PTDF[0][0]| = 1.0 (injection at bus 1)
         // |PTDF[0][1]| = 1.0 (injection at bus 2)
-        assert!((result[0][0].abs() - 1.0).abs() < 1e-9);
-        assert!((result[0][1].abs() - 1.0).abs() < 1e-9);
+        assert!((result[(0, 0)].abs() - 1.0).abs() < 1e-9);
+        assert!((result[(0, 1)].abs() - 1.0).abs() < 1e-9);
 
         // Branch 1-2: carries only injection from bus 2
         // PTDF[1][0] ≈ 0.0 (injection at bus 1 doesn't go through 1-2)
         // |PTDF[1][1]| = 1.0 (injection at bus 2 goes through 1-2)
-        assert!(result[1][0].abs() < 1e-9);
-        assert!((result[1][1].abs() - 1.0).abs() < 1e-9);
+        assert!(result[(1, 0)].abs() < 1e-9);
+        assert!((result[(1, 1)].abs() - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -184,11 +181,9 @@ mod tests {
                     .map(|(position, bus)| (bus.id, position))
                     .collect();
 
-                let reduced_b =
-                    Matrix::from_rows(&build_reduced_susceptance(&system, &positions)).unwrap();
+                let reduced_b = build_reduced_susceptance(&system, &positions);
                 let diag = Matrix::from_rows(&build_branch_susceptance_diag(&system)).unwrap();
-                let incidence =
-                    Matrix::from_rows(&build_reduced_incidence(&system, &positions)).unwrap();
+                let incidence = build_reduced_incidence(&system, &positions);
                 let expected = multiply_dense(
                     &multiply_dense(&diag, &incidence).unwrap(),
                     &invert_per_column(&reduced_b).unwrap(),
@@ -196,7 +191,7 @@ mod tests {
                 .unwrap();
 
                 let ptdf = compute_ptdf(&system, &positions).unwrap();
-                assert_bits_eq(&Matrix::from_rows(&ptdf).unwrap(), &expected);
+                assert_bits_eq(&ptdf, &expected);
             }
         }
     }

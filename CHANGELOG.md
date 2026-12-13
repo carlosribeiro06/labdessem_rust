@@ -76,6 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now: `invert_matrix(&Matrix) -> Result<Matrix, NetworkError>`, `solve_linear_system(&Matrix, &[f64]) -> Result<Vec<f64>, NetworkError>` and `multiply_matrices(&Matrix, &Matrix) -> Result<Matrix, NetworkError>`; `solve_linear_system` returns `NetworkError::NonSquareMatrix` for a non-square matrix instead of panicking or ignoring the extra columns
   - No run changes: the PTDF and every result file are bit-identical (golden comparison without recapture)
   - To migrate, build the operands with `Matrix::from_rows(&rows)?` or `Matrix::zeros` plus `matrix[(i, j)] = value`, and read the results with `matrix.row(i)` or `matrix[(i, j)]`
+- **BREAKING**: The PTDF builders of `labdessem_network` return `Matrix`
+  - Before: `build_reduced_susceptance` and `build_reduced_incidence` returned `Vec<Vec<f64>>`, and `compute_ptdf` returned `Result<Vec<Vec<f64>>, NetworkError>`
+  - Now they return `Matrix` (`compute_ptdf` returns `Result<Matrix, NetworkError>`), and `DcNetworkModel` keeps the PTDF in one `Matrix`; `DcNetworkModel::ptdf_row_for_branch` keeps its signature
+  - No run changes (golden comparison without recapture)
+  - To migrate, read the results with `matrix[(i, j)]` or `matrix.row(i)` instead of `rows[i][j]`
 
 ## [0.13.0] - 2026-11-27
 

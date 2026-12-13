@@ -18,7 +18,10 @@ pub fn compute_line_flows(
 
     for (period, period_injections) in injections.iter().enumerate() {
         for (branch_idx, branch) in system.branches.iter().enumerate() {
-            let flow = dot(&dc_network.ptdf_rows[branch_idx], period_injections);
+            let flow = dot(
+                dc_network.ptdf_row_for_branch(branch_idx),
+                period_injections,
+            );
             line_flows.push(LineFlowResult {
                 branch_id: branch.id,
                 branch_name: branch.name.clone(),
