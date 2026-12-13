@@ -4,7 +4,7 @@
 //! integer-only (`SplitMix64`) and uses no libm function. The draw order is part of the
 //! contract: buses, then branches, then thermals, then hydros.
 
-use crate::entities::{Branch, HydroPlant, ThermalPlant};
+use crate::entities::Branch;
 use crate::ids::{BranchId, BusId};
 use crate::system::{StudyHorizon, System};
 
@@ -147,7 +147,7 @@ pub fn synthetic_system(seed: u64, dims: &SyntheticDims) -> System {
         });
     }
 
-    let mut thermal_plants: Vec<ThermalPlant> = Vec::with_capacity(dims.thermals + dims.submarkets);
+    let mut thermal_plants = Vec::with_capacity(dims.thermals + dims.submarkets);
     for id in 1..=dims.thermals {
         let bus = 1 + rng.below(dims.buses);
         let cost = rng.range(50.0, 500.0);
@@ -165,7 +165,7 @@ pub fn synthetic_system(seed: u64, dims: &SyntheticDims) -> System {
         ));
     }
 
-    let mut hydro_plants: Vec<HydroPlant> = Vec::with_capacity(dims.hydros);
+    let mut hydro_plants = Vec::with_capacity(dims.hydros);
     for id in 1..=dims.hydros {
         let bus = 1 + rng.below(dims.buses);
         let productivity = rng.range(0.8, 1.0);

@@ -833,13 +833,11 @@ fn builds_pumping_operational_limits() {
         submarket_id: SubmarketId(1),
         bus_id: BusId(1),
         downstream_hydro_id: HydroPlantId(1),
-        upstream_hydro_id: HydroPlantId(1),
+        upstream_hydro_id: HydroPlantId(999),
         min_pumping_hm3: 0.0,
         max_pumping_hm3: 3.6,
         specific_consumption_mw_per_m3s: 0.5,
     }];
-    system.pumping_plants[0].upstream_hydro_id = HydroPlantId(999);
-    system.pumping_plants[0].downstream_hydro_id = HydroPlantId(1);
     system.hydro_plants.push(HydroPlant {
         id: HydroPlantId(999),
         name: "UHE-UP".into(),

@@ -409,7 +409,6 @@ impl DerivedCase {
 mod tests {
     use std::error::Error;
     use std::fmt::Debug;
-
     use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};

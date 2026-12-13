@@ -245,7 +245,6 @@ fn apply_profile_does_not_crash() {
 }
 
 #[test]
-#[allow(clippy::expect_used)]
 fn profile_threads_reach_highs() {
     // HiGHS sizes its thread pool on the first solve of an OS thread and rejects a
     // later solve on that thread asking for a different non-zero `threads`; the
@@ -293,7 +292,6 @@ fn profile_threads_reach_highs() {
 }
 
 #[test]
-#[allow(clippy::expect_used)]
 #[should_panic(expected = "An error was encountered in HiGHS")]
 fn profile_threads_above_i32_max_panic() {
     // `good_lp` passes `threads` to HiGHS as an `i32`, so 2^31 wraps to a negative

@@ -1,7 +1,6 @@
 //! Model to `LpTemplate` conversion.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use labdessem_model::{
     Model,
