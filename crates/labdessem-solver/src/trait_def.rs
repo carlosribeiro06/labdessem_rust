@@ -41,6 +41,10 @@ pub trait SolverInterface: Send {
     /// The terms of each appended row are ordered by column ascending and, inside one column, in
     /// the order of the batch: the order `load_model` gives the same content.
     ///
+    /// A backend that keeps the model resident applies the change to the loaded model; the next
+    /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
+    /// made after `load_model` and before its first `solve` leave that solve cold.
+    ///
     /// # Errors
     ///
     /// Returns `SolverError::InvalidRowBatch` if the batch fails `RowBatch::validate` for the
@@ -50,6 +54,10 @@ pub trait SolverInterface: Send {
 
     /// Update row bounds at specified indices.
     ///
+    /// A backend that keeps the model resident applies the change to the loaded model; the next
+    /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
+    /// made after `load_model` and before its first `solve` leave that solve cold.
+    ///
     /// # Panics
     ///
     /// - `indices.len() != lower.len()`
@@ -58,6 +66,10 @@ pub trait SolverInterface: Send {
     fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]);
 
     /// Update column bounds at specified indices.
+    ///
+    /// A backend that keeps the model resident applies the change to the loaded model; the next
+    /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
+    /// made after `load_model` and before its first `solve` leave that solve cold.
     ///
     /// # Panics
     ///

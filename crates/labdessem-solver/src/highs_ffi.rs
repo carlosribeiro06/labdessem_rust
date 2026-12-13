@@ -1,4 +1,4 @@
-//! Raw `highs-sys` calls on a solved `HiGHS` model (ADR-020).
+//! Raw `highs-sys` calls on a `HiGHS` model (ADR-020).
 //!
 //! This is the only module of the crate that may contain unsafe code, and only raw `highs-sys`
 //! calls belong here. Each one sits behind a safe function that checks what the call needs and
@@ -6,11 +6,15 @@
 
 use std::ptr;
 
-use highs::SolvedModel;
+use highs::{Model, RowProblem, SolvedModel};
 use highs_sys::{
-    Highs_getIntInfoValue, Highs_getNumCol, Highs_getNumRow, Highs_getSolution, HighsInt,
-    SOLUTION_STATUS_FEASIBLE, STATUS_OK,
+    Highs_addRows, Highs_changeColsBoundsBySet, Highs_changeRowsBoundsBySet, Highs_getIntInfoValue,
+    Highs_getNumCol, Highs_getNumRow, Highs_getSolution, Highs_passLp, Highs_passMip,
+    MATRIX_FORMAT_COLUMN_WISE, OBJECTIVE_SENSE_MINIMIZE, SOLUTION_STATUS_FEASIBLE, STATUS_OK,
+    STATUS_WARNING,
 };
+
+pub(crate) use highs_sys::HighsInt;
 
 use crate::SolverError;
 
@@ -21,12 +25,261 @@ fn failed(function: &str, status: HighsInt) -> SolverError {
     }
 }
 
-fn size_mismatch(buffer: &str, got: usize, expected: usize) -> SolverError {
+fn size_mismatch(function: &str, buffer: &str, got: usize, expected: usize) -> SolverError {
     SolverError::InternalError {
-        message: format!(
-            "Highs_getSolution: {buffer} buffer has {got} entries, the model has {expected}"
-        ),
+        message: format!("{function}: {buffer} buffer has {got} entries, the model has {expected}"),
         error_code: None,
+    }
+}
+
+/// Converts a size or an index to the `HiGHS` integer type.
+pub(crate) fn to_int(value: usize) -> Result<HighsInt, SolverError> {
+    HighsInt::try_from(value).map_err(|_| SolverError::InternalError {
+        message: format!("{value} does not fit the HiGHS integer type"),
+        error_code: None,
+    })
+}
+
+/// A call that modifies the model succeeded when `HiGHS` answers OK or a warning.
+///
+/// `HiGHS` answers a warning for bounds with `lower > upper` and keeps them, to report the model
+/// as infeasible when it is solved; the `highs` crate also takes a warning as success.
+fn check(function: &str, status: HighsInt) -> Result<(), SolverError> {
+    if status == STATUS_OK || status == STATUS_WARNING {
+        Ok(())
+    } else {
+        Err(failed(function, status))
+    }
+}
+
+fn check_len(function: &str, buffer: &str, got: usize, expected: usize) -> Result<(), SolverError> {
+    if got == expected {
+        Ok(())
+    } else {
+        Err(size_mismatch(function, buffer, got, expected))
+    }
+}
+
+/// A linear program in column-wise form, borrowed from the caller's buffers.
+///
+/// The objective sense is minimise and the offset is zero. `integrality` holds one `HiGHS`
+/// integrality code per column (0 continuous, 1 integer); its presence makes the model a MIP.
+pub(crate) struct ColumnWiseLp<'a> {
+    pub(crate) col_cost: &'a [f64],
+    pub(crate) col_lower: &'a [f64],
+    pub(crate) col_upper: &'a [f64],
+    pub(crate) row_lower: &'a [f64],
+    pub(crate) row_upper: &'a [f64],
+    pub(crate) col_starts: &'a [HighsInt],
+    pub(crate) row_indices: &'a [HighsInt],
+    pub(crate) values: &'a [f64],
+    pub(crate) integrality: Option<&'a [HighsInt]>,
+}
+
+/// A `HiGHS` instance that stays loaded between solves.
+///
+/// The `highs` crate consumes a model when it solves it: [`ResidentModel::solve`] hands the
+/// instance back as a [`SolvedModel`], and `ResidentModel::from` takes it back so the next solve
+/// continues from the basis `HiGHS` kept.
+pub(crate) struct ResidentModel(Model);
+
+// SAFETY: `ResidentModel` is the only owner of its HiGHS instance, and every call goes through
+// `&mut self` or `self`, so no reference or pointer to the instance exists on another thread. A
+// HiGHS instance has no thread affinity: `Highs` keeps no `thread_local` state and no pointer to
+// the thread that created it (its constructor is `Highs() : callback_(this) {}` and its
+// destructor only closes the log stream). Only the task scheduler that `Highs::run` initialises
+// lazily on the calling thread is thread-local, and the instance does not refer to it. So the
+// instance can be used and destroyed on a thread other than the one that created it.
+unsafe impl Send for ResidentModel {}
+
+impl From<SolvedModel> for ResidentModel {
+    fn from(solved: SolvedModel) -> Self {
+        Self(Model::from(solved))
+    }
+}
+
+impl ResidentModel {
+    /// Creates a quiet instance that holds an empty model.
+    pub(crate) fn new() -> Result<Self, SolverError> {
+        Model::try_new(RowProblem::new())
+            .map(Self)
+            .map_err(|status| SolverError::InternalError {
+                message: format!("HiGHS could not create an empty model: {status:?}"),
+                error_code: None,
+            })
+    }
+
+    /// Sets the `threads` option (0 lets `HiGHS` choose).
+    pub(crate) fn set_threads(&mut self, threads: HighsInt) {
+        self.0.set_option("threads", threads);
+    }
+
+    /// Runs `HiGHS` on the loaded model.
+    pub(crate) fn solve(self) -> SolvedModel {
+        self.0.solve()
+    }
+
+    /// Replaces the whole model, and drops the basis and solution of the previous one.
+    pub(crate) fn pass_lp(&mut self, lp: &ColumnWiseLp<'_>) -> Result<(), SolverError> {
+        let num_col = lp.col_cost.len();
+        let num_row = lp.row_lower.len();
+        let num_nz = lp.values.len();
+        let function = if lp.integrality.is_some() {
+            "Highs_passMip"
+        } else {
+            "Highs_passLp"
+        };
+        check_len(function, "column lower bound", lp.col_lower.len(), num_col)?;
+        check_len(function, "column upper bound", lp.col_upper.len(), num_col)?;
+        check_len(function, "row upper bound", lp.row_upper.len(), num_row)?;
+        check_len(function, "column start", lp.col_starts.len(), num_col + 1)?;
+        check_len(function, "row index", lp.row_indices.len(), num_nz)?;
+        if let Some(integrality) = lp.integrality {
+            check_len(function, "integrality", integrality.len(), num_col)?;
+        }
+        let (num_col_int, num_row_int, num_nz_int) =
+            (to_int(num_col)?, to_int(num_row)?, to_int(num_nz)?);
+
+        let handle = self.0.as_mut_ptr();
+        // SAFETY: `handle` is the live HiGHS instance owned by `self`, borrowed mutably for the
+        // whole call. In both arms HiGHS reads the arrays during the call only and copies them,
+        // so it retains no pointer. The lengths were checked above: the column arrays hold
+        // `num_col` entries (`col_starts` one more), the row bound arrays `num_row`, the
+        // index and value arrays `num_nz`, and `integrality`, when passed, `num_col`. The values
+        // are validated by HiGHS on its copies.
+        let status = match lp.integrality {
+            Some(integrality) => unsafe {
+                Highs_passMip(
+                    handle,
+                    num_col_int,
+                    num_row_int,
+                    num_nz_int,
+                    MATRIX_FORMAT_COLUMN_WISE,
+                    OBJECTIVE_SENSE_MINIMIZE,
+                    0.0,
+                    lp.col_cost.as_ptr(),
+                    lp.col_lower.as_ptr(),
+                    lp.col_upper.as_ptr(),
+                    lp.row_lower.as_ptr(),
+                    lp.row_upper.as_ptr(),
+                    lp.col_starts.as_ptr(),
+                    lp.row_indices.as_ptr(),
+                    lp.values.as_ptr(),
+                    integrality.as_ptr(),
+                )
+            },
+            None => unsafe {
+                Highs_passLp(
+                    handle,
+                    num_col_int,
+                    num_row_int,
+                    num_nz_int,
+                    MATRIX_FORMAT_COLUMN_WISE,
+                    OBJECTIVE_SENSE_MINIMIZE,
+                    0.0,
+                    lp.col_cost.as_ptr(),
+                    lp.col_lower.as_ptr(),
+                    lp.col_upper.as_ptr(),
+                    lp.row_lower.as_ptr(),
+                    lp.row_upper.as_ptr(),
+                    lp.col_starts.as_ptr(),
+                    lp.row_indices.as_ptr(),
+                    lp.values.as_ptr(),
+                )
+            },
+        };
+        check(function, status)
+    }
+
+    /// Sets the bounds of the columns in `set`, which keeps the basis `HiGHS` holds.
+    pub(crate) fn change_cols_bounds(
+        &mut self,
+        set: &[HighsInt],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError> {
+        const FUNCTION: &str = "Highs_changeColsBoundsBySet";
+        check_len(FUNCTION, "lower bound", lower.len(), set.len())?;
+        check_len(FUNCTION, "upper bound", upper.len(), set.len())?;
+        let count = to_int(set.len())?;
+        // SAFETY: `self.0.as_mut_ptr()` is the live HiGHS instance owned by `self`, borrowed
+        // mutably for the whole call. HiGHS reads `count` entries of each of the three arrays,
+        // and the lengths of `lower` and `upper` were checked against `set` above. It copies the
+        // arrays, so it retains no pointer, and it validates the indices on its copy.
+        let status = unsafe {
+            Highs_changeColsBoundsBySet(
+                self.0.as_mut_ptr(),
+                count,
+                set.as_ptr(),
+                lower.as_ptr(),
+                upper.as_ptr(),
+            )
+        };
+        check(FUNCTION, status)
+    }
+
+    /// Sets the bounds of the rows in `set`, which keeps the basis `HiGHS` holds.
+    pub(crate) fn change_rows_bounds(
+        &mut self,
+        set: &[HighsInt],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError> {
+        const FUNCTION: &str = "Highs_changeRowsBoundsBySet";
+        check_len(FUNCTION, "lower bound", lower.len(), set.len())?;
+        check_len(FUNCTION, "upper bound", upper.len(), set.len())?;
+        let count = to_int(set.len())?;
+        // SAFETY: `self.0.as_mut_ptr()` is the live HiGHS instance owned by `self`, borrowed
+        // mutably for the whole call. HiGHS reads `count` entries of each of the three arrays,
+        // and the lengths of `lower` and `upper` were checked against `set` above. It copies the
+        // arrays, so it retains no pointer, and it validates the indices on its copy.
+        let status = unsafe {
+            Highs_changeRowsBoundsBySet(
+                self.0.as_mut_ptr(),
+                count,
+                set.as_ptr(),
+                lower.as_ptr(),
+                upper.as_ptr(),
+            )
+        };
+        check(FUNCTION, status)
+    }
+
+    /// Appends rows in row-wise form, which keeps the basis `HiGHS` holds.
+    ///
+    /// `starts` holds the offset of each row in `indices` and `values`, without a trailing entry.
+    pub(crate) fn add_rows(
+        &mut self,
+        lower: &[f64],
+        upper: &[f64],
+        starts: &[HighsInt],
+        indices: &[HighsInt],
+        values: &[f64],
+    ) -> Result<(), SolverError> {
+        const FUNCTION: &str = "Highs_addRows";
+        let num_new_row = lower.len();
+        check_len(FUNCTION, "row upper bound", upper.len(), num_new_row)?;
+        check_len(FUNCTION, "row start", starts.len(), num_new_row)?;
+        check_len(FUNCTION, "index", indices.len(), values.len())?;
+        let (num_new_row_int, num_new_nz_int) = (to_int(num_new_row)?, to_int(values.len())?);
+        // SAFETY: `self.0.as_mut_ptr()` is the live HiGHS instance owned by `self`, borrowed
+        // mutably for the whole call. HiGHS reads `num_new_row` entries of the bound and start
+        // arrays and `num_new_nz` entries of the index and value arrays, and the lengths were
+        // checked above. It copies the arrays, so it retains no pointer, and it validates the
+        // starts and indices on its copies.
+        let status = unsafe {
+            Highs_addRows(
+                self.0.as_mut_ptr(),
+                num_new_row_int,
+                lower.as_ptr(),
+                upper.as_ptr(),
+                num_new_nz_int,
+                starts.as_ptr(),
+                indices.as_ptr(),
+                values.as_ptr(),
+            )
+        };
+        check(FUNCTION, status)
     }
 }
 
@@ -73,12 +326,22 @@ pub(crate) fn read_solution(
     let num_row = usize::try_from(num_row).map_err(|_| failed("Highs_getNumRow", num_row))?;
 
     if primal.len() != num_col {
-        return Err(size_mismatch("primal", primal.len(), num_col));
+        return Err(size_mismatch(
+            "Highs_getSolution",
+            "primal",
+            primal.len(),
+            num_col,
+        ));
     }
     if let Some(dual) = row_dual.as_deref()
         && dual.len() != num_row
     {
-        return Err(size_mismatch("row dual", dual.len(), num_row));
+        return Err(size_mismatch(
+            "Highs_getSolution",
+            "row dual",
+            dual.len(),
+            num_row,
+        ));
     }
 
     primal.fill(0.0);

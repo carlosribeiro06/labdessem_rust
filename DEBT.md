@@ -29,7 +29,7 @@ paid:      the ticket that paid it off (written only on retirement)
 ## Open
 
 ### DEBT-002
-what:      `#[allow(clippy::cast_possible_wrap)]` on the `usize as i32` casts for HiGHS CSC indices: crates/labdessem-solver/src/backends/highs.rs `HighsSolver::add_rows` (`row_global as i32`, 1 site) and crates/labdessem-solver/src/conversion.rs `model_to_lp_template` (`col_starts[..] = ..len() as i32` x2, `row_indices.push(row as i32)` x1; 3 sites); 4 sites
+what:      `#[allow(clippy::cast_possible_wrap)]` on the `usize as i32` casts for HiGHS CSC indices: crates/labdessem-solver/src/conversion.rs `model_to_lp_template` (`col_starts[..] = ..len() as i32` x2, `row_indices.push(row as i32)` x1; 3 sites); the crates/labdessem-solver/src/backends/highs.rs site (`HighsSolver::add_rows`) left with ticket-051d
 why-now:   HiGHS CSC index arrays are `i32` by API contract; replacing the casts with checked conversions adds a new error path (`TryFrom`) in the solver production path, which the clippy-baseline ticket must not introduce; the model is far below 2^31 rows / non-zeros so the cast never wraps in practice
 quadrant:  deliberate x prudent
 interest:  low and non-compounding: a model above i32::MAX non-zeros would wrap silently instead of failing with a typed error; not reachable at current study sizes, and `memory.md` §3 (estimate before the first solve) is the intended guard

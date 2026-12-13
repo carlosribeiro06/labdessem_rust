@@ -1,11 +1,13 @@
 //! `HiGHS` solver backend via the `highs` crate.
 
+use std::ops::Range;
 use std::time::Instant;
 
 use fnv::{FnvBuildHasher, FnvHashMap};
-use highs::{Col, HighsModelStatus, RowProblem, Sense};
+use highs::HighsModelStatus;
 
 use super::row_storage::RowStorage;
+use crate::highs_ffi::{ColumnWiseLp, HighsInt, ResidentModel, to_int};
 use crate::{
     Basis, BasisStatus, HighsProfile, LpTemplate, RowBatch, SolutionView, SolverError,
     SolverInterface, SolverStatistics, UnsupportedRowKind, VariableDomain, highs_ffi,
@@ -17,6 +19,29 @@ enum RowSense {
     Equal(f64),
     LessEqual(f64),
     GreaterEqual(f64),
+}
+
+impl RowSense {
+    /// Whether the row is handed to `HiGHS` as `-expr <= -rhs`, so its `HiGHS` dual has the
+    /// opposite sign.
+    fn is_negated(self) -> bool {
+        matches!(self, Self::GreaterEqual(_))
+    }
+
+    /// The bounds of the `HiGHS` row, in the form that produced the golden captures
+    /// (`performance.md` section 5): the upper bound of a `<=` or `==` row with right-hand side `u`
+    /// is `-(0.0 - u)`, so a zero is `-0.0`, and a `>=` row with right-hand side `l` is
+    /// `-expr <= -l`.
+    fn presented_bounds(self) -> (f64, f64) {
+        match self {
+            Self::Equal(rhs) => {
+                let value = -(0.0 - rhs);
+                (value, value)
+            }
+            Self::LessEqual(rhs) => (f64::NEG_INFINITY, -(0.0 - rhs)),
+            Self::GreaterEqual(rhs) => (f64::NEG_INFINITY, -rhs),
+        }
+    }
 }
 
 /// Maps row `row`'s bounds to a single `HiGHS` row.
@@ -45,6 +70,51 @@ fn classify_row(row: usize, lower: f64, upper: f64) -> Result<RowSense, SolverEr
     }
 }
 
+/// The bounds `HiGHS` gets for a row declared with `(lower, upper)`, when the row was loaded
+/// with the given negation.
+///
+/// A declaration of the sense the row was loaded with reaches `HiGHS` exactly as a fresh load
+/// would present it. Any other declaration keeps the loaded form of the row: a negated row gets
+/// `(-upper, -lower)`. A range or free declaration is kept the same way until `solve` rejects it.
+fn presented_bounds(negated: bool, lower: f64, upper: f64) -> (f64, f64) {
+    match classify_row(0, lower, upper) {
+        Ok(sense) if sense.is_negated() == negated => sense.presented_bounds(),
+        _ if negated => (-upper, -lower),
+        _ => (lower, upper),
+    }
+}
+
+/// The terms of a row as `HiGHS` gets them: adjacent terms on the same column are summed in
+/// storage order starting at `0.0`, and the coefficients of a negated row are `0.0 - sum`.
+fn presented_terms<'a>(
+    cols: &'a [usize],
+    vals: &'a [f64],
+    negate: bool,
+) -> impl Iterator<Item = (usize, f64)> + 'a {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let col = *cols.get(next)?;
+        let mut sum = 0.0 + vals[next];
+        next += 1;
+        while cols.get(next) == Some(&col) {
+            sum += vals[next];
+            next += 1;
+        }
+        Some((col, if negate { 0.0 - sum } else { sum }))
+    })
+}
+
+/// The range of `col_indices` and `values` that holds the row between two consecutive
+/// `row_starts` of a validated batch, whose only possibly negative start is the first.
+fn term_range(bounds: &[i32]) -> Result<Range<usize>, SolverError> {
+    match (usize::try_from(bounds[0]), usize::try_from(bounds[1])) {
+        (Ok(start), Ok(end)) => Ok(start..end),
+        _ => Err(SolverError::InvalidRowBatch(
+            "row_starts has a negative entry".to_string(),
+        )),
+    }
+}
+
 /// The error for a `HiGHS` model status that the backend does not map to a typed variant.
 fn unexpected_status(name: &str) -> SolverError {
     SolverError::InternalError {
@@ -53,31 +123,50 @@ fn unexpected_status(name: &str) -> SolverError {
     }
 }
 
+fn no_model() -> SolverError {
+    SolverError::InternalError {
+        message: "no model loaded".to_string(),
+        error_code: None,
+    }
+}
+
 /// `HiGHS` solver implementation via the `highs` crate.
 ///
 /// Maintains internal buffers for zero-copy solution access through `SolutionView`.
 ///
-/// # Cost model
+/// # Resident model
 ///
-/// This backend keeps no resident `HiGHS` model: the `highs` crate consumes the model when it
-/// solves, so the `HiGHS` problem is rebuilt on every solve from a copy of the LP that the backend
-/// owns. It makes no warm-start claim and its patch methods are not patches of a resident model.
+/// The backend keeps one `HiGHS` instance for its whole life, so the model stays loaded between
+/// solves (`solver-contract.md` section 2).
 ///
-/// - `load_model` writes the LP into the backend's copy (bounds, objective, column domains and a
-///   row-wise copy of the matrix) and `add_rows` appends rows to it.
-/// - `set_row_bounds`, `set_col_bounds` and `add_rows` change that copy and take effect in the
-///   next `solve`; they do not patch a resident model.
-/// - A basis passed to `solve` is not used: the basis is ignored. `get_basis` returns a
-///   placeholder (every column `Lower`, every row `Basic`), not the basis of the last solve.
+/// - `load_model` passes the whole LP to the instance, which drops the basis of the previous
+///   model: one load per structural change, and the next `solve` starts cold.
+/// - `set_row_bounds`, `set_col_bounds` and `add_rows` are applied to the instance, and the next
+///   `solve` continues from the basis `HiGHS` kept. A `HiGHS` error of a patch is returned by the
+///   next `solve`.
+/// - A basis passed to `solve` is not used: the basis is ignored, and a `Some` still counts in
+///   [`SolverStatistics::basis_offered`]. `get_basis` returns a placeholder (every column `Lower`,
+///   every row `Basic`), not the basis of the last solve (ticket-072).
 /// - Duals follow the `SolverInterface` convention (ADR-002, see `SolutionView::dual`): `solve`
 ///   negates the `HiGHS` dual of every `>=` row, which the backend hands to `HiGHS` as
 ///   `-expr <= -rhs`. A model with a binary column is solved as a MILP and publishes zero duals.
 /// - A range row (two finite, different bounds) or a free row (no finite bound) is rejected with
 ///   [`SolverError::UnsupportedRow`] by `load_model` and `add_rows`, and by `solve` when
 ///   `set_row_bounds` turned a row into one.
+/// - A `HiGHS` error while `load_model` or `add_rows` changes the instance drops the loaded model:
+///   later calls return `no model loaded` until the next successful `load_model`.
 pub struct HighsSolver {
-    /// Column handles of the `HiGHS` problem being built (rebuilt on every solve)
-    columns: Vec<Col>,
+    /// The resident `HiGHS` instance; absent only after a panic inside `solve` consumed it
+    model: Option<ResidentModel>,
+
+    /// First `HiGHS` error of the patches since the last `solve`, which returns it
+    patch_error: Option<SolverError>,
+
+    /// `threads` of the profile last applied to the instance (0 is the `HiGHS` default)
+    applied_threads: u32,
+
+    /// Row bounds changed since `solve` last checked that no row is a range or free
+    bounds_dirty: bool,
 
     /// Aligned with the rows: a `>=` row is handed to `HiGHS` as `-expr <= -rhs`, so the
     /// `HiGHS` dual of that row has the opposite sign and is negated on extraction
@@ -95,8 +184,12 @@ pub struct HighsSolver {
     /// Loaded template (cached for constraint iteration)
     template_cache: Option<LpTemplateCache>,
 
-    /// Row-wise copy of the cached matrix (kept outside the cache so its capacity survives loads)
+    /// Row-wise copy of the loaded and appended rows, which gives the order of their terms (kept
+    /// outside the cache so its capacity survives loads)
     rows: RowStorage,
+
+    /// Buffers of the arrays handed to `HiGHS`
+    staging: Staging,
 
     /// Internal primal buffer (length: `num_cols`)
     primal_buffer: Vec<f64>,
@@ -123,16 +216,30 @@ pub struct HighsSolver {
     profile: HighsProfile,
 }
 
-/// Cached template data for building constraints.
+/// What `solve`, `set_row_bounds` and `add_rows` need of the loaded model besides the instance.
 struct LpTemplateCache {
+    /// Declared row bounds, as the callers set them
     row_lower: Vec<f64>,
     row_upper: Vec<f64>,
-    col_lower: Vec<f64>,
-    col_upper: Vec<f64>,
+
+    /// `0.0 + c` of every column, the form `HiGHS` gets
     objective: Vec<f64>,
-    col_domains: Vec<VariableDomain>,
-    num_cols: usize,
-    num_rows: usize,
+
+    has_binary: bool,
+}
+
+/// Grow-only buffers for the arrays handed to `HiGHS` (`memory.md` section 2): each operation
+/// clears and refills the ones it uses.
+#[derive(Default)]
+struct Staging {
+    row_lower: Vec<f64>,
+    row_upper: Vec<f64>,
+    starts: Vec<HighsInt>,
+    indices: Vec<HighsInt>,
+    values: Vec<f64>,
+    cursor: Vec<usize>,
+    integrality: Vec<HighsInt>,
+    set: Vec<HighsInt>,
 }
 
 impl HighsSolver {
@@ -143,13 +250,17 @@ impl HighsSolver {
     /// Returns an error if solver initialization fails (unlikely).
     pub fn new() -> Result<Self, SolverError> {
         Ok(Self {
-            columns: Vec::new(),
+            model: Some(ResidentModel::new()?),
+            patch_error: None,
+            applied_threads: 0,
+            bounds_dirty: false,
             row_dual_negated: Vec::new(),
             objective_order: Vec::new(),
             num_cols: 0,
             num_rows: 0,
             template_cache: None,
             rows: RowStorage::default(),
+            staging: Staging::default(),
             primal_buffer: Vec::new(),
             dual_buffer: Vec::new(),
             reduced_cost_buffer: Vec::new(),
@@ -161,92 +272,243 @@ impl HighsSolver {
         })
     }
 
-    /// Builds the `HiGHS` problem from the cached template and solves it.
-    ///
-    /// The problem reaches `HiGHS` in the form that produced the golden captures, because these
-    /// details change result bits (`performance.md` section 5):
+    /// Passes a validated template to the instance, in the form that produced the golden captures
+    /// (`performance.md` section 5):
     /// - the objective of a column is `0.0 + c`, so a `-0.0` becomes `0.0`;
     /// - the terms of a row on the same column are summed in storage order, starting at `0.0`;
-    /// - the upper bound of a `<=` or `==` row with right-hand side `u` is `-(0.0 - u)`, so a zero
-    ///   is `-0.0`;
-    /// - a `>=` row with right-hand side `l` is `-expr <= -l`, with coefficients `0.0 - m`;
-    /// - the published objective is summed in `objective_order`.
-    fn build_and_solve(&mut self, use_binary: bool) -> Result<(), SolverError> {
-        let cache = self
-            .template_cache
-            .as_ref()
-            .ok_or_else(|| SolverError::InternalError {
-                message: "no model loaded".to_string(),
+    /// - a row is presented as [`RowSense::presented_bounds`] says;
+    /// - the entries of a column are in row order.
+    fn pass_template(&mut self, template: LpTemplate) -> Result<(), SolverError> {
+        let model = self.model.as_mut().ok_or_else(no_model)?;
+        let LpTemplate {
+            num_cols,
+            num_rows,
+            col_starts,
+            row_indices,
+            values,
+            mut col_lower,
+            mut col_upper,
+            mut objective,
+            row_lower,
+            row_upper,
+            col_domains,
+            ..
+        } = template;
+
+        self.rows
+            .load_from_csc(num_rows, &col_starts, &row_indices, &values);
+
+        for cost in &mut objective {
+            // `-0.0 + 0.0` is `0.0`: the form of the objective in the golden captures
+            *cost += 0.0;
+        }
+
+        let has_binary = col_domains.contains(&VariableDomain::Binary);
+        let staging = &mut self.staging;
+        staging.integrality.clear();
+        if has_binary {
+            for (col, domain) in col_domains.iter().enumerate() {
+                let binary = *domain == VariableDomain::Binary;
+                if binary {
+                    col_lower[col] = 0.0;
+                    col_upper[col] = 1.0;
+                }
+                staging.integrality.push(HighsInt::from(binary));
+            }
+        }
+
+        // Rows, then a counting sort of their merged terms into columns: `cursor[col + 1]` counts
+        // the entries of `col`, and the prefix sums are the column starts.
+        staging.row_lower.clear();
+        staging.row_upper.clear();
+        staging.cursor.clear();
+        staging.cursor.resize(num_cols + 1, 0);
+        self.row_dual_negated.clear();
+        for (row, (&lower, &upper)) in row_lower.iter().zip(&row_upper).enumerate() {
+            let sense = classify_row(row, lower, upper)?;
+            let (presented_lower, presented_upper) = sense.presented_bounds();
+            staging.row_lower.push(presented_lower);
+            staging.row_upper.push(presented_upper);
+            self.row_dual_negated.push(sense.is_negated());
+            let (cols, vals) = self.rows.row(row);
+            for (col, _) in presented_terms(cols, vals, sense.is_negated()) {
+                staging.cursor[col + 1] += 1;
+            }
+        }
+        let mut total = 0;
+        staging.starts.clear();
+        for count in &mut staging.cursor {
+            total += *count;
+            *count = total;
+            staging.starts.push(to_int(total)?);
+        }
+
+        staging.indices.clear();
+        staging.indices.resize(total, 0);
+        staging.values.clear();
+        staging.values.resize(total, 0.0);
+        for (row, &negated) in self.row_dual_negated.iter().enumerate() {
+            let row_int = to_int(row)?;
+            let (cols, vals) = self.rows.row(row);
+            for (col, value) in presented_terms(cols, vals, negated) {
+                let position = staging.cursor[col];
+                staging.indices[position] = row_int;
+                staging.values[position] = value;
+                staging.cursor[col] = position + 1;
+            }
+        }
+
+        model.pass_lp(&ColumnWiseLp {
+            col_cost: &objective,
+            col_lower: &col_lower,
+            col_upper: &col_upper,
+            row_lower: &staging.row_lower,
+            row_upper: &staging.row_upper,
+            col_starts: &staging.starts,
+            row_indices: &staging.indices,
+            values: &staging.values,
+            integrality: has_binary.then_some(staging.integrality.as_slice()),
+        })?;
+
+        self.num_cols = num_cols;
+        self.num_rows = num_rows;
+        self.template_cache = Some(LpTemplateCache {
+            row_lower,
+            row_upper,
+            objective,
+            has_binary,
+        });
+        self.patch_error = None;
+        self.bounds_dirty = false;
+
+        self.primal_buffer.resize(self.num_cols, 0.0);
+        self.dual_buffer.resize(self.num_rows, 0.0);
+        self.reduced_cost_buffer.resize(self.num_cols, 0.0);
+        Ok(())
+    }
+
+    /// Appends the rows of a validated batch to the instance in one call.
+    fn append_batch(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
+        let model = self.model.as_mut().ok_or_else(no_model)?;
+        let first = self.num_rows;
+        let staging = &mut self.staging;
+        staging.row_lower.clear();
+        staging.row_upper.clear();
+        staging.starts.clear();
+        staging.indices.clear();
+        staging.values.clear();
+        for (i, bounds) in rows.row_starts.windows(2).enumerate() {
+            let terms = term_range(bounds)?;
+            self.rows
+                .append_row(&rows.col_indices[terms.clone()], &rows.values[terms]);
+            let sense = classify_row(first + i, rows.row_lower[i], rows.row_upper[i])?;
+            let (lower, upper) = sense.presented_bounds();
+            staging.row_lower.push(lower);
+            staging.row_upper.push(upper);
+            self.row_dual_negated.push(sense.is_negated());
+            staging.starts.push(to_int(staging.indices.len())?);
+            let (cols, vals) = self.rows.row(first + i);
+            for (col, value) in presented_terms(cols, vals, sense.is_negated()) {
+                staging.indices.push(to_int(col)?);
+                staging.values.push(value);
+            }
+        }
+        model.add_rows(
+            &staging.row_lower,
+            &staging.row_upper,
+            &staging.starts,
+            &staging.indices,
+            &staging.values,
+        )
+    }
+
+    fn patch_row_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError> {
+        let (Some(model), Some(cache)) = (self.model.as_mut(), self.template_cache.as_mut()) else {
+            return Ok(());
+        };
+        let staging = &mut self.staging;
+        staging.set.clear();
+        staging.row_lower.clear();
+        staging.row_upper.clear();
+        for (i, &idx) in indices.iter().enumerate() {
+            assert!(idx < self.num_rows, "row index out of range");
+            let (presented_lower, presented_upper) =
+                presented_bounds(self.row_dual_negated[idx], lower[i], upper[i]);
+            staging.set.push(to_int(idx)?);
+            staging.row_lower.push(presented_lower);
+            staging.row_upper.push(presented_upper);
+        }
+        model.change_rows_bounds(&staging.set, &staging.row_lower, &staging.row_upper)?;
+
+        for (i, &idx) in indices.iter().enumerate() {
+            cache.row_lower[idx] = lower[i];
+            cache.row_upper[idx] = upper[i];
+        }
+        self.bounds_dirty = true;
+        Ok(())
+    }
+
+    fn patch_col_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError> {
+        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
+            return Ok(());
+        };
+        let staging = &mut self.staging;
+        staging.set.clear();
+        for &idx in indices {
+            assert!(idx < self.num_cols, "column index out of range");
+            staging.set.push(to_int(idx)?);
+        }
+        model.change_cols_bounds(&staging.set, lower, upper)
+    }
+
+    /// Solves the resident model and fills the solution buffers.
+    fn run(&mut self) -> Result<(), SolverError> {
+        let Some(cache) = self.template_cache.as_ref() else {
+            return Err(no_model());
+        };
+        if self.model.is_none() {
+            return Err(no_model());
+        }
+        if let Some(error) = self.patch_error.take() {
+            return Err(error);
+        }
+        let threads =
+            HighsInt::try_from(self.profile.threads).map_err(|_| SolverError::InternalError {
+                message: format!(
+                    "threads {} does not fit the HiGHS int option",
+                    self.profile.threads
+                ),
                 error_code: None,
             })?;
-
-        // 0 is left unset so HiGHS keeps its automatic default.
-        let threads = match self.profile.threads {
-            0 => None,
-            count => Some(
-                i32::try_from(count).map_err(|_| SolverError::InternalError {
-                    message: format!("threads {count} does not fit the HiGHS int option"),
-                    error_code: None,
-                })?,
-            ),
-        };
+        if self.bounds_dirty {
+            for (row, (&lower, &upper)) in cache.row_lower.iter().zip(&cache.row_upper).enumerate()
+            {
+                classify_row(row, lower, upper)?;
+            }
+            self.bounds_dirty = false;
+        }
 
         let start = Instant::now();
 
-        let mut problem = RowProblem::new();
-        self.columns.clear();
-        for col in 0..cache.num_cols {
-            let is_binary = use_binary && cache.col_domains[col] == VariableDomain::Binary;
-            let (lower, upper) = if is_binary {
-                (0.0, 1.0)
-            } else {
-                (cache.col_lower[col], cache.col_upper[col])
-            };
-            self.columns.push(problem.add_column_with_integrality(
-                0.0 + cache.objective[col],
-                lower..upper,
-                is_binary,
-            ));
-        }
-
-        // Build rows from the row-wise copy of the matrix
-        self.row_dual_negated.clear();
-        for row in 0..cache.num_rows {
-            let sense = classify_row(row, cache.row_lower[row], cache.row_upper[row])?;
-            let negate = matches!(sense, RowSense::GreaterEqual(_));
-
-            let (cols, vals) = self.rows.row(row);
-            let columns = &self.columns;
-            let mut next = 0;
-            let terms = std::iter::from_fn(|| {
-                let col = *cols.get(next)?;
-                let mut sum = 0.0 + vals[next];
-                next += 1;
-                while cols.get(next) == Some(&col) {
-                    sum += vals[next];
-                    next += 1;
-                }
-                Some((columns[col], if negate { 0.0 - sum } else { sum }))
-            });
-
-            match sense {
-                RowSense::Equal(rhs) => {
-                    let value = -(0.0 - rhs);
-                    problem.add_row(value..=value, terms);
-                }
-                RowSense::LessEqual(rhs) => problem.add_row(..=-(0.0 - rhs), terms),
-                RowSense::GreaterEqual(rhs) => problem.add_row(..=-rhs, terms),
-            }
-            self.row_dual_negated.push(negate);
-        }
-
-        let mut model = problem.optimise(Sense::Minimise);
-        if let Some(threads) = threads {
-            model.set_option("threads", threads);
+        let mut model = self.model.take().ok_or_else(no_model)?;
+        if self.profile.threads != self.applied_threads {
+            model.set_threads(threads);
+            self.applied_threads = self.profile.threads;
         }
         let solved = model.solve();
 
         // The LP duals go straight into `dual_buffer`; a MILP publishes none.
+        let use_binary = cache.has_binary;
         let row_dual = (!use_binary).then_some(self.dual_buffer.as_mut_slice());
         let outcome = match solved.status() {
             HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
@@ -278,6 +540,7 @@ impl HighsSolver {
             }
             _ => Err(unexpected_status("Unknown")),
         };
+        self.model = Some(ResidentModel::from(solved));
 
         let elapsed = start.elapsed().as_secs_f64();
         self.last_solve_time = elapsed;
@@ -285,12 +548,12 @@ impl HighsSolver {
 
         outcome.inspect_err(|_| self.statistics.failure_count += 1)?;
 
-        debug_assert_eq!(self.objective_order.len(), cache.num_cols);
+        debug_assert_eq!(self.objective_order.len(), self.num_cols);
         self.last_objective = 0.0
             + self
                 .objective_order
                 .iter()
-                .map(|&col| (0.0 + cache.objective[col]) * self.primal_buffer[col])
+                .map(|&col| cache.objective[col] * self.primal_buffer[col])
                 .sum::<f64>();
 
         if use_binary {
@@ -318,8 +581,8 @@ impl SolverInterface for HighsSolver {
 
     fn apply_profile(&mut self, profile: &Self::Profile) {
         self.profile = *profile;
-        // Only `threads` reaches HiGHS (in `build_and_solve`, when non-zero). The
-        // other fields are stored but not applied: forwarding them would change
+        // Only `threads` reaches HiGHS (in `solve`, when it differs from the value last applied).
+        // The other fields are stored but not applied: forwarding them would change
         // results, and some do not match HiGHS's options (`presolve` is a string
         // option in HiGHS, and its `simplex_scale_strategy` codes differ from the
         // ones documented on `HighsProfile`).
@@ -336,24 +599,7 @@ impl SolverInterface for HighsSolver {
             classify_row(row, lower, upper)?;
         }
 
-        let LpTemplate {
-            num_cols,
-            num_rows,
-            col_starts,
-            row_indices,
-            values,
-            col_lower,
-            col_upper,
-            objective,
-            row_lower,
-            row_upper,
-            col_domains,
-            ..
-        } = template;
-
-        self.num_cols = num_cols;
-        self.num_rows = num_rows;
-
+        let num_cols = template.num_cols;
         // The order depends only on `num_cols`: the iteration order of an `FnvHashMap` created
         // with that capacity and given the keys `0..num_cols` in order. It is part of the result
         // contract (`performance.md` section 5), so it is not replaced by column order.
@@ -367,49 +613,40 @@ impl SolverInterface for HighsSolver {
             self.objective_order.extend(keys.keys().copied());
         }
 
-        self.rows
-            .load_from_csc(num_rows, &col_starts, &row_indices, &values);
-        self.template_cache = Some(LpTemplateCache {
-            row_lower,
-            row_upper,
-            col_lower,
-            col_upper,
-            objective,
-            col_domains,
-            num_cols,
-            num_rows,
-        });
-
-        // Resize buffers
-        self.primal_buffer.resize(self.num_cols, 0.0);
-        self.dual_buffer.resize(self.num_rows, 0.0);
-        self.reduced_cost_buffer.resize(self.num_cols, 0.0);
-        Ok(())
+        let outcome = self.pass_template(template);
+        if outcome.is_err() {
+            self.template_cache = None;
+        }
+        outcome
     }
 
     fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
         rows.validate(self.num_cols)
             .map_err(SolverError::InvalidRowBatch)?;
-        let cache = self
-            .template_cache
-            .as_mut()
-            .ok_or_else(|| SolverError::InternalError {
-                message: "no model loaded".to_string(),
-                error_code: None,
-            })?;
-        for (i, (&lower, &upper)) in rows.row_lower.iter().zip(&rows.row_upper).enumerate() {
-            classify_row(cache.num_rows + i, lower, upper)?;
+        let Some(cache) = self.template_cache.as_ref() else {
+            return Err(no_model());
+        };
+        if self.model.is_none() {
+            return Err(no_model());
+        }
+        for (i, (bounds, (&lower, &upper))) in rows
+            .row_starts
+            .windows(2)
+            .zip(rows.row_lower.iter().zip(&rows.row_upper))
+            .enumerate()
+        {
+            term_range(bounds)?;
+            classify_row(cache.row_lower.len() + i, lower, upper)?;
         }
 
-        cache.row_lower.extend_from_slice(&rows.row_lower);
-        cache.row_upper.extend_from_slice(&rows.row_upper);
-        for bounds in rows.row_starts.windows(2) {
-            let terms = bounds[0] as usize..bounds[1] as usize;
-            self.rows
-                .append_row(&rows.col_indices[terms.clone()], &rows.values[terms]);
+        if let Err(error) = self.append_batch(rows) {
+            self.template_cache = None;
+            return Err(error);
         }
-        cache.num_rows += rows.num_rows;
-
+        if let Some(cache) = self.template_cache.as_mut() {
+            cache.row_lower.extend_from_slice(&rows.row_lower);
+            cache.row_upper.extend_from_slice(&rows.row_upper);
+        }
         self.num_rows += rows.num_rows;
         self.dual_buffer.resize(self.num_rows, 0.0);
         Ok(())
@@ -419,12 +656,8 @@ impl SolverInterface for HighsSolver {
         assert_eq!(indices.len(), lower.len());
         assert_eq!(indices.len(), upper.len());
 
-        if let Some(cache) = &mut self.template_cache {
-            for (i, &idx) in indices.iter().enumerate() {
-                assert!(idx < cache.num_rows, "row index out of range");
-                cache.row_lower[idx] = lower[i];
-                cache.row_upper[idx] = upper[i];
-            }
+        if let Err(error) = self.patch_row_bounds(indices, lower, upper) {
+            self.patch_error.get_or_insert(error);
         }
     }
 
@@ -432,16 +665,13 @@ impl SolverInterface for HighsSolver {
         assert_eq!(indices.len(), lower.len());
         assert_eq!(indices.len(), upper.len());
 
-        if let Some(cache) = &mut self.template_cache {
-            for (i, &idx) in indices.iter().enumerate() {
-                assert!(idx < cache.num_cols, "column index out of range");
-                cache.col_lower[idx] = lower[i];
-                cache.col_upper[idx] = upper[i];
-            }
+        if let Err(error) = self.patch_col_bounds(indices, lower, upper) {
+            self.patch_error.get_or_insert(error);
         }
     }
 
-    /// Rebuilds the `HiGHS` problem from the backend's copy of the LP and solves it.
+    /// Solves the resident model, which continues from the basis `HiGHS` kept after the last solve
+    /// of the same loaded model.
     ///
     /// `basis` is not used: the basis is ignored. A `Some` still counts in
     /// [`SolverStatistics::basis_offered`].
@@ -452,13 +682,7 @@ impl SolverInterface for HighsSolver {
             self.statistics.basis_offered += 1;
         }
 
-        // Check if any variables are binary
-        let has_binary = self
-            .template_cache
-            .as_ref()
-            .is_some_and(|c| c.col_domains.contains(&VariableDomain::Binary));
-
-        self.build_and_solve(has_binary)?;
+        self.run()?;
 
         Ok(SolutionView {
             objective: self.last_objective,
@@ -473,8 +697,7 @@ impl SolverInterface for HighsSolver {
     fn get_basis(&mut self, out: &mut Basis) {
         out.resize(self.num_cols, self.num_rows);
 
-        // The backend keeps no resident model to read a basis from
-        // Fill with Lower status as placeholder
+        // Placeholder until the backend reads the basis from HiGHS (ticket-072)
         out.col_status.fill(BasisStatus::Lower);
         out.row_status.fill(BasisStatus::Basic);
     }
@@ -496,7 +719,10 @@ impl SolverInterface for HighsSolver {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use highs::{RowProblem, Sense};
+
     use super::*;
+    use crate::LpSolution;
 
     fn simple_bounded_lp() -> LpTemplate {
         // min x s.t. x >= 1, x <= 10
@@ -976,5 +1202,285 @@ mod tests {
 
         assert_eq!(basis.col_status.len(), 2);
         assert_eq!(basis.row_status.len(), 1);
+    }
+
+    const INF: f64 = f64::INFINITY;
+
+    /// Three columns (costs 1, 1, 2, bounds `[0, 10]`) whose matrix is given as `(row, col, value)`
+    /// triples. Each column keeps its triples in the order they appear, so a repeated `(row, col)`
+    /// is a repeated entry of the column.
+    fn mixed_lp(
+        triples: &[(usize, usize, f64)],
+        row_lower: Vec<f64>,
+        row_upper: Vec<f64>,
+    ) -> LpTemplate {
+        let num_cols = 3;
+        let mut col_starts = vec![0];
+        let mut row_indices = Vec::new();
+        let mut values = Vec::new();
+        for col in 0..num_cols {
+            for &(row, _, value) in triples.iter().filter(|triple| triple.1 == col) {
+                row_indices.push(i32::try_from(row).expect("row fits i32"));
+                values.push(value);
+            }
+            col_starts.push(i32::try_from(row_indices.len()).expect("nnz fits i32"));
+        }
+        LpTemplate {
+            num_cols,
+            num_rows: row_lower.len(),
+            num_nz: values.len(),
+            col_starts,
+            row_indices,
+            values,
+            col_lower: vec![0.0; num_cols],
+            col_upper: vec![10.0; num_cols],
+            objective: vec![1.0, 1.0, 2.0],
+            row_lower,
+            row_upper,
+            col_domains: vec![VariableDomain::Continuous; num_cols],
+        }
+    }
+
+    /// Row 0: `x0 + x1 + x2 >= 3`, row 1: `x0 - x2 <= 4`, row 2: `x1 + x2 == 3`. Rows 0 and 2 are
+    /// both binding at the optimum `(0, 3, 0)`, which is degenerate.
+    const BASE_TRIPLES: [(usize, usize, f64); 7] = [
+        (0, 0, 1.0),
+        (0, 1, 1.0),
+        (0, 2, 1.0),
+        (1, 0, 1.0),
+        (1, 2, -1.0),
+        (2, 1, 1.0),
+        (2, 2, 1.0),
+    ];
+
+    fn base_lp() -> LpTemplate {
+        mixed_lp(&BASE_TRIPLES, vec![3.0, -INF, 3.0], vec![INF, 4.0, 3.0])
+    }
+
+    /// Rows 3 to 5 on top of the base rows: `x0 + 0.75 x2 + 0.75 x2 >= 2` (columns out of order,
+    /// column 2 twice), `x1 <= 2` and `x0 + x1 <= 6`.
+    const BATCH_TRIPLES: [(usize, usize, f64); 6] = [
+        (3, 2, 0.75),
+        (3, 0, 1.0),
+        (3, 2, 0.75),
+        (4, 1, 1.0),
+        (5, 0, 1.0),
+        (5, 1, 1.0),
+    ];
+
+    fn base_batch() -> RowBatch {
+        RowBatch {
+            num_rows: 3,
+            row_starts: vec![0, 3, 4, 6],
+            col_indices: vec![2, 0, 2, 1, 0, 1],
+            values: vec![0.75, 1.0, 0.75, 1.0, 1.0, 1.0],
+            row_lower: vec![2.0, -INF, -INF],
+            row_upper: vec![INF, 2.0, 6.0],
+        }
+    }
+
+    fn base_lp_with_batch_rows() -> LpTemplate {
+        let triples: Vec<_> = BASE_TRIPLES.iter().chain(&BATCH_TRIPLES).copied().collect();
+        mixed_lp(
+            &triples,
+            vec![3.0, -INF, 3.0, 2.0, -INF, -INF],
+            vec![INF, 4.0, 3.0, INF, 2.0, 6.0],
+        )
+    }
+
+    /// `min -3 x - y` with `x` binary, `y` in `[0, 10]` and `2 x + y <= 4`: optimum `(1, 2)`.
+    fn mixed_integer_lp() -> LpTemplate {
+        LpTemplate {
+            num_cols: 2,
+            num_rows: 1,
+            num_nz: 2,
+            col_starts: vec![0, 1, 2],
+            row_indices: vec![0, 0],
+            values: vec![2.0, 1.0],
+            col_lower: vec![0.0, 0.0],
+            col_upper: vec![5.0, 10.0],
+            objective: vec![-3.0, -1.0],
+            row_lower: vec![-INF],
+            row_upper: vec![4.0],
+            col_domains: vec![VariableDomain::Binary, VariableDomain::Continuous],
+        }
+    }
+
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|value| value.to_bits()).collect()
+    }
+
+    fn assert_same_bits(got: &LpSolution, expected: &LpSolution) {
+        assert_eq!(got.objective.to_bits(), expected.objective.to_bits());
+        assert_eq!(bits(&got.primal), bits(&expected.primal));
+        assert_eq!(bits(&got.dual), bits(&expected.dual));
+        assert_eq!(bits(&got.reduced_costs), bits(&expected.reduced_costs));
+        assert_eq!(got.iterations, expected.iterations);
+    }
+
+    fn fresh_solve(template: LpTemplate) -> LpSolution {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(template).expect("valid template");
+        solver.solve(None).expect("should solve").to_owned()
+    }
+
+    #[test]
+    fn resident_patch_before_first_solve_matches_fresh_load() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        solver.set_col_bounds(&[2, 0], &[0.5, 0.25], &[6.0, 8.0]);
+        solver.set_row_bounds(&[2, 0, 1], &[4.0, 3.5, -INF], &[4.0, INF, 5.0]);
+        let patched = solver.solve(None).expect("should solve").to_owned();
+
+        let fresh = fresh_solve(LpTemplate {
+            col_lower: vec![0.25, 0.0, 0.5],
+            col_upper: vec![8.0, 10.0, 6.0],
+            row_lower: vec![3.5, -INF, 4.0],
+            row_upper: vec![INF, 5.0, 4.0],
+            ..base_lp()
+        });
+        assert_same_bits(&patched, &fresh);
+    }
+
+    #[test]
+    fn resident_load_after_history_matches_fresh_solver() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        solver.solve(None).expect("first solve");
+        solver.set_col_bounds(&[1], &[0.0], &[2.5]);
+        solver.set_row_bounds(&[0, 2], &[2.5, 3.0], &[INF, 3.0]);
+        solver.add_rows(&base_batch()).expect("valid batch");
+        solver.solve(None).expect("solve after the patches");
+
+        for template in [
+            two_var_lp(),
+            mixed_integer_lp(),
+            base_lp(),
+            base_lp_with_batch_rows(),
+        ] {
+            solver.load_model(template.clone()).expect("valid template");
+            let reloaded = solver.solve(None).expect("should solve").to_owned();
+            assert_same_bits(&reloaded, &fresh_solve(template));
+        }
+    }
+
+    #[test]
+    fn resident_add_rows_after_solve_keeps_fresh_objective() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        solver.solve(None).expect("first solve");
+        solver.add_rows(&base_batch()).expect("valid batch");
+        let appended = solver.solve(None).expect("solve after add_rows").objective;
+
+        let fresh = fresh_solve(base_lp_with_batch_rows()).objective;
+        // Same LP reached from a different starting basis: objective equal up to the solver's
+        // feasibility tolerance, scaled by the objective (`solver-contract.md` section 4).
+        assert!(
+            (appended - fresh).abs() <= 1e-9 * fresh.abs().max(1.0),
+            "objective {appended} differs from the fresh load {fresh}"
+        );
+    }
+
+    #[test]
+    fn stored_patch_failure_is_returned_by_the_next_solve() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        let before = solver.solve(None).expect("first solve").objective;
+
+        solver.set_col_bounds(&[1, 1], &[0.0, 0.0], &[5.0, 5.0]);
+        let error = solver
+            .solve(None)
+            .expect_err("HiGHS rejects a repeated column index");
+        assert!(
+            matches!(&error, SolverError::InternalError { message, .. } if message.contains("Highs_changeColsBoundsBySet")),
+            "expected InternalError naming Highs_changeColsBoundsBySet, got {error:?}"
+        );
+
+        let after = solver.solve(None).expect("the failure is reported once");
+        assert!((after.objective - before).abs() <= 1e-9 * before.abs().max(1.0));
+    }
+
+    #[test]
+    fn solver_moves_between_threads_and_keeps_solving() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        let first = solver.solve(None).expect("first solve").objective;
+
+        let (mut solver, second) = std::thread::spawn(move || {
+            solver.set_col_bounds(&[0], &[0.0], &[5.0]);
+            let objective = solver
+                .solve(None)
+                .expect("solve on another thread")
+                .objective;
+            (solver, objective)
+        })
+        .join()
+        .expect("the worker does not panic");
+        assert!((second - first).abs() <= 1e-9 * first.abs().max(1.0));
+
+        let third = solver.solve(None).expect("solve back on the first thread");
+        assert!((third.objective - first).abs() <= 1e-9 * first.abs().max(1.0));
+    }
+
+    #[test]
+    fn load_model_failure_in_highs_drops_the_loaded_model() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+
+        let mut broken = base_lp();
+        broken.col_lower[0] = f64::INFINITY;
+        let error = solver
+            .load_model(broken)
+            .expect_err("HiGHS rejects a column whose lower bound is +inf");
+        assert!(
+            matches!(&error, SolverError::InternalError { message, .. } if message.contains("Highs_passLp")),
+            "expected InternalError naming Highs_passLp, got {error:?}"
+        );
+
+        for error in [
+            solver.solve(None).map(|_| ()).expect_err("no model"),
+            solver.add_rows(&base_batch()).expect_err("no model"),
+        ] {
+            assert!(
+                matches!(&error, SolverError::InternalError { message, .. } if message == "no model loaded"),
+                "expected InternalError(no model loaded), got {error:?}"
+            );
+        }
+        solver
+            .load_model(base_lp())
+            .expect("a valid template loads again");
+        solver.solve(None).expect("and solves");
+    }
+
+    #[test]
+    fn set_row_bounds_with_flipped_sense_keeps_the_declared_dual_sign() {
+        // min -x - 2y with x, y in [0, 10], loaded as `x + y >= 1` and patched to `x + y <= 3`.
+        let loaded = LpTemplate {
+            objective: vec![-1.0, -2.0],
+            ..two_var_lp()
+        };
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(loaded.clone()).expect("valid template");
+        solver.solve(None).expect("first solve");
+        solver.set_row_bounds(&[0], &[-INF], &[3.0]);
+        let patched = solver.solve(None).expect("should solve").to_owned();
+
+        let fresh = fresh_solve(LpTemplate {
+            row_lower: vec![-INF],
+            row_upper: vec![3.0],
+            ..loaded
+        });
+        assert!((fresh.dual[0] + 2.0).abs() < 1e-9, "fixture is wrong");
+        for (got, expected) in [
+            (patched.objective, fresh.objective),
+            (patched.primal[0], fresh.primal[0]),
+            (patched.primal[1], fresh.primal[1]),
+            (patched.dual[0], fresh.dual[0]),
+        ] {
+            assert!(
+                (got - expected).abs() < 1e-9,
+                "got {got}, expected {expected}"
+            );
+        }
     }
 }

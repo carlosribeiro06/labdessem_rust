@@ -11,9 +11,13 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 28993, measured by ticket-051c
-/// (29023 by ticket-051b, 86956 by ticket-049a, 97906 by ticket-047, 103166 by ticket-045, 103177 by
-/// ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Heap blocks the whole run allocates, exactly, with no slack: 13720, measured by ticket-051d
+/// (28993 by ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by ticket-047, 103166 by
+/// ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Ticket-051d keeps one `HiGHS` instance resident and passes each loaded template to it as flat
+/// buffers, so `HighsSolver` no longer builds a `RowProblem` per solve; the 15273-block drop is the
+/// measured total of that change, not split between its parts. Of the 13720 blocks left, the dhat
+/// profile of this run attributes 55 to `HighsSolver` and 122 to `model_to_lp_template`.
 /// Ticket-051c reads the `HiGHS` solution into the backend buffers with `Highs_getSolution` and
 /// `Highs_getIntInfoValue` instead of `SolvedModel::get_solution` (four `Vec`) and
 /// `primal_solution_status` (one `CString`); the 30-block drop is those five blocks on each of the six
@@ -38,9 +42,10 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `compute_cmb_cmo_data` no longer builds an `Indexing`: the 11-block drop is that call, which
 /// allocates 11 blocks on this case (measured on its own).
 ///
-/// The ceiling is not zero because `HighsSolver` rebuilds the HiGHS problem on every `solve`
-/// (ticket-051b) and allocates while doing so (ticket-028, ADR-007). The labdessem kernels are pinned to zero
-/// elsewhere (ticket-025, ticket-037); this ceiling catches a regression anywhere else in the run.
+/// The ceiling is not zero because the simulation builds a `Model` and a template per stage and per
+/// iteration of the cuts loop, and the model builders and the network flow code allocate while doing
+/// so (ADR-007). The labdessem kernels are pinned to zero elsewhere (ticket-025, ticket-037); this
+/// ceiling catches a regression anywhere else in the run.
 ///
 /// Ratchet: a ticket that changes the count updates this constant in the same commit, to the value
 /// the failing check prints (`lower ALLOC_BLOCK_CEILING to <n>` when the count drops, the count and
@@ -52,7 +57,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// in other profiles, and the constant must not be set from one.
 ///
 /// Review trigger: ticket-056 replaces this ceiling with zero once the backend keeps a resident model.
-const ALLOC_BLOCK_CEILING: u64 = 28_993;
+const ALLOC_BLOCK_CEILING: u64 = 13_720;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {
