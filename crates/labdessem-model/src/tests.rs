@@ -4,9 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::variables::Variables;
+use labdessem_uc::UcRowKind;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Model, ModelError, SolveMode, VarRef, constraints, names, objective};
+use crate::{
+    BoundSide, Model, ModelError, RowFamily, RowLayout, RowRef, SolveMode, VarRef, constraints,
+    names, objective,
+};
 use labdessem_core::{
     entities::{
         HydroFphaSegment, HydroGroup, HydroInitialCondition, HydroPlant, HydroUnit,
@@ -2324,4 +2328,389 @@ fn objective_terms_name_the_variables_they_price() {
         .take(5)
         .collect();
     assert!(unpriced.is_empty(), "expected but not priced: {unpriced:?}");
+}
+
+/// Every row family the model builds, in the commitment mode that adds the UC rows: UCT and UCH on,
+/// one thermal unit that starts on and one that starts off with time left in the state, and max
+/// swallowing rows. `FlowCut` rows are added by the simulation and are checked there.
+fn model_with_every_row_family(fpha: bool) -> (System, Model) {
+    let mut system = rich_system(fpha);
+    system.thermal_unit_commitment_enabled = true;
+    system.hydro_unit_commitment_enabled = true;
+    let starts_on = &mut system.thermal_plants[0].units[0];
+    starts_on.min_up_time = 3;
+    starts_on.initial_condition.is_on = true;
+    starts_on.initial_condition.time_in_state = 1;
+    let starts_off = &mut system.thermal_plants[1].units[0];
+    starts_off.min_down_time = 2;
+    starts_off.initial_condition.is_on = false;
+    starts_off.initial_condition.time_in_state = 0;
+
+    let mut model = Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming);
+    let mut bounds = MaxSwallowingBounds::new(system.hydro_plants.len() * system.horizon.periods);
+    for plant_idx in 0..system.hydro_plants.len() {
+        for period in 0..system.horizon.periods {
+            bounds.set(plant_idx, period, 100.0);
+        }
+    }
+    model
+        .constraints
+        .extend_with_max_swallowing(&system, &model.indexing, &bounds)
+        .expect("every plant and period has a bound");
+    (system, model)
+}
+
+/// The independent oracle: the prefix of each row name and the family it belongs to.
+const ROW_NAME_PREFIXES: [(&str, RowFamily); 27] = [
+    ("demand_balance[", RowFamily::DemandBalance),
+    ("hydro_balance[", RowFamily::HydroBalance),
+    ("interchange_limit[", RowFamily::InterchangeLimit),
+    ("hydro_turbining_upper[", RowFamily::HydroTurbiningLimit),
+    ("hydro_turbining_lower[", RowFamily::HydroTurbiningLimit),
+    (
+        "hydro_spillage_nonnegative[",
+        RowFamily::HydroSpillageNonnegative,
+    ),
+    ("hydro_fpha[", RowFamily::HydroFpha),
+    (
+        "hydro_generation_turbining_coupling[",
+        RowFamily::HydroGenerationTurbiningCoupling,
+    ),
+    ("hydro_productivity[", RowFamily::HydroProductivity),
+    ("future_cost_cut[", RowFamily::FutureCostCut),
+    ("operational_limit_lower[", RowFamily::OperationalLimit),
+    ("operational_limit_upper[", RowFamily::OperationalLimit),
+    ("thermal_initial_on_fix[", RowFamily::ThermalInitialStateFix),
+    (
+        "thermal_initial_off_fix[",
+        RowFamily::ThermalInitialStateFix,
+    ),
+    ("thermal_min_up[", RowFamily::ThermalMinUp),
+    ("thermal_min_down[", RowFamily::ThermalMinDown),
+    ("thermal_transition[", RowFamily::ThermalTransition),
+    (
+        "thermal_startup_shutdown_exclusive[",
+        RowFamily::ThermalStartupShutdownExclusive,
+    ),
+    ("thermal_ramp_lower[", RowFamily::ThermalRamp),
+    ("thermal_ramp_upper[", RowFamily::ThermalRamp),
+    ("channeling_hydro_upper[", RowFamily::HydroChanneling),
+    ("channeling_hydro_lower[", RowFamily::HydroChanneling),
+    (
+        "__network_flow_cuts_marker__",
+        RowFamily::NetworkFlowCutsMarker,
+    ),
+    ("unit_commitment", RowFamily::UnitCommitmentMarker),
+    ("engmax[", RowFamily::MaxSwallowing),
+    ("flow_cut_upper[", RowFamily::FlowCut),
+    ("flow_cut_lower[", RowFamily::FlowCut),
+];
+
+#[test]
+fn row_families_match_name_prefixes() {
+    let mut covered = BTreeSet::new();
+    for fpha in [true, false] {
+        let (system, model) = model_with_every_row_family(fpha);
+        let rows = &model.constraints.linear_constraints;
+
+        let expected: Vec<RowFamily> = rows
+            .iter()
+            .map(|row| {
+                let mut matching = ROW_NAME_PREFIXES
+                    .iter()
+                    .filter(|(prefix, _)| row.name.starts_with(prefix));
+                let (_, family) = matching.next().expect("the row name has a listed prefix");
+                assert!(matching.next().is_none(), "{} has two prefixes", row.name);
+                *family
+            })
+            .collect();
+        for (row, family) in rows.iter().zip(&expected) {
+            assert_eq!(row.row.family(), *family, "{}", row.name);
+        }
+
+        let layout = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
+            .expect("the model as built has a row layout");
+        let mut previous_end = 0;
+        for family in RowFamily::ALL {
+            let positions: Vec<usize> = expected
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| **f == family)
+                .map(|(position, _)| position)
+                .collect();
+            let (Some(&first), Some(&last)) = (positions.first(), positions.last()) else {
+                assert_eq!(layout.range(family), 0..0, "{family:?} has no rows");
+                continue;
+            };
+            assert_eq!(last - first + 1, positions.len(), "{family:?} is split");
+            assert_eq!(layout.range(family), first..last + 1, "{family:?}");
+            assert!(first >= previous_end, "{family:?} is out of order");
+            previous_end = last + 1;
+            covered.insert(family);
+        }
+        assert_eq!(layout.num_rows(), rows.len());
+    }
+
+    let missing: Vec<RowFamily> = RowFamily::ALL
+        .into_iter()
+        .filter(|family| *family != RowFamily::FlowCut && !covered.contains(family))
+        .collect();
+    assert_eq!(missing, [] as [RowFamily; 0], "families the fixture lacks");
+}
+
+#[test]
+fn constraint_set_filters_return_the_rows_of_their_name_prefixes() {
+    type Filter = fn(&constraints::ConstraintSet) -> Vec<&constraints::LinearConstraint>;
+    let filters: [(&str, Filter, &[&str]); 14] = [
+        (
+            "demand_balance",
+            constraints::ConstraintSet::demand_balance,
+            &["demand_balance["],
+        ),
+        (
+            "channeling",
+            constraints::ConstraintSet::channeling,
+            &["channeling_"],
+        ),
+        (
+            "thermal_min_up_down",
+            constraints::ConstraintSet::thermal_min_up_down,
+            &["thermal_min_up[", "thermal_min_down[", "thermal_initial_"],
+        ),
+        (
+            "thermal_ramps",
+            constraints::ConstraintSet::thermal_ramps,
+            &[
+                "thermal_transition[",
+                "thermal_startup_shutdown_exclusive[",
+                "thermal_ramp_",
+            ],
+        ),
+        (
+            "hydro_balance",
+            constraints::ConstraintSet::hydro_balance,
+            &["hydro_balance["],
+        ),
+        (
+            "interchange_limits",
+            constraints::ConstraintSet::interchange_limits,
+            &["interchange_limit["],
+        ),
+        (
+            "hydro_turbining_limits",
+            constraints::ConstraintSet::hydro_turbining_limits,
+            &["hydro_turbining_"],
+        ),
+        (
+            "hydro_spillage_nonnegativity",
+            constraints::ConstraintSet::hydro_spillage_nonnegativity,
+            &["hydro_spillage_nonnegative["],
+        ),
+        (
+            "hydro_fpha",
+            constraints::ConstraintSet::hydro_fpha,
+            &["hydro_fpha["],
+        ),
+        (
+            "hydro_generation_turbining_coupling",
+            constraints::ConstraintSet::hydro_generation_turbining_coupling,
+            &["hydro_generation_turbining_coupling["],
+        ),
+        (
+            "hydro_productivity",
+            constraints::ConstraintSet::hydro_productivity,
+            &["hydro_productivity["],
+        ),
+        (
+            "future_cost",
+            constraints::ConstraintSet::future_cost,
+            &["future_cost_cut["],
+        ),
+        (
+            "operational_limits",
+            constraints::ConstraintSet::operational_limits,
+            &["operational_limit_"],
+        ),
+        (
+            "max_swallowing",
+            constraints::ConstraintSet::max_swallowing,
+            &["engmax["],
+        ),
+    ];
+
+    let mut non_empty = BTreeSet::new();
+    for fpha in [true, false] {
+        let (_, model) = model_with_every_row_family(fpha);
+        for (label, filter, prefixes) in &filters {
+            let expected: Vec<&str> = model
+                .constraints
+                .names()
+                .into_iter()
+                .filter(|name| prefixes.iter().any(|prefix| name.starts_with(prefix)))
+                .collect();
+            let actual: Vec<&str> = filter(&model.constraints)
+                .into_iter()
+                .map(|row| row.name.as_str())
+                .collect();
+            assert_eq!(actual, expected, "{label} with fpha {fpha}");
+            if !actual.is_empty() {
+                non_empty.insert(*label);
+            }
+        }
+    }
+    assert_eq!(non_empty.len(), filters.len(), "a filter saw no row");
+}
+
+fn side_label(side: BoundSide) -> &'static str {
+    match side {
+        BoundSide::Lower => "lower",
+        BoundSide::Upper => "upper",
+    }
+}
+
+/// The name a row must carry, spelled from its `RowRef` and the entities alone.
+fn name_of_row_ref(system: &System, model: &Model, row: RowRef) -> String {
+    let indexing = &model.indexing;
+    let hydro_plant =
+        |plant: u32| &system.hydro_plants[indexing.hydro_plant_entries[plant as usize].plant_idx];
+    let hydro_unit = |unit: u32| {
+        let entry = &indexing.hydro_unit_entries[unit as usize];
+        let plant = &system.hydro_plants[entry.plant_idx];
+        let group = &plant.groups[entry.group_idx];
+        format!(
+            "p={},g={},u={}",
+            plant.name, group.name, group.units[entry.unit_idx].name
+        )
+    };
+    let thermal_unit = |unit: usize| {
+        let entry = &indexing.thermal_unit_entries[unit];
+        let plant = &system.thermal_plants[entry.plant_idx];
+        format!("p={},u={}", plant.name, plant.units[entry.unit_idx].name)
+    };
+
+    match row {
+        RowRef::DemandBalance { submarket, period } => format!(
+            "demand_balance[submarket={},t={}]",
+            system.submarkets[submarket as usize].name,
+            period + 1
+        ),
+        RowRef::HydroBalance { plant, period } => {
+            format!(
+                "hydro_balance[p={},t={}]",
+                hydro_plant(plant).name,
+                period + 1
+            )
+        }
+        RowRef::InterchangeLimit { entry } => {
+            let entry = &indexing.interchange_entries[entry as usize];
+            format!(
+                "interchange_limit[from={},to={},t={}]",
+                system.submarkets[entry.from_submarket_idx].name,
+                system.submarkets[entry.to_submarket_idx].name,
+                entry.period + 1
+            )
+        }
+        RowRef::HydroTurbiningLimit { unit, period, side } => format!(
+            "hydro_turbining_{}[{},t={}]",
+            side_label(side),
+            hydro_unit(unit),
+            period + 1
+        ),
+        RowRef::HydroSpillageNonnegative { plant, period } => format!(
+            "hydro_spillage_nonnegative[p={},t={}]",
+            hydro_plant(plant).name,
+            period + 1
+        ),
+        RowRef::HydroFpha {
+            plant,
+            segment,
+            period,
+        } => format!(
+            "hydro_fpha[p={},seg={segment},t={}]",
+            hydro_plant(plant).name,
+            period + 1
+        ),
+        RowRef::HydroGenerationTurbiningCoupling { unit, period } => format!(
+            "hydro_generation_turbining_coupling[{},t={}]",
+            hydro_unit(unit),
+            period + 1
+        ),
+        RowRef::HydroProductivity { plant, period } => format!(
+            "hydro_productivity[p={},t={}]",
+            hydro_plant(plant).name,
+            period + 1
+        ),
+        RowRef::FutureCostCut { cut } => {
+            let stage = system
+                .future_cost_cuts
+                .iter()
+                .find(|candidate| candidate.cut_id == u64::from(cut))
+                .expect("the row names an existing cut")
+                .stage_id;
+            format!("future_cost_cut[stage={stage},cut={cut}]")
+        }
+        RowRef::OperationalLimit {
+            limit,
+            period,
+            side,
+        } => {
+            let limit = &system.operational_limits[limit as usize];
+            format!(
+                "operational_limit_{}[p={},var={},t={}]",
+                side_label(side),
+                limit.plant_name,
+                limit_label(limit.variable),
+                period + 1
+            )
+        }
+        RowRef::Uc(uc) => {
+            let (prefix, unit) = match uc.kind {
+                UcRowKind::ThermalInitialOnFix => {
+                    ("thermal_initial_on_fix", thermal_unit(uc.unit()))
+                }
+                UcRowKind::ThermalInitialOffFix => {
+                    ("thermal_initial_off_fix", thermal_unit(uc.unit()))
+                }
+                UcRowKind::ThermalMinUp => ("thermal_min_up", thermal_unit(uc.unit())),
+                UcRowKind::ThermalMinDown => ("thermal_min_down", thermal_unit(uc.unit())),
+                UcRowKind::ThermalTransition => ("thermal_transition", thermal_unit(uc.unit())),
+                UcRowKind::ThermalStartupShutdownExclusive => (
+                    "thermal_startup_shutdown_exclusive",
+                    thermal_unit(uc.unit()),
+                ),
+                UcRowKind::ThermalRampLower => ("thermal_ramp_lower", thermal_unit(uc.unit())),
+                UcRowKind::ThermalRampUpper => ("thermal_ramp_upper", thermal_unit(uc.unit())),
+                UcRowKind::HydroChannelingUpper => {
+                    ("channeling_hydro_upper", hydro_unit(uc.unit() as u32))
+                }
+                UcRowKind::HydroChannelingLower => {
+                    ("channeling_hydro_lower", hydro_unit(uc.unit() as u32))
+                }
+            };
+            format!("{prefix}[{unit},t={}]", uc.period() + 1)
+        }
+        RowRef::NetworkFlowCutsMarker => "__network_flow_cuts_marker__".to_string(),
+        RowRef::UnitCommitmentMarker => "unit_commitment".to_string(),
+        RowRef::MaxSwallowing { plant, period } => format!(
+            "engmax[p={},t={}]",
+            system.hydro_plants[plant as usize].name,
+            period + 1
+        ),
+        RowRef::FlowCut { .. } => unreachable!("the model crate builds no flow cut"),
+    }
+}
+
+#[test]
+fn row_refs_spell_the_names_of_their_rows() {
+    for fpha in [true, false] {
+        let (system, model) = model_with_every_row_family(fpha);
+        for row in &model.constraints.linear_constraints {
+            assert_eq!(
+                name_of_row_ref(&system, &model, row.row),
+                row.name,
+                "{:?}",
+                row.row
+            );
+        }
+    }
 }

@@ -4,6 +4,7 @@ use labdessem_core::system::System;
 
 use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
+use crate::row_layout::RowRef;
 
 use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term};
 
@@ -19,6 +20,10 @@ pub fn build_demand_balance_constraints(
             let submarket = &system.submarkets[submarket_idx];
 
             (0..horizon).map(move |period| LinearConstraint {
+                row: RowRef::DemandBalance {
+                    submarket: submarket_idx as u32,
+                    period: period as u32,
+                },
                 name: format!(
                     "demand_balance[submarket={},t={}]",
                     submarket.name,
@@ -49,6 +54,9 @@ pub fn build_interchange_limit_constraints(
             })?;
 
             Some(LinearConstraint {
+                row: RowRef::InterchangeLimit {
+                    entry: entry_idx as u32,
+                },
                 name: format!(
                     "interchange_limit[from={},to={},t={}]",
                     from.name,

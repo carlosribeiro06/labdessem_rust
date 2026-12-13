@@ -9,6 +9,7 @@ use labdessem_core::system::System;
 use crate::ModelError;
 use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
+use crate::row_layout::{BoundSide, RowRef};
 use crate::variables::Variables;
 
 use super::{ConstraintSense, LinearConstraint, display_period, term, uc_constraint_to_linear};
@@ -115,6 +116,10 @@ pub fn build_hydro_balance_constraints(
                 }
 
                 LinearConstraint {
+                    row: RowRef::HydroBalance {
+                        plant: plant_entry_idx as u32,
+                        period: period as u32,
+                    },
                     name: format!(
                         "hydro_balance[p={},t={}]",
                         plant.name,
@@ -146,6 +151,11 @@ pub fn build_hydro_turbining_limit_constraints(
             let turbining = VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period);
 
             constraints.push(LinearConstraint {
+                row: RowRef::HydroTurbiningLimit {
+                    unit: entry_idx as u32,
+                    period: period as u32,
+                    side: BoundSide::Upper,
+                },
                 name: format!(
                     "hydro_turbining_upper[p={},g={},u={},t={}]",
                     plant.name,
@@ -159,6 +169,11 @@ pub fn build_hydro_turbining_limit_constraints(
             });
 
             constraints.push(LinearConstraint {
+                row: RowRef::HydroTurbiningLimit {
+                    unit: entry_idx as u32,
+                    period: period as u32,
+                    side: BoundSide::Lower,
+                },
                 name: format!(
                     "hydro_turbining_lower[p={},g={},u={},t={}]",
                     plant.name,
@@ -190,6 +205,10 @@ pub fn build_hydro_spillage_nonnegativity_constraints(
         .flat_map(|(entry_idx, entry)| {
             let plant = &system.hydro_plants[entry.plant_idx];
             (0..horizon).map(move |period| LinearConstraint {
+                row: RowRef::HydroSpillageNonnegative {
+                    plant: entry_idx as u32,
+                    period: period as u32,
+                },
                 name: format!(
                     "hydro_spillage_nonnegative[p={},t={}]",
                     plant.name,
@@ -272,6 +291,11 @@ pub fn build_hydro_fpha_constraints(system: &System, indexing: &Indexing) -> Vec
                     ));
 
                     LinearConstraint {
+                        row: RowRef::HydroFpha {
+                            plant: plant_entry_idx as u32,
+                            segment: segment.segment as u32,
+                            period: period as u32,
+                        },
                         name: format!(
                             "hydro_fpha[p={},seg={},t={}]",
                             plant.name,
@@ -318,6 +342,10 @@ pub fn build_hydro_generation_turbining_coupling_constraints(
             let generation = VarRef::new(VarFamily::HydroGeneration, entry_idx * horizon + period);
             let turbining = VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period);
             constraints.push(LinearConstraint {
+                row: RowRef::HydroGenerationTurbiningCoupling {
+                    unit: entry_idx as u32,
+                    period: period as u32,
+                },
                 name: format!(
                     "hydro_generation_turbining_coupling[p={},g={},u={},t={}]",
                     plant.name,
@@ -346,7 +374,8 @@ pub fn build_hydro_productivity_constraints(
     indexing
         .hydro_plant_entries
         .iter()
-        .flat_map(|entry| {
+        .enumerate()
+        .flat_map(|(plant_entry_idx, entry)| {
             let plant = &system.hydro_plants[entry.plant_idx];
             let productivity_per_hm3 = plant.specific_productivity_mw_per_m3s / flow_conversion;
 
@@ -373,6 +402,10 @@ pub fn build_hydro_productivity_constraints(
                 }
 
                 LinearConstraint {
+                    row: RowRef::HydroProductivity {
+                        plant: plant_entry_idx as u32,
+                        period: period as u32,
+                    },
                     name: format!(
                         "hydro_productivity[p={},t={}]",
                         plant.name,
@@ -458,6 +491,10 @@ pub fn build_max_swallowing_constraints(
                         period,
                     })?;
             constraints.push(LinearConstraint {
+                row: RowRef::MaxSwallowing {
+                    plant: plant_idx as u32,
+                    period: period as u32,
+                },
                 name: format!("engmax[p={},t={}]", plant.name, display_period(period)),
                 terms: entry_indices
                     .iter()

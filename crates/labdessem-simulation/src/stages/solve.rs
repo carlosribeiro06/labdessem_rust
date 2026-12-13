@@ -542,6 +542,10 @@ mod tests {
             .constraints
             .linear_constraints
             .push(LinearConstraint {
+                row: labdessem_model::RowRef::MaxSwallowing {
+                    plant: 0,
+                    period: 0,
+                },
                 name: "engmax[p=UHE-1,t=1]".into(),
                 terms: vec![LinearTerm {
                     var,

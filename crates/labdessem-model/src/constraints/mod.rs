@@ -14,6 +14,7 @@ mod thermal;
 mod types;
 
 use crate::layout::{VarFamily, VarRef};
+use crate::row_layout::RowRef;
 
 pub use constraint_set::ConstraintSet;
 pub use demand::{build_demand_balance_constraints, build_interchange_limit_constraints};
@@ -49,6 +50,7 @@ pub(crate) fn uc_constraint_to_linear(uc: labdessem_uc::UcConstraint) -> LinearC
         labdessem_uc::ConstraintSense::Equal => ConstraintSense::Equal,
     };
     LinearConstraint {
+        row: RowRef::Uc(uc.row),
         name: uc.name,
         terms: uc
             .terms

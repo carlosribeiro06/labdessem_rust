@@ -7,6 +7,7 @@ use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, S
 
 use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
+use crate::row_layout::{BoundSide, RowRef};
 use crate::variables::Variables;
 
 use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term};
@@ -51,7 +52,15 @@ pub fn build_future_cost_constraints(
                 terms.push(term(final_volume, -coefficient));
             }
 
+            debug_assert!(
+                u32::try_from(cut.cut_id).is_ok(),
+                "cut_id {} exceeds u32",
+                cut.cut_id
+            );
             LinearConstraint {
+                row: RowRef::FutureCostCut {
+                    cut: cut.cut_id as u32,
+                },
                 name: format!("future_cost_cut[stage={},cut={}]", cut.stage_id, cut.cut_id),
                 terms,
                 sense: ConstraintSense::GreaterOrEqual,
@@ -69,13 +78,18 @@ pub fn build_operational_limit_constraints(
     let horizon = system.horizon.periods;
     let mut constraints = Vec::new();
 
-    for limit in &system.operational_limits {
+    for (limit_idx, limit) in system.operational_limits.iter().enumerate() {
         for period in (limit.start_period - 1)..limit.end_period {
             let terms = operational_limit_terms(system, indexing, limit, period, horizon);
 
             if let Some(lower_bound) = limit.lower_bound {
                 let rhs = operational_limit_rhs(system, limit, lower_bound);
                 constraints.push(LinearConstraint {
+                    row: RowRef::OperationalLimit {
+                        limit: limit_idx as u32,
+                        period: period as u32,
+                        side: BoundSide::Lower,
+                    },
                     name: format!(
                         "operational_limit_lower[p={},var={},t={}]",
                         limit.plant_name,
@@ -91,6 +105,11 @@ pub fn build_operational_limit_constraints(
             if let Some(upper_bound) = limit.upper_bound {
                 let rhs = operational_limit_rhs(system, limit, upper_bound);
                 constraints.push(LinearConstraint {
+                    row: RowRef::OperationalLimit {
+                        limit: limit_idx as u32,
+                        period: period as u32,
+                        side: BoundSide::Upper,
+                    },
                     name: format!(
                         "operational_limit_upper[p={},var={},t={}]",
                         limit.plant_name,

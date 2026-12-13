@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use labdessem_core::ids::SubmarketId;
 use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, System};
 use labdessem_model::{
-    Model, VarFamily, VarRef,
+    BoundSide, Model, RowRef, VarFamily, VarRef,
     constraints::{ConstraintSense, LinearConstraint, LinearTerm},
     objective::ObjectiveTerm,
     variables::{Variable, VariableDomain, Variables},
@@ -168,6 +168,11 @@ pub(crate) fn add_flow_cuts(
 
         let upper_row_idx = model.constraints.linear_constraints.len() - start_row;
         model.constraints.linear_constraints.push(LinearConstraint {
+            row: RowRef::FlowCut {
+                branch: cut_key.branch_idx as u32,
+                period: cut_key.period as u32,
+                side: BoundSide::Upper,
+            },
             name: format!(
                 "flow_cut_upper[branch={},t={}]",
                 branch.name,
@@ -180,6 +185,11 @@ pub(crate) fn add_flow_cuts(
 
         let lower_row_idx = model.constraints.linear_constraints.len() - start_row;
         model.constraints.linear_constraints.push(LinearConstraint {
+            row: RowRef::FlowCut {
+                branch: cut_key.branch_idx as u32,
+                period: cut_key.period as u32,
+                side: BoundSide::Lower,
+            },
             name: format!(
                 "flow_cut_lower[branch={},t={}]",
                 branch.name,
@@ -510,7 +520,7 @@ mod tests {
         AddedFlowCutLineResult, FlowViolation, LineFlowResult, OperationalLimitInfeasibilityRecord,
     };
     use crate::workflow::IterationStage;
-    use labdessem_core::entities::{PumpingPlant, RenewablePlant};
+    use labdessem_core::entities::{MaxSwallowingBounds, PumpingPlant, RenewablePlant};
     use labdessem_core::ids::{
         BranchId, HydroPlantId, PumpingPlantId, RenewablePlantId, ThermalPlantId,
     };
@@ -520,7 +530,9 @@ mod tests {
     use labdessem_core::test_support::minimal_system_with_hydro;
     use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
     use labdessem_io::read_study_from_path;
-    use labdessem_model::{Model, SolveMode, VarFamily, VarRef, names};
+    use labdessem_model::{
+        BoundSide, Model, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, VarRef, names,
+    };
     use labdessem_network::constraints::{
         FlowCutInput, GeneratorEntry, PumpingEntry, build_flow_cut_terms,
     };
@@ -927,6 +939,60 @@ mod tests {
                 assert_eq!(generation, flow_terms.as_slice());
             }
         }
+    }
+
+    #[test]
+    fn flow_cut_rows_form_ordered_pairs() {
+        let system = case_24_barras();
+        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let cut_keys = BTreeSet::from([key(1, 2), key(0, 0), key(0, 3)]);
+        let mut bounds =
+            MaxSwallowingBounds::new(system.hydro_plants.len() * system.horizon.periods);
+        for plant_idx in 0..system.hydro_plants.len() {
+            for period in 0..system.horizon.periods {
+                bounds.set(plant_idx, period, 100.0);
+            }
+        }
+        model
+            .constraints
+            .extend_with_max_swallowing(&system, &model.indexing, &bounds)
+            .expect("every plant and period has a bound");
+        let rows_before = model.constraints.linear_constraints.len();
+
+        add_flow_cuts(&mut model, &system, &cut_keys, &dc_network, true);
+
+        let layout = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
+            .expect("the flow cuts follow the ordered set");
+        let swallowing = layout.range(RowFamily::MaxSwallowing);
+        assert!(!swallowing.is_empty());
+        assert_eq!(swallowing.end, rows_before);
+        let mut previous_end = 0;
+        for family in RowFamily::ALL {
+            let range = layout.range(family);
+            if !range.is_empty() {
+                assert!(range.start >= previous_end, "{family:?} is out of order");
+                previous_end = range.end;
+            }
+        }
+        assert_eq!(
+            layout.range(RowFamily::FlowCut),
+            rows_before..rows_before + 6
+        );
+        assert_eq!(layout.num_rows(), rows_before + 6);
+        let expected = [(0, 0), (0, 0), (0, 3), (0, 3), (1, 2), (1, 2)]
+            .into_iter()
+            .zip([BoundSide::Upper, BoundSide::Lower].into_iter().cycle())
+            .map(|((branch, period), side)| RowRef::FlowCut {
+                branch,
+                period,
+                side,
+            });
+        let actual = model.constraints.linear_constraints[rows_before..]
+            .iter()
+            .map(|row| row.row);
+        assert_eq!(actual.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
     }
 
     /// The pre-ticket path: terms keyed by the variable name, with the name built from the plant,
