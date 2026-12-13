@@ -16,7 +16,7 @@ use labdessem_core::system::{
     Submarket, System,
 };
 use labdessem_model::SolveMode;
-use labdessem_network::{DcNetworkModel, FlowCutKey};
+use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
 use labdessem_solver::{HighsSolver, SolverError, SolverInterface};
 
 use crate::error::SimulationError;
@@ -538,6 +538,7 @@ fn relaxed_solve_stage_recalculates_once_on_returned_solution() {
     let mut system = max_swallowing_network_fixture(LineLimit::NonBinding);
     system.operational_limits = vec![infeasible_thermal_floor()];
     let dc_network = DcNetworkModel::from_system(&system).expect("fixture network is valid");
+    let mut flow_buffers = FlowBuffers::new(&system, &dc_network);
     let cuts = BTreeSet::<FlowCutKey>::new();
     let mut state = MaxSwallowingState::new(&system).expect("fixture has full Hef.m");
     let mut steps = Vec::new();
@@ -557,6 +558,7 @@ fn relaxed_solve_stage_recalculates_once_on_returned_solution() {
         &mut steps,
         &mut network_infeasibilities,
         &mut operational_limit_infeasibilities,
+        &mut flow_buffers,
         &mut solver,
     )
     .expect("the slack re-solve makes the stage feasible");
@@ -678,6 +680,7 @@ fn run_stage(system: &System, network: bool, max_swallowing: bool) -> StageRun {
 
     let result = if network {
         let dc_network = DcNetworkModel::from_system(system).expect("fixture network is valid");
+        let mut flow_buffers = FlowBuffers::new(system, &dc_network);
         solve_stage(
             system,
             &dc_network,
@@ -690,6 +693,7 @@ fn run_stage(system: &System, network: bool, max_swallowing: bool) -> StageRun {
             &mut steps,
             &mut network_infeasibilities,
             &mut operational_limit_infeasibilities,
+            &mut flow_buffers,
             &mut solver,
         )
         .map(|_| ())

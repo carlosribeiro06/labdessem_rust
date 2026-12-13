@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 
 use labdessem_core::ids::{BranchId, BusId};
+use labdessem_core::system::System;
+
+use crate::topology::model::DcNetworkModel;
 
 /// Maps flow cut keys to their constraint row indices in the LP model.
 ///
@@ -13,9 +16,34 @@ pub struct FlowCutMapping {
     pub indices: HashMap<(usize, usize), (usize, usize)>,
 }
 
+/// Caller-owned buffers for the flow computation, built once per run and reused on every call.
+///
+/// Both vectors are period-major: `injections[p * B + bus_pos]` holds the net injection at the
+/// non-slack bus `bus_pos` in period `p`, and `flows[p * L + branch_idx]` the flow of the branch at
+/// `system.branches[branch_idx]`, with `T` periods, `B` non-slack buses and `L` branches. The
+/// capacity reserved by [`FlowBuffers::new`] is `8 * T * (B + L)` bytes.
+#[derive(Debug, Clone)]
+pub struct FlowBuffers {
+    pub(crate) injections: Vec<f64>,
+    pub(crate) flows: Vec<f64>,
+}
+
+impl FlowBuffers {
+    /// Reserve room for the injections (`T * B`) and the flows (`T * L`) of `system`.
+    pub fn new(system: &System, dc_network: &DcNetworkModel) -> Self {
+        let periods = system.horizon.periods;
+        Self {
+            injections: Vec::with_capacity(periods * dc_network.bus_count()),
+            flows: Vec::with_capacity(periods * system.branches.len()),
+        }
+    }
+}
+
 /// Represents a flow constraint violation on a branch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowViolation {
+    /// Position of the branch in `system.branches`.
+    pub branch_idx: usize,
     pub branch_id: BranchId,
     pub branch_name: String,
     pub period: usize,

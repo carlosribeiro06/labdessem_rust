@@ -5,7 +5,9 @@ use std::num::NonZeroU32;
 
 use labdessem_core::system::System;
 use labdessem_model::SolveMode;
-use labdessem_network::{DcNetworkModel, FlowCutKey, all_flow_constraints, compute_line_flows};
+use labdessem_network::{
+    DcNetworkModel, FlowBuffers, FlowCutKey, all_flow_constraints, compute_line_flows,
+};
 use labdessem_solver::{HighsProfile, HighsSolver, SolverInterface};
 
 use crate::error::SimulationError;
@@ -101,6 +103,7 @@ fn run_iterative_simulation_strategy(
     }
 
     let dc_network = DcNetworkModel::from_system(system)?;
+    let mut flow_buffers = FlowBuffers::new(system, &dc_network);
     let mut accumulated_cuts = BTreeSet::<FlowCutKey>::new();
     let mut steps = Vec::new();
     let mut network_infeasibilities = Vec::new();
@@ -114,6 +117,7 @@ fn run_iterative_simulation_strategy(
         &mut steps,
         &mut network_infeasibilities,
         &mut operational_limit_infeasibilities,
+        &mut flow_buffers,
         solver,
     )?;
 
@@ -129,6 +133,7 @@ fn run_iterative_simulation_strategy(
         &mut steps,
         &mut network_infeasibilities,
         &mut operational_limit_infeasibilities,
+        &mut flow_buffers,
         solver,
     )?;
 
@@ -146,6 +151,7 @@ fn run_iterative_simulation_strategy(
             &mut steps,
             &mut network_infeasibilities,
             &mut operational_limit_infeasibilities,
+            &mut flow_buffers,
             solver,
         )?
         .0;
@@ -193,6 +199,7 @@ fn run_iterative_simulation_strategy(
             &mut steps,
             &mut network_infeasibilities,
             &mut operational_limit_infeasibilities,
+            &mut flow_buffers,
             solver,
         )?;
 
@@ -229,6 +236,7 @@ fn run_iterative_simulation_strategy(
         &mut steps,
         &mut network_infeasibilities,
         &mut operational_limit_infeasibilities,
+        &mut flow_buffers,
         solver,
     )?
     .0;
@@ -271,6 +279,7 @@ fn run_single_milp_simulation(
 
     if network_enabled {
         let dc_network = DcNetworkModel::from_system(system)?;
+        let mut flow_buffers = FlowBuffers::new(system, &dc_network);
         let accumulated_cuts = all_flow_constraints(system);
         let (milp_summary, final_violations, _) = solve_stage(
             system,
@@ -284,6 +293,7 @@ fn run_single_milp_simulation(
             &mut steps,
             &mut network_infeasibilities,
             &mut operational_limit_infeasibilities,
+            &mut flow_buffers,
             solver,
         )?;
 
@@ -299,6 +309,7 @@ fn run_single_milp_simulation(
             &mut steps,
             &mut network_infeasibilities,
             &mut operational_limit_infeasibilities,
+            &mut flow_buffers,
             solver,
         )?
         .0;

@@ -8,7 +8,7 @@ use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::system::System;
 use labdessem_model::indexing::{ColumnOffsets, Indexing};
 use labdessem_model::{Model, SolveMode};
-use labdessem_network::{DcNetworkModel, FlowCutKey, detect_flow_violations};
+use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, detect_flow_violations};
 use labdessem_solver::{
     HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
 };
@@ -160,6 +160,7 @@ fn diagnose_max_swallowing_infeasibility(
 }
 
 /// Run LP cut loop until no violations or stalled.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_lp_cut_loop(
     system: &System,
     dc_network: &DcNetworkModel,
@@ -168,6 +169,7 @@ pub(crate) fn run_lp_cut_loop(
     steps: &mut Vec<IterationReport>,
     network_infeasibilities: &mut Vec<NetworkInfeasibilityRecord>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
+    flow_buffers: &mut FlowBuffers,
     solver: &mut HighsSolver,
 ) -> Result<(), SimulationError> {
     let mut iteration = 1usize;
@@ -184,6 +186,7 @@ pub(crate) fn run_lp_cut_loop(
             steps,
             network_infeasibilities,
             operational_limit_infeasibilities,
+            flow_buffers,
             solver,
         )?;
 
@@ -221,6 +224,7 @@ pub(crate) fn solve_stage(
     steps: &mut Vec<IterationReport>,
     network_infeasibilities: &mut Vec<NetworkInfeasibilityRecord>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
+    flow_buffers: &mut FlowBuffers,
     solver: &mut HighsSolver,
 ) -> Result<(LpSolution, Vec<FlowViolation>, bool), SimulationError> {
     let stage_started_at = Instant::now();
@@ -327,7 +331,15 @@ pub(crate) fn solve_stage(
     if let Some(state) = max_swallowing {
         state.after_solve(system, &indexing, stage, iteration, solve_mode, &summary);
     }
-    let violations = detect_flow_violations(system, dc_network, &summary.primal, &col_offsets);
+    let mut violations = Vec::new();
+    detect_flow_violations(
+        system,
+        dc_network,
+        &summary.primal,
+        &col_offsets,
+        flow_buffers,
+        &mut violations,
+    );
 
     println!(
         "{} #{:02} concluido | objective = {:.4} | flow violations = {} | solve time = {:.3} s",
@@ -516,7 +528,7 @@ mod tests {
     use labdessem_core::test_support::{minimal_bus, minimal_system_with_hydro};
     use labdessem_model::indexing::Indexing;
     use labdessem_model::{ModelError, SolveMode};
-    use labdessem_network::{DcNetworkModel, FlowCutKey};
+    use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
     use labdessem_solver::HighsSolver;
     use std::collections::BTreeSet;
 
@@ -788,6 +800,7 @@ mod tests {
     fn slack_columns_lp_mode_reports_flow_slack() {
         let system = with_forced_line_overload(uc_system());
         let dc_network = DcNetworkModel::from_system(&system).expect("BUS-2 is the reference");
+        let mut flow_buffers = FlowBuffers::new(&system, &dc_network);
         let mut steps = Vec::new();
         let mut network_records = Vec::new();
         let mut limit_records = Vec::new();
@@ -805,6 +818,7 @@ mod tests {
             &mut steps,
             &mut network_records,
             &mut limit_records,
+            &mut flow_buffers,
             &mut solver,
         )
         .expect("the slack re-solve makes the stage feasible");
@@ -828,6 +842,7 @@ mod tests {
             .operational_limits
             .push(term_1_generation_limit(Some(10_000.0), Some(20_000.0)));
         let dc_network = DcNetworkModel::from_system(&system).expect("BUS-2 is the reference");
+        let mut flow_buffers = FlowBuffers::new(&system, &dc_network);
         let mut steps = Vec::new();
         let mut network_records = Vec::new();
         let mut limit_records = Vec::new();
@@ -845,6 +860,7 @@ mod tests {
             &mut steps,
             &mut network_records,
             &mut limit_records,
+            &mut flow_buffers,
             &mut solver,
         )
         .expect("the slack re-solve makes the stage feasible");

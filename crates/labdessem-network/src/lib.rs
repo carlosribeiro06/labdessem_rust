@@ -25,6 +25,6 @@ pub use topology::{
     build_branch_susceptance_diag, build_reduced_incidence, build_reduced_susceptance, compute_ptdf,
 };
 pub use types::{
-    AddedFlowCutLineResult, ConstraintSense, FlowCutMapping, FlowViolation, LineFlowResult,
-    NetworkConstraint, NetworkTerm,
+    AddedFlowCutLineResult, ConstraintSense, FlowBuffers, FlowCutMapping, FlowViolation,
+    LineFlowResult, NetworkConstraint, NetworkTerm,
 };

@@ -86,6 +86,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now it returns `Vec<f64>` with `1 / x` of each branch, in branch order, and `compute_ptdf` scales the incidence rows by it instead of multiplying by a diagonal matrix
   - No run changes (golden comparison without recapture)
   - To migrate, read `diagonal[k]` instead of `matrix[k][k]`
+- **BREAKING**: `detect_flow_violations` computes the flows in caller-owned buffers
+  - Before: `detect_flow_violations(system, dc_network, primal_values, col_offsets)` returned a new `Vec<FlowViolation>` and built three `String`s for every branch and period on the way
+  - Now: `detect_flow_violations(system, dc_network, primal_values, col_offsets, buffers, out)` clears `out` and writes the violations into it, keeping injections and flows in a `FlowBuffers` built once with `FlowBuffers::new(system, dc_network)`; `FlowViolation` has a new field `branch_idx`, the position of the branch in `system.branches`
+  - No run changes (golden comparison without recapture); `compute_line_flows` keeps its signature
+  - To migrate, create one `FlowBuffers` and one output `Vec` per run, pass them on every call, and set `branch_idx` where a `FlowViolation` is built
 
 ## [0.13.0] - 2026-11-27
 
