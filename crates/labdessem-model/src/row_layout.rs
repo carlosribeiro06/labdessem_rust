@@ -199,9 +199,9 @@ impl RowLayout {
     /// with [`ModelError::RowLayoutMismatch`] (the row is its index in `constraints`) when
     /// - the k-th `DemandBalance` row is not `{ submarket: k / horizon, period: k % horizon }`, or
     ///   the same for `HydroBalance` with `plant`;
-    /// - the `FlowCut` rows are not pairs (`Upper`, `Lower`) of one (branch, period) in strictly
-    ///   increasing (branch, period) order, which holds while each solve of the flow-cut loop
-    ///   rebuilds the model from an ordered set of cuts.
+    /// - the `FlowCut` rows are not pairs (`Upper`, `Lower`) of one (branch, period). The order of
+    ///   the pairs is free, because the flow-cut loop appends cuts in the order of its iterations
+    ///   (ticket-053); the uniqueness of the keys is checked where the duals are read by key.
     pub fn from_constraints(
         constraints: &ConstraintSet,
         horizon: usize,
@@ -234,9 +234,8 @@ impl RowLayout {
                     let key = (branch, period);
                     match (k % 2, side) {
                         (0, BoundSide::Upper) => {
-                            let ordered = last_cut.is_none_or(|previous| previous < key);
                             last_cut = Some(key);
-                            ordered
+                            true
                         }
                         (1, BoundSide::Lower) => last_cut == Some(key),
                         _ => false,
@@ -530,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn row_layout_checks_flow_cuts_as_ordered_pairs() {
+    fn row_layout_checks_flow_cuts_as_pairs() {
         let (upper, lower) = (BoundSide::Upper, BoundSide::Lower);
         let flat = |pairs: &[[RowRef; 2]]| pairs.concat();
 
@@ -538,6 +537,9 @@ mod tests {
             flat(&[pair(0, 3), pair(1, 2)]),
             flat(&[pair(0, 5), pair(1, 0)]),
             flat(&[pair(0, 2), pair(0, 3), pair(4, 1)]),
+            flat(&[pair(1, 2), pair(1, 2)]),
+            flat(&[pair(1, 2), pair(0, 5)]),
+            flat(&[pair(0, 3), pair(0, 2)]),
         ];
         for rows in valid {
             let mut all = vec![
@@ -557,9 +559,6 @@ mod tests {
             (vec![cut(0, 0, upper), cut(0, 0, upper)], 1),
             (vec![cut(0, 0, upper), cut(0, 1, lower)], 1),
             (vec![cut(0, 0, upper), cut(1, 0, lower)], 1),
-            (flat(&[pair(1, 2), pair(1, 2)]), 2),
-            (flat(&[pair(1, 2), pair(0, 5)]), 2),
-            (flat(&[pair(0, 3), pair(0, 2)]), 2),
             (
                 vec![cut(0, 0, upper), cut(0, 0, lower), cut(1, 1, upper)],
                 2,

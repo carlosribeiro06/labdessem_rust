@@ -593,7 +593,7 @@ fn relaxed_solve_stage_without_network_recalculates_once_on_returned_solution() 
     let mut operational_limit_infeasibilities = Vec::new();
     let mut solver = HighsSolver::new().expect("HiGHS instance");
 
-    let (solution, _) = solve_stage_without_network(
+    let StageSolution { solution, .. } = solve_stage_without_network(
         &system,
         SolveMode::LinearProgramming,
         None,

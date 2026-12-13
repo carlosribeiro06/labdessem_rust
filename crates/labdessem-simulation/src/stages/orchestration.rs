@@ -143,6 +143,7 @@ fn run_iterative_simulation_strategy(
         let StageSolution {
             solution: cmo_solution,
             rows: cmo_rows,
+            constraints: cmo_constraints,
             ..
         } = solve_stage(
             system,
@@ -171,6 +172,7 @@ fn run_iterative_simulation_strategy(
             system,
             Some(&dc_network),
             &cmo_solution,
+            &cmo_constraints,
             &cmo_rows,
             &all_cuts,
         )?;
@@ -241,6 +243,7 @@ fn run_iterative_simulation_strategy(
     let StageSolution {
         solution: cmo_solution,
         rows: cmo_rows,
+        constraints: cmo_constraints,
         ..
     } = solve_stage(
         system,
@@ -269,6 +272,7 @@ fn run_iterative_simulation_strategy(
         system,
         Some(&dc_network),
         &cmo_solution,
+        &cmo_constraints,
         &cmo_rows,
         &all_cuts,
     )?;
@@ -328,6 +332,7 @@ fn run_single_milp_simulation(
         let StageSolution {
             solution: cmo_solution,
             rows: cmo_rows,
+            constraints: cmo_constraints,
             ..
         } = solve_stage(
             system,
@@ -356,6 +361,7 @@ fn run_single_milp_simulation(
             system,
             Some(&dc_network),
             &cmo_solution,
+            &cmo_constraints,
             &cmo_rows,
             &accumulated_cuts,
         )?;
@@ -377,7 +383,10 @@ fn run_single_milp_simulation(
         });
     }
 
-    let (milp_summary, _) = solve_stage_without_network(
+    let StageSolution {
+        solution: milp_summary,
+        ..
+    } = solve_stage_without_network(
         system,
         SolveMode::MixedIntegerLinearProgramming,
         None,
@@ -390,7 +399,12 @@ fn run_single_milp_simulation(
     )?;
     let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
 
-    let (cmo_solution, cmo_rows) = solve_stage_without_network(
+    let StageSolution {
+        solution: cmo_solution,
+        rows: cmo_rows,
+        constraints: cmo_constraints,
+        ..
+    } = solve_stage_without_network(
         system,
         SolveMode::LinearProgrammingWithFixedCommitment,
         Some(&fixes),
@@ -403,8 +417,14 @@ fn run_single_milp_simulation(
     )?;
 
     let empty_cuts = BTreeSet::new();
-    let (cmb_records, cmo_values, flow_cut_mapping) =
-        compute_cmb_cmo_data(system, None, &cmo_solution, &cmo_rows, &empty_cuts)?;
+    let (cmb_records, cmo_values, flow_cut_mapping) = compute_cmb_cmo_data(
+        system,
+        None,
+        &cmo_solution,
+        &cmo_constraints,
+        &cmo_rows,
+        &empty_cuts,
+    )?;
 
     Ok(IterativeSimulationResult {
         steps,
@@ -443,7 +463,10 @@ fn run_simulation_without_network(
         solver,
     )?;
 
-    let (milp_summary, _) = solve_stage_without_network(
+    let StageSolution {
+        solution: milp_summary,
+        ..
+    } = solve_stage_without_network(
         system,
         SolveMode::MixedIntegerLinearProgramming,
         None,
@@ -456,7 +479,12 @@ fn run_simulation_without_network(
     )?;
     let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
 
-    let (cmo_solution, cmo_rows) = solve_stage_without_network(
+    let StageSolution {
+        solution: cmo_solution,
+        rows: cmo_rows,
+        constraints: cmo_constraints,
+        ..
+    } = solve_stage_without_network(
         system,
         SolveMode::LinearProgrammingWithFixedCommitment,
         Some(&fixes),
@@ -469,8 +497,14 @@ fn run_simulation_without_network(
     )?;
 
     let empty_cuts = BTreeSet::new();
-    let (cmb_records, cmo_values, flow_cut_mapping) =
-        compute_cmb_cmo_data(system, None, &cmo_solution, &cmo_rows, &empty_cuts)?;
+    let (cmb_records, cmo_values, flow_cut_mapping) = compute_cmb_cmo_data(
+        system,
+        None,
+        &cmo_solution,
+        &cmo_constraints,
+        &cmo_rows,
+        &empty_cuts,
+    )?;
 
     Ok(IterativeSimulationResult {
         steps,

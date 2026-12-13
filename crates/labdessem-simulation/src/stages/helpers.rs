@@ -12,7 +12,7 @@ use labdessem_core::ids::SubmarketId;
 use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, System};
 use labdessem_model::{
     BoundSide, ColumnLayout, Model, RowFamily, RowLayout, RowRef, VarFamily, VarRef,
-    constraints::{ConstraintSense, LinearConstraint, LinearTerm},
+    constraints::{ConstraintSense, ConstraintSet, LinearConstraint, LinearTerm},
     objective::ObjectiveTerm,
     variables::{Variable, VariableDomain, Variables},
 };
@@ -427,12 +427,63 @@ pub(crate) fn summarize_added_flow_cut_lines(
     output
 }
 
-/// Compute CMB and CMO data from LP-CALC-CMO solution. `cmo_rows` is the row layout of the model
-/// that produced `cmo_solution`, and its flow-cut rows are the pairs of `all_cuts` in set order.
+/// Maps each (branch, period) of `all_cuts` to the (upper, lower) rows of its pair in the
+/// `FlowCut` range of `rows`, relative to the start of the range. The key is read from the
+/// `RowRef` of the upper row, so the pairs may come in any order.
+///
+/// `constraints` and `rows` are those of one model. Fails with `FlowCutCountMismatch` when the
+/// range does not hold one pair per cut, and with `MissingDualRow` when a cut has no pair, which
+/// is also what a repeated key leaves behind.
+fn flow_cut_mapping(
+    constraints: &ConstraintSet,
+    rows: &RowLayout,
+    all_cuts: &BTreeSet<FlowCutKey>,
+) -> Result<FlowCutMapping, SimulationError> {
+    let flow_cut_rows = rows.range(RowFamily::FlowCut);
+    let row_pairs = flow_cut_rows.len() / 2;
+    if row_pairs != all_cuts.len() {
+        return Err(SimulationError::FlowCutCountMismatch {
+            expected: all_cuts.len(),
+            got: row_pairs,
+        });
+    }
+
+    let start = flow_cut_rows.start;
+    let mut mapping = FlowCutMapping::default();
+    for upper_row in flow_cut_rows.step_by(2) {
+        if let RowRef::FlowCut { branch, period, .. } =
+            constraints.linear_constraints[upper_row].row
+        {
+            let upper = upper_row - start;
+            mapping
+                .indices
+                .insert((branch as usize, period as usize), (upper, upper + 1));
+        }
+    }
+
+    for cut_key in all_cuts {
+        if !mapping
+            .indices
+            .contains_key(&(cut_key.branch_idx, cut_key.period))
+        {
+            return Err(SimulationError::MissingDualRow {
+                family: RowFamily::FlowCut,
+                index: cut_key.branch_idx,
+                period: cut_key.period,
+            });
+        }
+    }
+    Ok(mapping)
+}
+
+/// Compute CMB and CMO data from LP-CALC-CMO solution. `cmo_constraints` and `cmo_rows` are the
+/// constraints and the row layout of the model that produced `cmo_solution`, and its flow-cut rows
+/// are one pair per cut of `all_cuts`, in any order: each pair is addressed by its own key.
 pub(crate) fn compute_cmb_cmo_data(
     system: &System,
     dc_network: Option<&DcNetworkModel>,
     cmo_solution: &LpSolution,
+    cmo_constraints: &ConstraintSet,
     cmo_rows: &RowLayout,
     all_cuts: &BTreeSet<FlowCutKey>,
 ) -> Result<
@@ -473,31 +524,22 @@ pub(crate) fn compute_cmb_cmo_data(
         }
     };
 
-    let flow_cut_rows = cmo_rows.range(RowFamily::FlowCut);
-    let row_pairs = flow_cut_rows.len() / 2;
-    if row_pairs != all_cuts.len() {
-        return Err(SimulationError::FlowCutCountMismatch {
-            expected: all_cuts.len(),
-            got: row_pairs,
-        });
-    }
-    let base_constraint_count = flow_cut_rows.start;
-
-    let mut mapping = FlowCutMapping::default();
-    for (idx, cut_key) in all_cuts.iter().enumerate() {
-        let upper_row_idx = idx * 2;
-        let lower_row_idx = idx * 2 + 1;
-        if base_constraint_count + lower_row_idx >= cmo_solution.dual.len() {
+    let mapping = flow_cut_mapping(cmo_constraints, cmo_rows, all_cuts)?;
+    let base_constraint_count = cmo_rows.range(RowFamily::FlowCut).start;
+    for cut_key in all_cuts {
+        let past_duals = mapping
+            .indices
+            .get(&(cut_key.branch_idx, cut_key.period))
+            .is_some_and(|&(_, lower_row_idx)| {
+                base_constraint_count + lower_row_idx >= cmo_solution.dual.len()
+            });
+        if past_duals {
             return Err(SimulationError::MissingDualRow {
                 family: RowFamily::FlowCut,
                 index: cut_key.branch_idx,
                 period: cut_key.period,
             });
         }
-        mapping.indices.insert(
-            (cut_key.branch_idx, cut_key.period),
-            (upper_row_idx, lower_row_idx),
-        );
     }
 
     let flow_duals = extract_flow_duals(&cmo_solution.dual, &mapping, base_constraint_count);
@@ -521,7 +563,7 @@ mod tests {
     use super::{
         NETWORK_FLOW_SLACK_PENALTY_PER_MW, add_flow_cuts, add_network_flow_slack_variable,
         add_operational_limit_slacks, collect_operational_limit_infeasibilities,
-        compute_cmb_cmo_data, extend_cut_set, flow_cut_input, flow_terms_for_cut,
+        compute_cmb_cmo_data, extend_cut_set, flow_cut_input, flow_cut_mapping, flow_terms_for_cut,
         summarize_added_flow_cut_lines,
     };
     use crate::error::SimulationError;
@@ -1041,12 +1083,13 @@ mod tests {
         }
     }
 
-    /// Row layout of the LP-CALC-CMO model of `system` with the flow cuts of `cuts`, and a vector
-    /// of distinct duals, one per row, so that a shifted or swapped row changes the value read.
+    /// Constraints and row layout of the LP-CALC-CMO model of `system` with the flow cuts of
+    /// `cuts`, and a vector of distinct duals, one per row, so that a shifted or swapped row
+    /// changes the value read.
     fn cmo_rows_and_solution(
         system: &System,
         cuts: &BTreeSet<FlowCutKey>,
-    ) -> (RowLayout, LpSolution) {
+    ) -> (ConstraintSet, RowLayout, LpSolution) {
         let mut model = Model::from_system(system, SolveMode::LinearProgrammingWithFixedCommitment);
         let dc_network = DcNetworkModel::from_system(system).expect("24Barras network is valid");
         add_flow_cuts(&mut model, system, cuts, &dc_network, false);
@@ -1062,7 +1105,7 @@ mod tests {
             iterations: 0,
             solve_time_seconds: 0.0,
         };
-        (rows, solution)
+        (model.constraints, rows, solution)
     }
 
     type CmbCmoData = (
@@ -1107,7 +1150,7 @@ mod tests {
         for (idx, cut_key) in all_cuts.iter().enumerate() {
             mapping
                 .indices
-                .insert((cut_key.branch_idx, cut_key.period), (idx * 2, idx * 2 + 1));
+                .insert((cut_key.branch_idx, cut_key.period), (2 * idx, 2 * idx + 1));
         }
         let flow_duals = extract_flow_duals(dual, &mapping, base);
         let cmb_records =
@@ -1155,15 +1198,27 @@ mod tests {
         let system = case_24_barras();
         let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
         let all_cuts = all_flow_constraints(&system);
-        let (rows, solution) = cmo_rows_and_solution(&system, &all_cuts);
+        let (constraints, rows, solution) = cmo_rows_and_solution(&system, &all_cuts);
         assert!(system.submarkets.len() > 1 && system.horizon.periods > 1);
 
-        let with_network =
-            compute_cmb_cmo_data(&system, Some(&dc_network), &solution, &rows, &all_cuts)
-                .expect("the duals cover every row");
-        let without_network =
-            compute_cmb_cmo_data(&system, None, &solution, &rows, &BTreeSet::new())
-                .expect("the duals cover every demand row");
+        let with_network = compute_cmb_cmo_data(
+            &system,
+            Some(&dc_network),
+            &solution,
+            &constraints,
+            &rows,
+            &all_cuts,
+        )
+        .expect("the duals cover every row");
+        let without_network = compute_cmb_cmo_data(
+            &system,
+            None,
+            &solution,
+            &constraints,
+            &rows,
+            &BTreeSet::new(),
+        )
+        .expect("the duals cover every demand row");
 
         assert_ne!(with_network.0.len(), 0);
         assert_eq!(
@@ -1185,7 +1240,7 @@ mod tests {
         let system = case_24_barras();
         let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
         let all_cuts = all_flow_constraints(&system);
-        let (rows, solution) = cmo_rows_and_solution(&system, &all_cuts);
+        let (constraints, rows, solution) = cmo_rows_and_solution(&system, &all_cuts);
         let last_cut = all_cuts.iter().next_back().expect("24Barras has branches");
         let (last_submarket, last_period) =
             (system.submarkets.len() - 1, system.horizon.periods - 1);
@@ -1193,23 +1248,28 @@ mod tests {
             dual: solution.dual[..len].to_vec(),
             ..solution.clone()
         };
-        let run = |solution: &LpSolution, rows: &RowLayout| {
-            compute_cmb_cmo_data(&system, Some(&dc_network), solution, rows, &all_cuts)
+        let run = |solution: &LpSolution, constraints: &ConstraintSet, rows: &RowLayout| {
+            compute_cmb_cmo_data(
+                &system,
+                Some(&dc_network),
+                solution,
+                constraints,
+                rows,
+                &all_cuts,
+            )
         };
 
-        let one_short = run(&truncated(solution.dual.len() - 1), &rows);
+        let one_short = run(&truncated(solution.dual.len() - 1), &constraints, &rows);
         let into_demand_rows = run(
             &truncated(rows.demand_balance(last_submarket, last_period).unwrap()),
+            &constraints,
             &rows,
         );
-        let no_rows = RowLayout::from_constraints(
-            &ConstraintSet {
-                linear_constraints: Vec::new(),
-            },
-            system.horizon.periods,
-        )
-        .unwrap();
-        let no_demand_rows = run(&solution, &no_rows);
+        let no_constraints = ConstraintSet {
+            linear_constraints: Vec::new(),
+        };
+        let no_rows = RowLayout::from_constraints(&no_constraints, system.horizon.periods).unwrap();
+        let no_demand_rows = run(&solution, &no_constraints, &no_rows);
 
         assert!(
             matches!(
@@ -1246,9 +1306,16 @@ mod tests {
         let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
         let key = |branch_idx, period| FlowCutKey { branch_idx, period };
         let model_cuts = BTreeSet::from([key(1, 2), key(0, 0), key(0, 3)]);
-        let (rows, solution) = cmo_rows_and_solution(&system, &model_cuts);
+        let (constraints, rows, solution) = cmo_rows_and_solution(&system, &model_cuts);
         let run = |cuts: &BTreeSet<FlowCutKey>| {
-            compute_cmb_cmo_data(&system, Some(&dc_network), &solution, &rows, cuts)
+            compute_cmb_cmo_data(
+                &system,
+                Some(&dc_network),
+                &solution,
+                &constraints,
+                &rows,
+                cuts,
+            )
         };
 
         let mut one_more = model_cuts.clone();
@@ -1274,6 +1341,72 @@ mod tests {
                     if (expected, got) == (2, 3)
             ),
             "{too_few:?}"
+        );
+    }
+
+    #[test]
+    fn flow_cut_mapping_reads_keys_in_any_row_order() {
+        let system = case_24_barras();
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let cuts = BTreeSet::from([key(1, 2), key(0, 0), key(0, 3)]);
+        let (mut constraints, rows, _) = cmo_rows_and_solution(&system, &cuts);
+        let flow_cut_rows = rows.range(RowFamily::FlowCut);
+        constraints.linear_constraints[flow_cut_rows.clone()]
+            .as_chunks_mut::<2>()
+            .0
+            .reverse();
+        let rows = RowLayout::from_constraints(&constraints, system.horizon.periods)
+            .expect("the pairs are kept whole in any order");
+        assert_eq!(rows.range(RowFamily::FlowCut), flow_cut_rows);
+
+        let mapping = flow_cut_mapping(&constraints, &rows, &cuts).expect("every cut has a pair");
+
+        assert_eq!(
+            mapping.indices,
+            HashMap::from([((1, 2), (0, 1)), ((0, 3), (2, 3)), ((0, 0), (4, 5))])
+        );
+    }
+
+    #[test]
+    fn flow_cut_mapping_reports_missing_key() {
+        let system = case_24_barras();
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let cuts = BTreeSet::from([key(1, 2), key(0, 0), key(0, 3)]);
+        let (mut constraints, rows, _) = cmo_rows_and_solution(&system, &cuts);
+        let start = rows.range(RowFamily::FlowCut).start;
+        let missing = |constraints: &ConstraintSet, cuts: &BTreeSet<FlowCutKey>| {
+            flow_cut_mapping(constraints, &rows, cuts).expect_err("a cut has no pair")
+        };
+
+        let other_cuts = BTreeSet::from([key(1, 2), key(0, 0), key(1, 3)]);
+        let no_pair = missing(&constraints, &other_cuts);
+        assert!(
+            matches!(
+                no_pair,
+                SimulationError::MissingDualRow {
+                    family: RowFamily::FlowCut,
+                    index: 1,
+                    period: 3
+                }
+            ),
+            "{no_pair:?}"
+        );
+
+        for offset in 2..4 {
+            constraints.linear_constraints[start + offset].row =
+                constraints.linear_constraints[start + offset - 2].row;
+        }
+        let repeated = missing(&constraints, &cuts);
+        assert!(
+            matches!(
+                repeated,
+                SimulationError::MissingDualRow {
+                    family: RowFamily::FlowCut,
+                    index: 0,
+                    period: 3
+                }
+            ),
+            "{repeated:?}"
         );
     }
 

@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::system::System;
+use labdessem_model::constraints::ConstraintSet;
 use labdessem_model::indexing::Indexing;
 use labdessem_model::{ColumnLayout, Model, RowLayout, RowRef, SolveMode, VarFamily, names};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, detect_flow_violations};
@@ -27,14 +28,16 @@ use super::helpers::{
     collect_operational_limit_infeasibilities, extend_cut_set,
 };
 
-/// What `solve_stage` returns: the solution of the model it solved, the flow violations found on
-/// it, whether the relaxed (slack) model was needed, and the row layout of the model that produced
-/// `solution` (the relaxed one when `used_slacks`).
+/// What `solve_stage` and `solve_stage_without_network` return: the solution of the model they
+/// solved, the flow violations found on it (none without the network), whether the relaxed (slack)
+/// model was needed, and the row layout and the constraints of the model that produced `solution`
+/// (the relaxed one when `used_slacks`).
 pub(crate) struct StageSolution {
     pub(crate) solution: LpSolution,
     pub(crate) violations: Vec<FlowViolation>,
     pub(crate) used_slacks: bool,
     pub(crate) rows: RowLayout,
+    pub(crate) constraints: ConstraintSet,
 }
 
 /// Commitment of a MILP solution, to be fixed in the LP-FIXED models solved after it: the columns
@@ -316,10 +319,11 @@ pub(crate) fn solve_stage(
     let horizon = system.horizon.periods;
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let (summary, rows) = match solve_model_direct(solver, &model, fixes, &mut times) {
+    let (summary, rows, constraints) = match solve_model_direct(solver, &model, fixes, &mut times) {
         Ok(summary) => (
             summary,
             RowLayout::from_constraints(&model.constraints, horizon)?,
+            model.constraints,
         ),
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !accumulated_cuts.is_empty() || !system.operational_limits.is_empty() =>
@@ -375,6 +379,7 @@ pub(crate) fn solve_stage(
             (
                 relaxed_summary,
                 RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
+                relaxed_model.constraints,
             )
         }
         Err(SolverError::Infeasible) if max_swallowing.is_some() => {
@@ -437,6 +442,7 @@ pub(crate) fn solve_stage(
         violations,
         used_slacks,
         rows,
+        constraints,
     })
 }
 
@@ -453,7 +459,7 @@ pub(crate) fn solve_stage_without_network(
     steps: &mut Vec<IterationReport>,
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
     solver: &mut HighsSolver,
-) -> Result<(LpSolution, RowLayout), SimulationError> {
+) -> Result<StageSolution, SimulationError> {
     let stage_started_at = Instant::now();
     let mut times = PhaseTimes::default();
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
@@ -479,14 +485,17 @@ pub(crate) fn solve_stage_without_network(
 
     let horizon = system.horizon.periods;
     let started_at = Instant::now();
-    let (summary, rows) = match solve_model_direct(solver, &model, fixes, &mut times) {
+    let mut used_slacks = false;
+    let (summary, rows, constraints) = match solve_model_direct(solver, &model, fixes, &mut times) {
         Ok(summary) => (
             summary,
             RowLayout::from_constraints(&model.constraints, horizon)?,
+            model.constraints,
         ),
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !system.operational_limits.is_empty() =>
         {
+            used_slacks = true;
             println!(
                 "{} #{:02} inviavel com restricoes de limite. Adicionando folgas...",
                 stage.label(),
@@ -529,6 +538,7 @@ pub(crate) fn solve_stage_without_network(
             (
                 relaxed_summary,
                 RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
+                relaxed_model.constraints,
             )
         }
         Err(SolverError::Infeasible) if max_swallowing.is_some() => {
@@ -579,7 +589,13 @@ pub(crate) fn solve_stage_without_network(
         phase_times: times,
     });
 
-    Ok((summary, rows))
+    Ok(StageSolution {
+        solution: summary,
+        violations: Vec::new(),
+        used_slacks,
+        rows,
+        constraints,
+    })
 }
 
 #[cfg(test)]
@@ -587,7 +603,7 @@ pub(crate) fn solve_stage_without_network(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{
-        CommitmentFixes, add_flow_cuts, add_operational_limit_slacks,
+        CommitmentFixes, StageSolution, add_flow_cuts, add_operational_limit_slacks,
         diagnose_max_swallowing_infeasibility, solve_model_direct, solve_stage,
         solve_stage_without_network, stage_model,
     };
@@ -1026,7 +1042,7 @@ mod tests {
         let mut limit_records = Vec::new();
         let mut solver = HighsSolver::new().expect("HiGHS instance");
 
-        solve_stage_without_network(
+        let stage = solve_stage_without_network(
             &system,
             SolveMode::LinearProgramming,
             None,
@@ -1041,6 +1057,16 @@ mod tests {
 
         assert_term_1_floor_records(&limit_records);
         assert_eq!(steps[0].solution_status, "OPTIMAL_WITH_SLACK");
+        assert!(stage.used_slacks);
+        assert!(
+            stage
+                .constraints
+                .linear_constraints
+                .iter()
+                .flat_map(|row| &row.terms)
+                .any(|term| term.var.family == VarFamily::OperationalLimitSlack),
+            "the constraints are those of the relaxed model that produced the solution"
+        );
     }
 
     #[test]
@@ -1235,7 +1261,7 @@ mod tests {
             Indexing::from_system(&system).compute_column_offsets(system.horizon.periods);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
 
-        let (solution, _) = solve_stage_without_network(
+        let StageSolution { solution, .. } = solve_stage_without_network(
             &system,
             SolveMode::LinearProgramming,
             None,
