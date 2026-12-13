@@ -22,6 +22,7 @@ pub struct FlowCutKey {
 #[derive(Debug, Clone)]
 pub struct DcNetworkModel {
     pub(crate) non_slack_bus_ids: Vec<BusId>,
+    pub(crate) non_slack_bus_indices: Vec<usize>,
     pub(crate) non_slack_bus_positions: HashMap<BusId, usize>,
     pub(crate) ptdf: Matrix,
 }
@@ -40,12 +41,13 @@ impl DcNetworkModel {
             .find(|bus| bus.angle_reference)
             .ok_or(NetworkError::NoReferenceBus)?;
 
-        let non_slack_bus_ids = system
+        let (non_slack_bus_indices, non_slack_bus_ids): (Vec<usize>, Vec<BusId>) = system
             .buses
             .iter()
-            .filter(|bus| !bus.angle_reference)
-            .map(|bus| bus.id)
-            .collect::<Vec<_>>();
+            .enumerate()
+            .filter(|(_, bus)| !bus.angle_reference)
+            .map(|(bus_idx, bus)| (bus_idx, bus.id))
+            .unzip();
         let non_slack_bus_positions = non_slack_bus_ids
             .iter()
             .enumerate()
@@ -55,6 +57,7 @@ impl DcNetworkModel {
         if non_slack_bus_ids.is_empty() || system.branches.is_empty() {
             return Ok(Self {
                 non_slack_bus_ids,
+                non_slack_bus_indices,
                 non_slack_bus_positions,
                 ptdf: Matrix::zeros(system.branches.len(), 0),
             });
@@ -64,6 +67,7 @@ impl DcNetworkModel {
 
         Ok(Self {
             non_slack_bus_ids,
+            non_slack_bus_indices,
             non_slack_bus_positions,
             ptdf,
         })
@@ -160,6 +164,33 @@ mod tests {
         assert_eq!(model.bus_count(), 0);
         for branch_idx in 0..2 {
             assert_eq!(model.ptdf_row_for_branch(branch_idx), [] as [f64; 0]);
+        }
+    }
+
+    #[test]
+    fn non_slack_bus_indices_follow_non_slack_ids() {
+        let mut system = reference_bus_only_system();
+        system.buses = (1..=4)
+            .map(|id| Bus {
+                id: BusId(id),
+                name: format!("bus_{id}"),
+                submarket_id: SubmarketId(1),
+                angle_reference: id == 2,
+                demand_mw: vec![0.0],
+            })
+            .collect();
+        system.branches = vec![
+            make_branch(1, 1, 2),
+            make_branch(2, 2, 3),
+            make_branch(3, 3, 4),
+            make_branch(4, 4, 1),
+        ];
+
+        let model = DcNetworkModel::from_system(&system).unwrap();
+
+        assert_eq!(model.non_slack_bus_indices, [0, 2, 3]);
+        for (position, &bus_idx) in model.non_slack_bus_indices.iter().enumerate() {
+            assert_eq!(system.buses[bus_idx].id, model.non_slack_bus_ids[position]);
         }
     }
 }

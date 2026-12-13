@@ -372,11 +372,33 @@ mod tests {
             }
 
             // Without the angle reference bus in `system.buses`, its name falls back to `BUS-<id>`.
+            // The model must come from the system it is used with, so the reference bus is moved
+            // last (a stable sort keeps the order of the others) before the model is rebuilt and
+            // the bus is dropped: every non-slack bus index stays valid.
             let mut without_reference = system.clone();
+            without_reference
+                .buses
+                .sort_by_key(|bus| bus.angle_reference);
+            let reference_last = DcNetworkModel::from_system(&without_reference).unwrap();
+            assert_eq!(
+                reference_last.non_slack_bus_ids,
+                dc_network.non_slack_bus_ids
+            );
+            for branch_idx in 0..system.branches.len() {
+                let rebuilt = reference_last.ptdf_row_for_branch(branch_idx);
+                let original = dc_network.ptdf_row_for_branch(branch_idx);
+                assert!(
+                    rebuilt
+                        .iter()
+                        .zip(original)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+            }
             without_reference.buses.retain(|bus| !bus.angle_reference);
             let expected_flows =
-                reference_line_flows(&without_reference, &dc_network, &primal, &col_offsets);
-            let flows = compute_line_flows(&without_reference, &dc_network, &primal, &col_offsets);
+                reference_line_flows(&without_reference, &reference_last, &primal, &col_offsets);
+            let flows =
+                compute_line_flows(&without_reference, &reference_last, &primal, &col_offsets);
             assert!(
                 flows
                     .iter()

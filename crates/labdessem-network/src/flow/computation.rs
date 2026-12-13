@@ -48,7 +48,6 @@ pub fn compute_line_flows(
     line_flows
 }
 
-#[allow(clippy::expect_used)]
 pub(crate) fn compute_flow_values(
     system: &System,
     dc_network: &DcNetworkModel,
@@ -127,16 +126,11 @@ pub(crate) fn compute_flow_values(
     }
 
     // Demand (negative injection)
-    for bus_id in &dc_network.non_slack_bus_ids {
-        let Some(&bus_pos) = dc_network.non_slack_bus_positions.get(bus_id) else {
-            continue;
-        };
-        let bus = system
-            .buses
+    for (bus_pos, &bus_idx) in dc_network.non_slack_bus_indices.iter().enumerate() {
+        for (period, demand_mw) in system.buses[bus_idx].demand_mw[..horizon]
             .iter()
-            .find(|bus| bus.id == *bus_id)
-            .expect("bus should exist for non-slack PTDF position");
-        for (period, demand_mw) in bus.demand_mw[..horizon].iter().enumerate() {
+            .enumerate()
+        {
             injections[period * bus_count + bus_pos] -= demand_mw;
         }
     }
