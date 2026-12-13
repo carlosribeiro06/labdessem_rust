@@ -9,6 +9,7 @@ use labdessem_core::system::System;
 use crate::ModelError;
 use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
+use crate::names;
 use crate::row_layout::{BoundSide, RowRef};
 use crate::variables::Variables;
 
@@ -495,7 +496,7 @@ pub fn build_max_swallowing_constraints(
                     plant: plant_idx as u32,
                     period: period as u32,
                 },
-                name: format!("engmax[p={},t={}]", plant.name, display_period(period)),
+                name: names::max_swallowing_constraint_name(&plant.name, period),
                 terms: entry_indices
                     .iter()
                     .map(|&entry_idx| {

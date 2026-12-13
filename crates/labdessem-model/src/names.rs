@@ -163,6 +163,10 @@ pub fn hydro_balance_constraint_name(plant_name: &str, period: usize) -> String 
     )
 }
 
+pub fn max_swallowing_constraint_name(plant_name: &str, period: usize) -> String {
+    format!("engmax[p={},t={}]", plant_name, display_period(period))
+}
+
 // =============================================================================
 // Flow cut constraint names (for CMB dual extraction)
 // =============================================================================

@@ -3,6 +3,7 @@
 // Rationale: Tests use expect() for cleaner failure messages
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::indexing::Indexing;
 use crate::variables::Variables;
 use labdessem_uc::UcRowKind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1583,6 +1584,55 @@ fn extend_with_max_swallowing_sums_every_unit_of_the_plant() {
             .iter()
             .all(|t| (t.coefficient - 1.0).abs() < 1e-12)
     );
+}
+
+#[test]
+fn max_swallowing_name_matches_builder_rows() {
+    assert_eq!(
+        names::max_swallowing_constraint_name("UHE-1", 0),
+        "engmax[p=UHE-1,t=1]"
+    );
+
+    let mut one_plant = build_multi_group_system();
+    one_plant.horizon.periods = 3;
+    // 3 plants with distinct names tell a swapped plant index apart; 3 periods tell a base-0
+    // period from a base-1 one apart.
+    let mut three_plants = build_system_with_multiple_upstreams();
+    three_plants.horizon.periods = 3;
+
+    for system in [one_plant, three_plants] {
+        let indexing = Indexing::from_system(&system);
+        let mut bounds = MaxSwallowingBounds::new(system.hydro_plants.len() * 3);
+        for plant in 0..system.hydro_plants.len() {
+            for period in 0..3 {
+                bounds.set(plant, period, 1.0);
+            }
+        }
+
+        let rows = constraints::build_max_swallowing_constraints(&system, &indexing, &bounds)
+            .expect("every bound is present");
+
+        let keys: Vec<(u32, u32)> = rows
+            .iter()
+            .map(|row| match row.row {
+                RowRef::MaxSwallowing { plant, period } => (plant, period),
+                other => unreachable!("a max swallowing builder produced {other:?}"),
+            })
+            .collect();
+        let expected_keys: Vec<(u32, u32)> = (0..system.hydro_plants.len() as u32)
+            .flat_map(|plant| (0..3).map(move |period| (plant, period)))
+            .collect();
+        assert_eq!(keys, expected_keys);
+        for (row, (plant, period)) in rows.iter().zip(keys) {
+            assert_eq!(
+                row.name,
+                names::max_swallowing_constraint_name(
+                    &system.hydro_plants[plant as usize].name,
+                    period as usize
+                )
+            );
+        }
+    }
 }
 
 fn build_multi_group_system() -> System {

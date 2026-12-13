@@ -7,7 +7,7 @@ use std::time::Instant;
 use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::system::System;
 use labdessem_model::indexing::{ColumnOffsets, Indexing};
-use labdessem_model::{Model, RowLayout, SolveMode, VarFamily};
+use labdessem_model::{ColumnLayout, Model, RowLayout, RowRef, SolveMode, VarFamily, names};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, detect_flow_violations};
 use labdessem_solver::{
     HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
@@ -118,9 +118,9 @@ const MAX_SWALLOWING_EXCEED_TOL_HM3: f64 = 1e-6;
 /// unchanged) otherwise.
 fn diagnose_max_swallowing_infeasibility(
     solver: &mut HighsSolver,
+    system: &System,
     failing_model: &Model,
     max_swallowing_free_model: &Model,
-    col_offsets: &ColumnOffsets,
     stage: IterationStage,
     iteration: usize,
     error: SolverError,
@@ -133,23 +133,33 @@ fn diagnose_max_swallowing_infeasibility(
     ) else {
         return SimulationError::Solver(error);
     };
+    let layout = ColumnLayout::from_variables(&max_swallowing_free_model.variables);
     let mut rows = Vec::new();
     for row in failing_model.constraints.max_swallowing() {
+        let RowRef::MaxSwallowing { plant, period } = row.row else {
+            return SimulationError::Solver(error);
+        };
         let mut lhs = 0.0;
         for term in &row.terms {
             if term.var.family != VarFamily::HydroTurbining {
                 return SimulationError::Solver(error);
             }
-            let Some(value) = solution
-                .primal
-                .get(col_offsets.hydro_turbining + term.var.idx())
+            let Some(value) = layout
+                .column(term.var)
+                .and_then(|column| solution.primal.get(column))
             else {
                 return SimulationError::Solver(error);
             };
             lhs += term.coefficient * value;
         }
         if lhs - row.rhs > MAX_SWALLOWING_EXCEED_TOL_HM3 {
-            rows.push(row.name.clone());
+            let Some(plant) = system.hydro_plants.get(plant as usize) else {
+                return SimulationError::Solver(error);
+            };
+            rows.push(names::max_swallowing_constraint_name(
+                &plant.name,
+                period as usize,
+            ));
         }
     }
     if rows.is_empty() {
@@ -299,9 +309,9 @@ pub(crate) fn solve_stage(
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
                         solver,
+                        system,
                         &relaxed_model,
                         &build_model(None, true)?,
-                        &col_offsets,
                         stage,
                         iteration,
                         SolverError::Infeasible,
@@ -332,9 +342,9 @@ pub(crate) fn solve_stage(
         Err(SolverError::Infeasible) if max_swallowing.is_some() => {
             return Err(diagnose_max_swallowing_infeasibility(
                 solver,
+                system,
                 &model,
                 &build_model(None, false)?,
-                &col_offsets,
                 stage,
                 iteration,
                 SolverError::Infeasible,
@@ -466,9 +476,9 @@ pub(crate) fn solve_stage_without_network(
                 Err(SolverError::Infeasible) if max_swallowing.is_some() => {
                     return Err(diagnose_max_swallowing_infeasibility(
                         solver,
+                        system,
                         &relaxed_model,
                         &build_model(None, true)?,
-                        &col_offsets,
                         stage,
                         iteration,
                         SolverError::Infeasible,
@@ -491,9 +501,9 @@ pub(crate) fn solve_stage_without_network(
         Err(SolverError::Infeasible) if max_swallowing.is_some() => {
             return Err(diagnose_max_swallowing_infeasibility(
                 solver,
+                system,
                 &model,
                 &build_model(None, false)?,
-                &col_offsets,
                 stage,
                 iteration,
                 SolverError::Infeasible,
@@ -555,52 +565,62 @@ mod tests {
         Branch, FutureCostCut, OperationalLimit, OperationalLimitTarget, OperationalLimitVariable,
         System,
     };
-    use labdessem_core::test_support::{minimal_bus, minimal_system_with_hydro};
+    use labdessem_core::test_support::{minimal_bus, minimal_hydro, minimal_system_with_hydro};
     use labdessem_model::constraints::{ConstraintSense, LinearConstraint, LinearTerm};
     use labdessem_model::indexing::Indexing;
-    use labdessem_model::{Model, ModelError, SolveMode, VarFamily, VarRef};
+    use labdessem_model::{ColumnLayout, Model, ModelError, RowRef, SolveMode, VarFamily, VarRef};
     use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
     use labdessem_solver::{HighsSolver, LpSolution, SolverError};
     use std::collections::BTreeSet;
 
-    /// Diagnoses a copy of the model of `system` whose only max swallowing row is
-    /// `engmax: var <= rhs`; the model without that row is solved first, so it is feasible.
-    /// Returns the diagnosis and the solution of the model without the row.
-    fn diagnose_row_over(system: &System, var: VarRef, rhs: f64) -> (SimulationError, LpSolution) {
-        let col_offsets =
-            Indexing::from_system(system).compute_column_offsets(system.horizon.periods);
+    /// Max swallowing row `terms <= rhs` of `plant` in `period` (0-based). Its stored name is not
+    /// the generated one: the diagnosis must not read it.
+    fn engmax_row(plant: u32, period: u32, terms: Vec<LinearTerm>, rhs: f64) -> LinearConstraint {
+        LinearConstraint {
+            row: RowRef::MaxSwallowing { plant, period },
+            name: "the diagnosis does not read the stored name".into(),
+            terms,
+            sense: ConstraintSense::LessOrEqual,
+            rhs,
+        }
+    }
+
+    fn unit_term(var: VarRef) -> LinearTerm {
+        LinearTerm {
+            var,
+            coefficient: 1.0,
+        }
+    }
+
+    /// Diagnoses a copy of the model of `system` whose max swallowing rows are `rows`; the model
+    /// without them is solved first, so it is feasible. Returns the diagnosis and the solution of
+    /// the model without the rows.
+    fn diagnose_rows(
+        system: &System,
+        rows: Vec<LinearConstraint>,
+    ) -> (SimulationError, LpSolution) {
         let free = Model::from_system(system, SolveMode::LinearProgramming);
         let mut failing = Model::from_system(system, SolveMode::LinearProgramming);
-        failing
-            .constraints
-            .linear_constraints
-            .push(LinearConstraint {
-                row: labdessem_model::RowRef::MaxSwallowing {
-                    plant: 0,
-                    period: 0,
-                },
-                name: "engmax[p=UHE-1,t=1]".into(),
-                terms: vec![LinearTerm {
-                    var,
-                    coefficient: 1.0,
-                }],
-                sense: ConstraintSense::LessOrEqual,
-                rhs,
-            });
+        failing.constraints.linear_constraints.extend(rows);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
         let solution = solve_model_direct(&mut solver, &free, &mut PhaseTimes::default())
-            .expect("the model without the row is feasible");
+            .expect("the model without the rows is feasible");
 
         let error = diagnose_max_swallowing_infeasibility(
             &mut solver,
+            system,
             &failing,
             &free,
-            &col_offsets,
             IterationStage::LinearProgramming,
             1,
             SolverError::Infeasible,
         );
         (error, solution)
+    }
+
+    /// `diagnose_rows` with the single row `engmax: var <= rhs` of plant 0, period 0.
+    fn diagnose_row_over(system: &System, var: VarRef, rhs: f64) -> (SimulationError, LpSolution) {
+        diagnose_rows(system, vec![engmax_row(0, 0, vec![unit_term(var)], rhs)])
     }
 
     #[test]
@@ -614,7 +634,7 @@ mod tests {
             matches!(
                 &error,
                 SimulationError::MaxSwallowingInfeasible { rows, .. }
-                    if rows == &["engmax[p=UHE-1,t=1]"]
+                    if rows == &["engmax[p=HYDRO-1,t=1]"]
             ),
             "unexpected error {error:?}"
         );
@@ -662,6 +682,173 @@ mod tests {
     }
 
     #[test]
+    fn diagnosis_with_non_turbining_term_returns_original_error() {
+        let system = minimal_system_with_hydro();
+
+        let (error, _) =
+            diagnose_row_over(&system, VarRef::new(VarFamily::ThermalGeneration, 0), -1.0);
+
+        assert!(
+            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            "unexpected error {error:?}"
+        );
+    }
+
+    #[test]
+    fn diagnosis_names_exceeded_rows_by_plant_and_period_in_row_order() {
+        let mut system = minimal_system_with_hydro();
+        let periods = system.horizon.periods;
+        system
+            .hydro_plants
+            .push(minimal_hydro(2, 1, 1, 1.0, 0.1, 10.0, periods));
+        // One unit per plant: a turbining column is plant * periods + period. A bound of -1 is
+        // always exceeded and one of 1e6 never is.
+        let row = |plant: u32, period: u32, rhs: f64| {
+            let column = plant as usize * periods + period as usize;
+            let var = VarRef::new(VarFamily::HydroTurbining, column);
+            engmax_row(plant, period, vec![unit_term(var)], rhs)
+        };
+
+        let (error, _) = diagnose_rows(
+            &system,
+            vec![
+                row(0, 0, 1e6),
+                row(0, 1, -1.0),
+                row(1, 0, -1.0),
+                row(1, 1, 1e6),
+            ],
+        );
+
+        assert!(
+            matches!(
+                &error,
+                SimulationError::MaxSwallowingInfeasible { rows, .. }
+                    if rows == &["engmax[p=HYDRO-1,t=2]", "engmax[p=HYDRO-2,t=1]"]
+            ),
+            "unexpected error {error:?}"
+        );
+    }
+
+    #[test]
+    fn diagnosis_keeps_the_solver_error_for_a_plant_it_cannot_name() {
+        let system = minimal_system_with_hydro();
+        let var = VarRef::new(VarFamily::HydroTurbining, 0);
+
+        let (error, _) = diagnose_rows(&system, vec![engmax_row(7, 0, vec![unit_term(var)], -1.0)]);
+
+        assert!(
+            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            "unexpected error {error:?}"
+        );
+    }
+
+    #[test]
+    fn diagnosis_reads_the_layout_of_the_model_it_solved() {
+        let mut system = minimal_system_with_hydro();
+        system.submarkets[0].demand_mw = vec![100.0, 10.0];
+        let free = Model::from_system(&system, SolveMode::LinearProgramming);
+        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        let solution = solve_model_direct(&mut solver, &free, &mut PhaseTimes::default())
+            .expect("the model without the row is feasible");
+        let layout = ColumnLayout::from_variables(&free.variables);
+        let column = |period| {
+            layout
+                .column(VarRef::new(VarFamily::HydroTurbining, period))
+                .expect("the plant turbines in every period")
+        };
+        let first = solution.primal[column(0)];
+        let second = solution.primal[column(1)];
+        assert!(
+            (first - second).abs() > 1e-3,
+            "the periods must turbine different volumes: {first} and {second}"
+        );
+        // One extra column before the turbining family shifts every turbining column of the
+        // failing model's own layout by one, from the first period's to the second's.
+        let mut failing = Model::from_system(&system, SolveMode::LinearProgramming);
+        let extra = failing.variables.thermal_generation[0].clone();
+        failing.variables.thermal_generation.push(extra);
+        failing.constraints.linear_constraints.push(engmax_row(
+            0,
+            0,
+            vec![unit_term(VarRef::new(VarFamily::HydroTurbining, 0))],
+            first.midpoint(second),
+        ));
+
+        let error = diagnose_max_swallowing_infeasibility(
+            &mut solver,
+            &system,
+            &failing,
+            &free,
+            IterationStage::LinearProgramming,
+            1,
+            SolverError::Infeasible,
+        );
+
+        assert_eq!(
+            matches!(error, SimulationError::MaxSwallowingInfeasible { .. }),
+            first > second,
+            "row over the first period's turbining: {error:?}"
+        );
+    }
+
+    /// Value of `var` in the solution of the model of `system`.
+    fn solved_value(system: &System, var: VarRef) -> f64 {
+        let (_, solution) = diagnose_row_over(system, var, 0.0);
+        let layout = ColumnLayout::from_variables(
+            &Model::from_system(system, SolveMode::LinearProgramming).variables,
+        );
+        solution.primal[layout.column(var).expect("the variable is in the model")]
+    }
+
+    #[test]
+    fn diagnosis_ignores_an_excess_within_the_tolerance() {
+        let mut system = minimal_system_with_hydro();
+        system.submarkets[0].demand_mw = vec![100.0, 10.0];
+        let var = VarRef::new(VarFamily::HydroTurbining, 0);
+        let value = solved_value(&system, var);
+
+        for (excess, exceeded) in [(5e-7, false), (2e-6, true)] {
+            let (error, _) = diagnose_row_over(&system, var, value - excess);
+
+            assert_eq!(
+                matches!(error, SimulationError::MaxSwallowingInfeasible { .. }),
+                exceeded,
+                "excess {excess}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagnosis_sums_the_row_terms_in_term_order() {
+        let mut system = minimal_system_with_hydro();
+        system.submarkets[0].demand_mw = vec![100.0, 10.0];
+        let var = VarRef::new(VarFamily::HydroTurbining, 0);
+        let value = solved_value(&system, var);
+        // The two huge coefficients cancel only when they are added next to each other, so the
+        // sum of the three products depends on the order of the terms.
+        let coefficients = [1e16, -1e16, 1.0];
+        let forward = coefficients.iter().fold(0.0, |sum, c| sum + c * value);
+        let reverse = coefficients
+            .iter()
+            .rev()
+            .fold(0.0, |sum, c| sum + c * value);
+        assert!(
+            reverse - forward > 1e-3,
+            "the order must change the sum: {forward} in order, {reverse} reversed"
+        );
+        let terms = coefficients
+            .map(|coefficient| LinearTerm { var, coefficient })
+            .to_vec();
+
+        let (error, _) = diagnose_rows(&system, vec![engmax_row(0, 0, terms, forward)]);
+
+        assert!(
+            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            "the row is met exactly in term order: {error:?}"
+        );
+    }
+
+    #[test]
     fn stage_model_without_max_swallowing_adds_no_max_swallowing_rows() {
         let system = minimal_system_with_hydro();
         let indexing = Indexing::from_system(&system);
@@ -702,12 +889,10 @@ mod tests {
 
         let rows = model.constraints.max_swallowing();
         assert_eq!(rows.len(), 2);
-        let plant = &system.hydro_plants[0].name;
-        for (period, expected) in [(1, 11.0), (2, 13.0)] {
-            let name = format!("engmax[p={plant},t={period}]");
+        for (period, expected) in [(0, 11.0), (1, 13.0)] {
             let row = rows
                 .iter()
-                .find(|row| row.name == name)
+                .find(|row| row.row == RowRef::MaxSwallowing { plant: 0, period })
                 .expect("max swallowing row for every period");
             assert_eq!(row.rhs, expected);
         }
