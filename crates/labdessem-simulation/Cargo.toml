@@ -25,5 +25,9 @@ slow-tests = []
 name = "heap_profile"
 harness = false
 
+[[test]]
+name = "alloc_ceiling"
+harness = false
+
 [lints]
 workspace = true
