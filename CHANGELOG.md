@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/design/future-cost-function.md` no longer says that `OPER_FCF.bin` is compatible with DECOMP/DESSEM cut files (audit NU-R04): it is a FlatBuffers layout of its own
 - The network term of the CMB is summed in ascending branch order instead of hash map order, so repeated runs of the same case give bit-identical `resultado_cmobar.csv` and `CMO` values; compared with earlier runs only the last bits can differ
 - **BREAKING**: `IterationReport` has the public field `phase_times`; code that builds an `IterationReport` with a struct literal must set it (`PhaseTimes::default()` keeps the old behaviour)
+- **BREAKING**: `SolverInterface::load_model` takes the `LpTemplate` by value and returns `Result<(), SolverError>`
+  - Before: `fn load_model(&mut self, template: &LpTemplate)`; `HighsSolver` copied the nine template vectors on every load and panicked on a template that failed `LpTemplate::validate`
+  - Now: `fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError>`; `HighsSolver` keeps the template's vectors without copying them, and an invalid template returns `SolverError::InvalidTemplate` with the `validate` message and leaves the previously loaded model in place
+  - No run changes: every result file and objective is bit-identical (golden comparison without recapture)
+  - To migrate, pass the template by value (`solver.load_model(template)?`), clone it first only if you still need it after the call, and add a `SolverError::InvalidTemplate(_)` arm to exhaustive matches on `SolverError`
 
 ## [0.13.0] - 2026-11-27
 

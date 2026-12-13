@@ -50,6 +50,9 @@ pub enum SolverError {
 
     /// I/O error from underlying system.
     Io(String),
+
+    /// The LP template failed `LpTemplate::validate`; carries its message.
+    InvalidTemplate(String),
 }
 
 impl fmt::Display for SolverError {
@@ -84,6 +87,7 @@ impl fmt::Display for SolverError {
                 )
             }
             Self::Io(message) => write!(f, "I/O error: {message}"),
+            Self::InvalidTemplate(message) => write!(f, "invalid LP template: {message}"),
         }
     }
 }
@@ -181,6 +185,15 @@ mod tests {
         let s = err.to_string();
         assert!(s.contains("I/O error"));
         assert!(s.contains("file not found"));
+    }
+
+    #[test]
+    fn solver_error_display_invalid_template() {
+        let err = SolverError::InvalidTemplate("col_starts length 1 != num_cols + 1 (2)".into());
+        assert_eq!(
+            err.to_string(),
+            "invalid LP template: col_starts length 1 != num_cols + 1 (2)"
+        );
     }
 
     #[test]

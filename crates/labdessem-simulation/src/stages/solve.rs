@@ -39,7 +39,7 @@ pub(crate) fn solve_model_direct(
     times.template += started_at.elapsed();
 
     let started_at = Instant::now();
-    solver.load_model(&template);
+    solver.load_model(template)?;
     let solved = solver.solve(None);
     times.solver += started_at.elapsed();
 

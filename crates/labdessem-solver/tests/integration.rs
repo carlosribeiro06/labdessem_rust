@@ -83,7 +83,9 @@ fn infeasible_lp() -> LpTemplate {
 #[test]
 fn solve_simple_bounded_lp() {
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&simple_bounded_lp());
+    solver
+        .load_model(simple_bounded_lp())
+        .expect("valid template");
 
     let sol = solver.solve(None).expect("should solve");
 
@@ -102,7 +104,7 @@ fn solve_simple_bounded_lp() {
 #[test]
 fn solve_binary_lp() {
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&binary_lp());
+    solver.load_model(binary_lp()).expect("valid template");
 
     let sol = solver.solve(None).expect("should solve");
 
@@ -121,7 +123,7 @@ fn solve_binary_lp() {
 #[test]
 fn solve_two_var_lp() {
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&two_var_lp());
+    solver.load_model(two_var_lp()).expect("valid template");
 
     let sol = solver.solve(None).expect("should solve");
 
@@ -140,7 +142,7 @@ fn solve_two_var_lp() {
 #[test]
 fn solve_infeasible_returns_error() {
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&infeasible_lp());
+    solver.load_model(infeasible_lp()).expect("valid template");
 
     let result = solver.solve(None);
 
@@ -150,7 +152,9 @@ fn solve_infeasible_returns_error() {
 #[test]
 fn statistics_accumulate_across_solves() {
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&simple_bounded_lp());
+    solver
+        .load_model(simple_bounded_lp())
+        .expect("valid template");
 
     let _ = solver.solve(None).expect("first solve");
     let _ = solver.solve(None).expect("second solve");
@@ -183,7 +187,7 @@ fn add_rows_tightens_objective() {
         row_upper: vec![],
         col_domains: vec![VariableDomain::Continuous; 2],
     };
-    solver.load_model(&template);
+    solver.load_model(template).expect("valid template");
 
     let sol1 = solver.solve(None).expect("first solve");
     assert!(sol1.objective.abs() < 1e-6, "unrestricted: obj should be 0");
@@ -210,7 +214,9 @@ fn add_rows_tightens_objective() {
 #[test]
 fn set_col_bounds_changes_solution() {
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&simple_bounded_lp());
+    solver
+        .load_model(simple_bounded_lp())
+        .expect("valid template");
 
     let sol1 = solver.solve(None).expect("first solve");
     assert!((sol1.objective - 1.0).abs() < 1e-6);
@@ -237,7 +243,9 @@ fn apply_profile_does_not_crash() {
     };
     solver.apply_profile(&profile);
 
-    solver.load_model(&simple_bounded_lp());
+    solver
+        .load_model(simple_bounded_lp())
+        .expect("valid template");
     let sol = solver
         .solve(None)
         .expect("should solve with custom profile");
@@ -253,7 +261,9 @@ fn profile_threads_reach_highs() {
     // test can check, after the expected successes.
     let worker = std::thread::spawn(|| {
         let mut solver = HighsSolver::new().expect("should create solver");
-        solver.load_model(&simple_bounded_lp());
+        solver
+            .load_model(simple_bounded_lp())
+            .expect("valid template");
 
         solver.apply_profile(&HighsProfile {
             threads: 2,
@@ -298,7 +308,9 @@ fn profile_threads_above_i32_max_panic() {
     // value; HiGHS rejects it as out of range and the `highs` crate panics while
     // setting the option, before HiGHS creates any thread.
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&simple_bounded_lp());
+    solver
+        .load_model(simple_bounded_lp())
+        .expect("valid template");
     solver.apply_profile(&HighsProfile {
         threads: 1 << 31,
         ..HighsProfile::default()
@@ -309,7 +321,7 @@ fn profile_threads_above_i32_max_panic() {
 #[test]
 fn get_basis_returns_correct_dimensions() {
     let mut solver = HighsSolver::new().expect("should create solver");
-    solver.load_model(&two_var_lp());
+    solver.load_model(two_var_lp()).expect("valid template");
     let _ = solver.solve(None).expect("should solve");
 
     let mut basis = Basis::new(0, 0);

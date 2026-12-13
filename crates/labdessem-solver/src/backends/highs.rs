@@ -279,36 +279,47 @@ impl SolverInterface for HighsSolver {
         // ones documented on `HighsProfile`).
     }
 
-    fn load_model(&mut self, template: &LpTemplate) {
-        // DEBT(DEBT-001): expect on validate() result — payoff: typed Result from load_model (E6, tickets 069-071)
-        #[allow(
-            clippy::expect_used,
-            reason = "DEBT-001: validate() is the precondition check; invalid template is a caller bug, panic path kept until E6 typed errors"
-        )]
-        template.validate().expect("invalid LpTemplate");
+    fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError> {
+        template.validate().map_err(SolverError::InvalidTemplate)?;
 
-        self.num_cols = template.num_cols;
-        self.num_rows = template.num_rows;
+        let LpTemplate {
+            num_cols,
+            num_rows,
+            col_starts,
+            row_indices,
+            values,
+            col_lower,
+            col_upper,
+            objective,
+            row_lower,
+            row_upper,
+            col_domains,
+            ..
+        } = template;
+
+        self.num_cols = num_cols;
+        self.num_rows = num_rows;
 
         // Cache template data
         self.template_cache = Some(LpTemplateCache {
-            col_starts: template.col_starts.clone(),
-            row_indices: template.row_indices.clone(),
-            values: template.values.clone(),
-            row_lower: template.row_lower.clone(),
-            row_upper: template.row_upper.clone(),
-            col_lower: template.col_lower.clone(),
-            col_upper: template.col_upper.clone(),
-            objective: template.objective.clone(),
-            col_domains: template.col_domains.clone(),
-            num_cols: template.num_cols,
-            num_rows: template.num_rows,
+            col_starts,
+            row_indices,
+            values,
+            row_lower,
+            row_upper,
+            col_lower,
+            col_upper,
+            objective,
+            col_domains,
+            num_cols,
+            num_rows,
         });
 
         // Resize buffers
         self.primal_buffer.resize(self.num_cols, 0.0);
         self.dual_buffer.resize(self.num_rows, 0.0);
         self.reduced_cost_buffer.resize(self.num_cols, 0.0);
+        Ok(())
     }
 
     fn add_rows(&mut self, rows: &RowBatch) {
@@ -500,13 +511,13 @@ mod tests {
     /// Checks that `dual[0]` is `expected` and the central finite difference of the objective
     /// with respect to the declared rhs of row 0.
     fn assert_row_dual_matches_finite_difference(
-        template: &LpTemplate,
+        template: LpTemplate,
         bounds_at: fn(f64) -> (f64, f64),
         rhs: f64,
         expected: f64,
     ) {
         let mut solver = HighsSolver::new().unwrap();
-        solver.load_model(template);
+        solver.load_model(template).expect("valid template");
         let dual = solver.solve(None).expect("should solve").dual[0];
 
         let upper = objective_at(&mut solver, bounds_at, rhs + DUAL_FD_STEP);
@@ -527,7 +538,7 @@ mod tests {
     fn ge_row_dual_matches_finite_difference() {
         // min x + 2y s.t. x + y >= 1: d(objective)/d(rhs) = 1
         assert_row_dual_matches_finite_difference(
-            &two_var_lp(),
+            two_var_lp(),
             |rhs| (rhs, f64::INFINITY),
             1.0,
             1.0,
@@ -552,7 +563,7 @@ mod tests {
             col_domains: vec![VariableDomain::Continuous],
         };
         assert_row_dual_matches_finite_difference(
-            &template,
+            template,
             |rhs| (f64::NEG_INFINITY, rhs),
             3.0,
             -1.0,
@@ -567,7 +578,7 @@ mod tests {
             row_upper: vec![2.0],
             ..two_var_lp()
         };
-        assert_row_dual_matches_finite_difference(&template, |rhs| (rhs, rhs), 2.0, 1.0);
+        assert_row_dual_matches_finite_difference(template, |rhs| (rhs, rhs), 2.0, 1.0);
     }
 
     #[test]
@@ -586,16 +597,43 @@ mod tests {
     fn highs_solver_load_simple_model() {
         let mut solver = HighsSolver::new().unwrap();
         let template = simple_bounded_lp();
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
         assert_eq!(solver.num_cols, 1);
         assert_eq!(solver.num_rows, 0);
+    }
+
+    #[test]
+    fn load_model_rejects_invalid_template_and_keeps_previous_model() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver
+            .load_model(simple_bounded_lp())
+            .expect("valid template");
+        let objective_before = solver.solve(None).expect("should solve").objective;
+
+        let invalid = LpTemplate {
+            col_starts: vec![0],
+            ..two_var_lp()
+        };
+        let message = invalid.validate().expect_err("fixture must be invalid");
+        let error = solver
+            .load_model(invalid)
+            .expect_err("invalid template must be rejected");
+        assert!(
+            matches!(&error, SolverError::InvalidTemplate(got) if *got == message),
+            "expected InvalidTemplate({message:?}), got {error:?}"
+        );
+
+        assert_eq!(solver.num_cols, 1);
+        assert_eq!(solver.num_rows, 0);
+        let objective_after = solver.solve(None).expect("should solve").objective;
+        assert_eq!(objective_after.to_bits(), objective_before.to_bits());
     }
 
     #[test]
     fn solve_simple_lp() {
         let mut solver = HighsSolver::new().unwrap();
         let template = simple_bounded_lp();
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
 
         let sol = solver.solve(None).expect("should solve");
 
@@ -613,7 +651,7 @@ mod tests {
     fn solve_two_var_lp() {
         let mut solver = HighsSolver::new().unwrap();
         let template = two_var_lp();
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
 
         let sol = solver.solve(None).expect("should solve");
 
@@ -629,7 +667,7 @@ mod tests {
     fn solve_tracks_statistics() {
         let mut solver = HighsSolver::new().unwrap();
         let template = simple_bounded_lp();
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
 
         let _ = solver.solve(None).unwrap();
         let stats = solver.statistics();
@@ -649,7 +687,7 @@ mod tests {
     fn get_basis_returns_valid_sizes() {
         let mut solver = HighsSolver::new().unwrap();
         let template = two_var_lp();
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
         let _ = solver.solve(None).unwrap();
 
         let mut basis = Basis::new(0, 0);

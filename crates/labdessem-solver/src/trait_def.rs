@@ -20,9 +20,13 @@ pub trait SolverInterface: Send {
 
     /// Load a pre-assembled LP, replacing any previous model.
     ///
-    /// The template must pass `validate()` before calling this method.
-    /// After load, the solver is ready for `solve()`.
-    fn load_model(&mut self, template: &LpTemplate);
+    /// The template is consumed. After load, the solver is ready for `solve()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolverError::InvalidTemplate` if the template fails `LpTemplate::validate`;
+    /// the model loaded before the call stays loaded.
+    fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError>;
 
     /// Add a batch of constraint rows to the current model.
     ///
@@ -89,6 +93,7 @@ pub trait SolverInterface: Send {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::BasisStatus;
@@ -125,12 +130,14 @@ mod tests {
 
         fn apply_profile(&mut self, _profile: &Self::Profile) {}
 
-        fn load_model(&mut self, template: &LpTemplate) {
+        fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError> {
+            template.validate().map_err(SolverError::InvalidTemplate)?;
             self.num_cols = template.num_cols;
             self.num_rows = template.num_rows;
             self.primal = vec![0.0; template.num_cols];
             self.dual = vec![0.0; template.num_rows];
             self.reduced_costs = vec![0.0; template.num_cols];
+            Ok(())
         }
 
         fn add_rows(&mut self, rows: &RowBatch) {
@@ -226,7 +233,7 @@ mod tests {
             col_domains: vec![VariableDomain::Continuous; 2],
         };
 
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
 
         let result = solver.solve(None);
         assert!(result.is_ok());
@@ -257,7 +264,7 @@ mod tests {
             col_domains: vec![VariableDomain::Continuous; 3],
         };
 
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
         let _ = solver.solve(None);
 
         let mut basis = Basis::new(0, 0);
