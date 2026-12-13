@@ -24,9 +24,7 @@ pub fn solve_linear_system(matrix: &Matrix, rhs: &[f64]) -> Result<Vec<f64>, Net
 
     let mut augmented = Matrix::zeros(n, n + 1);
     for row in 0..n {
-        for col in 0..n {
-            augmented[(row, col)] = matrix[(row, col)];
-        }
+        augmented.row_mut(row)[..n].copy_from_slice(matrix.row(row));
         augmented[(row, n)] = rhs[row];
     }
 

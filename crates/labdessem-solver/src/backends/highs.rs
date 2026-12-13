@@ -201,7 +201,7 @@ impl HighsSolver {
             problem = problem.set_threads(self.profile.threads);
         }
 
-        // Build constraints from CSC format
+        // Build constraints from the row-wise copy of the matrix
         self.constraints.clear();
         self.row_dual_negated.clear();
         for row in 0..cache.num_rows {
@@ -421,8 +421,6 @@ impl SolverInterface for HighsSolver {
 
         if basis.is_some() {
             self.statistics.basis_offered += 1;
-            // Note: good_lp doesn't support warm-start basis injection
-            // Basis is ignored but counted in statistics
         }
 
         // Check if any variables are binary
