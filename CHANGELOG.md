@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now: `load_model`, `add_rows` and `solve` (for a row changed by `set_row_bounds`) return `SolverError::UnsupportedRow { row, kind }`, with `kind` `UnsupportedRowKind::Range` or `UnsupportedRowKind::Free`
   - No run changes: the models the simulation builds have no such rows (golden comparison without recapture)
   - To migrate, split a range row into one `<=` row and one `>=` row before loading it, drop rows without bounds, and add a `SolverError::UnsupportedRow { .. }` arm to exhaustive matches on `SolverError`
+- **BREAKING**: The dense linear algebra of `labdessem_network` takes and returns `labdessem_network::Matrix`, a row-major matrix stored in one `Vec<f64>`
+  - Before: `invert_matrix(&[Vec<f64>]) -> Result<Vec<Vec<f64>>, NetworkError>`, `solve_linear_system(Vec<Vec<f64>>, Vec<f64>) -> Result<Vec<f64>, NetworkError>` and `multiply_matrices(&[Vec<f64>], &[Vec<f64>]) -> Result<Vec<Vec<f64>>, NetworkError>`
+  - Now: `invert_matrix(&Matrix) -> Result<Matrix, NetworkError>`, `solve_linear_system(&Matrix, &[f64]) -> Result<Vec<f64>, NetworkError>` and `multiply_matrices(&Matrix, &Matrix) -> Result<Matrix, NetworkError>`; `solve_linear_system` returns `NetworkError::NonSquareMatrix` for a non-square matrix instead of panicking or ignoring the extra columns
+  - No run changes: the PTDF and every result file are bit-identical (golden comparison without recapture)
+  - To migrate, build the operands with `Matrix::from_rows(&rows)?` or `Matrix::zeros` plus `matrix[(i, j)] = value`, and read the results with `matrix.row(i)` or `matrix[(i, j)]`
 
 ## [0.13.0] - 2026-11-27
 
