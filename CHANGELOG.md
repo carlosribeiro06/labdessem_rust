@@ -81,6 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now they return `Matrix` (`compute_ptdf` returns `Result<Matrix, NetworkError>`), and `DcNetworkModel` keeps the PTDF in one `Matrix`; `DcNetworkModel::ptdf_row_for_branch` keeps its signature
   - No run changes (golden comparison without recapture)
   - To migrate, read the results with `matrix[(i, j)]` or `matrix.row(i)` instead of `rows[i][j]`
+- **BREAKING**: `build_branch_susceptance_diag` returns the branch susceptances as a vector
+  - Before: it returned an `L × L` diagonal matrix as `Vec<Vec<f64>>`
+  - Now it returns `Vec<f64>` with `1 / x` of each branch, in branch order, and `compute_ptdf` scales the incidence rows by it instead of multiplying by a diagonal matrix
+  - No run changes (golden comparison without recapture)
+  - To migrate, read `diagonal[k]` instead of `matrix[k][k]`
 
 ## [0.13.0] - 2026-11-27
 

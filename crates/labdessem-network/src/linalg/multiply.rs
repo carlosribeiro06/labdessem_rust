@@ -3,7 +3,17 @@
 use crate::error::NetworkError;
 use crate::linalg::matrix::Matrix;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MULTIPLY_UPDATES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Multiply two matrices.
+///
+/// Row `i` of the product starts at `+0.0` and receives `left[(i, k)] * right[(k, j)]` for
+/// increasing `k`; terms whose left operand is `0.0` or `-0.0` are skipped, so the work is
+/// `nnz(left) * right.cols()` multiply-adds. The result has the same bits as the dense triple loop
+/// when every element of `right` is finite: a skipped term `0 * inf` would be `NaN` there.
 ///
 /// # Errors
 ///
@@ -25,13 +35,16 @@ pub fn multiply_matrices(left: &Matrix, right: &Matrix) -> Result<Matrix, Networ
 
     let mut product = Matrix::zeros(left.rows(), right.cols());
     for row_idx in 0..left.rows() {
-        let left_row = left.row(row_idx);
-        for column_idx in 0..right.cols() {
-            let mut value = 0.0;
-            for k in 0..left.cols() {
-                value += left_row[k] * right[(k, column_idx)];
+        let product_row = product.row_mut(row_idx);
+        for (k, &a) in left.row(row_idx).iter().enumerate() {
+            if a == 0.0 {
+                continue;
             }
-            product[(row_idx, column_idx)] = value;
+            for (value, &b) in product_row.iter_mut().zip(right.row(k)) {
+                *value += a * b;
+                #[cfg(test)]
+                MULTIPLY_UPDATES.with(|updates| updates.set(updates.get() + 1));
+            }
         }
     }
 
@@ -41,7 +54,9 @@ pub fn multiply_matrices(left: &Matrix, right: &Matrix) -> Result<Matrix, Networ
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::multiply_matrices;
+    use std::cell::Cell;
+
+    use super::{MULTIPLY_UPDATES, multiply_matrices};
     use crate::error::NetworkError;
     use crate::linalg::matrix::Matrix;
     use crate::linalg::reference::{assert_bits_eq, multiply_dense};
@@ -54,6 +69,59 @@ mod tests {
             }
         }
         matrix
+    }
+
+    fn seeded(rows: usize, cols: usize, seed: u64) -> Matrix {
+        let mut state = seed;
+        let mut matrix = Matrix::zeros(rows, cols);
+        for i in 0..rows {
+            for j in 0..cols {
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^= z >> 31;
+                matrix[(i, j)] = match z % 8 {
+                    0 => -0.0,
+                    1 => 0.0,
+                    2 => 1e-14,
+                    3 => -1e-14,
+                    _ => ((z >> 8) % 2001) as f64 / 1000.0 - 1.0,
+                };
+            }
+        }
+        matrix
+    }
+
+    #[test]
+    fn multiply_matrices_matches_dense_reference_bits() {
+        for (m, n, p) in [(1, 1, 1), (5, 7, 4), (9, 12, 8), (3, 30, 25)] {
+            for seed in 1..=20 {
+                let left = seeded(m, n, seed);
+                let right = seeded(n, p, 1000 + seed);
+                assert_bits_eq(
+                    &multiply_matrices(&left, &right).unwrap(),
+                    &multiply_dense(&left, &right).unwrap(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multiply_work_counts_only_nonzero_left_entries() {
+        let left = Matrix::from_rows(&[
+            vec![1.0, 0.0, -2.0, 0.0],
+            vec![0.0, 3.0, -0.0, 4.0],
+            vec![0.5, 0.0, 0.0, 0.0],
+        ])
+        .unwrap();
+        let right = seeded(4, 6, 7);
+
+        MULTIPLY_UPDATES.with(|updates| updates.set(0));
+        multiply_matrices(&left, &right).unwrap();
+
+        // 5 non-zero entries times 6 columns; the dense product does 3 * 4 * 6 = 72
+        assert_eq!(MULTIPLY_UPDATES.with(Cell::get), 30);
     }
 
     #[test]

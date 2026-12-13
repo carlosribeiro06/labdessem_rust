@@ -1,23 +1,19 @@
-//! Diagonal branch susceptance matrix (D) construction.
+//! Branch susceptance vector (the diagonal of D).
 //!
-//! A diagonal matrix where `D[k][k] = 1/X_k` represents the susceptance
-//! of branch k. Used in the PTDF computation: `PTDF = D × A × B⁻¹`.
+//! `D` is the diagonal matrix with `D[k][k] = 1/X_k`, the susceptance of branch k. Only its
+//! diagonal is stored. Used in the PTDF computation: `PTDF = D × A × B⁻¹`.
 
 use labdessem_core::system::System;
 
-/// Build the diagonal branch susceptance matrix.
+/// Build the diagonal of the branch susceptance matrix.
 ///
-/// Returns a n×n diagonal matrix where n is the number of branches,
-/// with `D[k][k] = 1/X_k` for branch k.
-pub fn build_branch_susceptance_diag(system: &System) -> Vec<Vec<f64>> {
-    let size = system.branches.len();
-    let mut matrix = vec![vec![0.0; size]; size];
-
-    for (branch_idx, branch) in system.branches.iter().enumerate() {
-        matrix[branch_idx][branch_idx] = 1.0 / branch.reactance_pu;
-    }
-
-    matrix
+/// Returns a vector of length n, the number of branches, with `diagonal[k] = 1/X_k` for branch k.
+pub fn build_branch_susceptance_diag(system: &System) -> Vec<f64> {
+    system
+        .branches
+        .iter()
+        .map(|branch| 1.0 / branch.reactance_pu)
+        .collect()
 }
 
 #[cfg(test)]
@@ -74,7 +70,7 @@ mod tests {
     fn test_susceptance_diag_empty() {
         let system = minimal_system(vec![]);
         let result = build_branch_susceptance_diag(&system);
-        assert_eq!(result, [] as [Vec<f64>; 0]);
+        assert_eq!(result, [] as [f64; 0]);
     }
 
     #[test]
@@ -84,8 +80,7 @@ mod tests {
 
         let result = build_branch_susceptance_diag(&system);
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].len(), 1);
-        assert!((result[0][0] - 10.0).abs() < 1e-9);
+        assert!((result[0] - 10.0).abs() < 1e-9);
     }
 
     #[test]
@@ -99,17 +94,8 @@ mod tests {
         let result = build_branch_susceptance_diag(&system);
         assert_eq!(result.len(), 3);
 
-        // Check diagonal values
-        assert!((result[0][0] - 10.0).abs() < 1e-9);
-        assert!((result[1][1] - 5.0).abs() < 1e-9);
-        assert!((result[2][2] - 2.0).abs() < 1e-9);
-
-        // Check off-diagonal are zero
-        assert_eq!(result[0][1], 0.0);
-        assert_eq!(result[0][2], 0.0);
-        assert_eq!(result[1][0], 0.0);
-        assert_eq!(result[1][2], 0.0);
-        assert_eq!(result[2][0], 0.0);
-        assert_eq!(result[2][1], 0.0);
+        assert!((result[0] - 10.0).abs() < 1e-9);
+        assert!((result[1] - 5.0).abs() < 1e-9);
+        assert!((result[2] - 2.0).abs() < 1e-9);
     }
 }

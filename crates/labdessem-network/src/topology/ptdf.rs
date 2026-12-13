@@ -9,7 +9,7 @@
 //!
 //! Computed as: `PTDF = D × A × B⁻¹`
 //! where:
-//! - D = diagonal branch susceptance matrix
+//! - D = diagonal branch susceptance matrix, applied as a row scale of A
 //! - A = reduced incidence matrix
 //! - B = reduced nodal susceptance matrix
 
@@ -36,19 +36,26 @@ pub fn compute_ptdf(
     non_slack_bus_positions: &HashMap<BusId, usize>,
 ) -> Result<Matrix, NetworkError> {
     let reduced_b = build_reduced_susceptance(system, non_slack_bus_positions);
-    // Building D from rows is temporary: ticket-032 replaces D by a diagonal vector.
-    let branch_susceptance_diag = Matrix::from_rows(&build_branch_susceptance_diag(system))?;
-    let reduced_incidence = build_reduced_incidence(system, non_slack_bus_positions);
+    let branch_susceptance_diag = build_branch_susceptance_diag(system);
+    let mut scaled_incidence = build_reduced_incidence(system, non_slack_bus_positions);
+    for (branch_idx, &susceptance) in branch_susceptance_diag.iter().enumerate() {
+        for element in scaled_incidence.row_mut(branch_idx) {
+            // `0.0 +` turns a `-0.0` product into `+0.0`, as the dense sum from `0.0` did
+            *element = 0.0 + susceptance * *element;
+        }
+    }
 
     let inverse_reduced_b = invert_matrix(&reduced_b)?;
-    let branch_times_incidence = multiply_matrices(&branch_susceptance_diag, &reduced_incidence)?;
-    multiply_matrices(&branch_times_incidence, &inverse_reduced_b)
+    multiply_matrices(&scaled_incidence, &inverse_reduced_b)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+    use crate::linalg::multiply::MULTIPLY_UPDATES;
     use crate::linalg::reference::{assert_bits_eq, invert_per_column, multiply_dense};
     use labdessem_core::{
         entities::Branch,
@@ -159,8 +166,8 @@ mod tests {
         assert!((result[(1, 1)].abs() - 1.0).abs() < 1e-9);
     }
 
-    #[test]
-    fn compute_ptdf_matches_reference_bits() {
+    fn synthetic_cases() -> Vec<(System, HashMap<BusId, usize>)> {
+        let mut cases = Vec::new();
         for (buses, branches) in [(24, 38), (60, 100)] {
             let dims = SyntheticDims {
                 buses,
@@ -180,19 +187,49 @@ mod tests {
                     .enumerate()
                     .map(|(position, bus)| (bus.id, position))
                     .collect();
-
-                let reduced_b = build_reduced_susceptance(&system, &positions);
-                let diag = Matrix::from_rows(&build_branch_susceptance_diag(&system)).unwrap();
-                let incidence = build_reduced_incidence(&system, &positions);
-                let expected = multiply_dense(
-                    &multiply_dense(&diag, &incidence).unwrap(),
-                    &invert_per_column(&reduced_b).unwrap(),
-                )
-                .unwrap();
-
-                let ptdf = compute_ptdf(&system, &positions).unwrap();
-                assert_bits_eq(&ptdf, &expected);
+                cases.push((system, positions));
             }
+        }
+        cases
+    }
+
+    #[test]
+    fn compute_ptdf_matches_reference_bits() {
+        for (system, positions) in synthetic_cases() {
+            let reduced_b = build_reduced_susceptance(&system, &positions);
+            let diagonal = build_branch_susceptance_diag(&system);
+            let mut diag = Matrix::zeros(diagonal.len(), diagonal.len());
+            for (branch_idx, &susceptance) in diagonal.iter().enumerate() {
+                diag[(branch_idx, branch_idx)] = susceptance;
+            }
+            let incidence = build_reduced_incidence(&system, &positions);
+            let expected = multiply_dense(
+                &multiply_dense(&diag, &incidence).unwrap(),
+                &invert_per_column(&reduced_b).unwrap(),
+            )
+            .unwrap();
+
+            let ptdf = compute_ptdf(&system, &positions).unwrap();
+            assert_bits_eq(&ptdf, &expected);
+        }
+    }
+
+    #[test]
+    fn compute_ptdf_work_is_incidence_nnz_times_buses() {
+        for (system, positions) in synthetic_cases() {
+            let incidence = build_reduced_incidence(&system, &positions);
+            let incidence_nnz = (0..incidence.rows())
+                .flat_map(|row| incidence.row(row))
+                .filter(|&&element| element != 0.0)
+                .count() as u64;
+
+            MULTIPLY_UPDATES.with(|updates| updates.set(0));
+            compute_ptdf(&system, &positions).unwrap();
+
+            assert_eq!(
+                MULTIPLY_UPDATES.with(Cell::get),
+                incidence_nnz * incidence.cols() as u64
+            );
         }
     }
 }
