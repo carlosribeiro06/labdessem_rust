@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::system::System;
-use labdessem_model::indexing::{ColumnOffsets, Indexing};
+use labdessem_model::indexing::Indexing;
 use labdessem_model::{ColumnLayout, Model, RowLayout, RowRef, SolveMode, VarFamily, names};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, detect_flow_violations};
 use labdessem_solver::{
@@ -37,11 +37,79 @@ pub(crate) struct StageSolution {
     pub(crate) rows: RowLayout,
 }
 
-/// Solve a model using the HiGHS solver, returning LpSolution directly. Adds the wall time of the
-/// template build, the solver call and the solution extraction to `times`.
+/// Commitment of a MILP solution, to be fixed in the LP-FIXED models solved after it: the columns
+/// of the four commitment families (thermal commitment, startup, shutdown and hydro commitment),
+/// in column order, and the 0/1 value each takes. The layout is the same in the MILP, LP-FIXED and
+/// relaxed models, so the columns of the MILP solution are the columns to patch.
+#[derive(Debug)]
+pub(crate) struct CommitmentFixes {
+    columns: Vec<usize>,
+    values: Vec<f64>,
+}
+
+impl CommitmentFixes {
+    /// Rounds the commitment columns of `source` at one half: `>= 0.5` fixes 1, anything else 0.
+    ///
+    /// # Errors
+    ///
+    /// `SimulationError::IterativeProcess` naming the family and the column when `source.primal`
+    /// ends before a commitment column.
+    pub(crate) fn from_solution(
+        system: &System,
+        source: &LpSolution,
+    ) -> Result<Self, SimulationError> {
+        let offsets = Indexing::from_system(system).compute_column_offsets(system.horizon.periods);
+        let families = [
+            (
+                VarFamily::ThermalCommitment,
+                offsets.thermal_commitment..offsets.thermal_startup,
+            ),
+            (
+                VarFamily::ThermalStartup,
+                offsets.thermal_startup..offsets.thermal_shutdown,
+            ),
+            (
+                VarFamily::ThermalShutdown,
+                offsets.thermal_shutdown..offsets.hydro_commitment,
+            ),
+            (
+                VarFamily::HydroCommitment,
+                offsets.hydro_commitment..offsets.total,
+            ),
+        ];
+        let count = offsets.total - offsets.thermal_commitment;
+        let mut columns = Vec::with_capacity(count);
+        let mut values = Vec::with_capacity(count);
+        for (family, range) in families {
+            for column in range {
+                let Some(value) = source.primal.get(column) else {
+                    return Err(SimulationError::IterativeProcess(format!(
+                        "the MILP solution has {} columns and none for {family:?} column {column}",
+                        source.primal.len()
+                    )));
+                };
+                columns.push(column);
+                values.push(if *value >= 0.5 { 1.0 } else { 0.0 });
+            }
+        }
+        Ok(Self { columns, values })
+    }
+
+    /// Fixes the commitment columns of the model `solver` has loaded. The one writer of the
+    /// commitment bounds (R40): call it after `load_model` and before the first `solve`, which
+    /// stays cold.
+    pub(crate) fn apply(&self, solver: &mut HighsSolver) {
+        solver.set_col_bounds(&self.columns, &self.values, &self.values);
+    }
+}
+
+/// Solve a model using the HiGHS solver, returning LpSolution directly. `fixes` is applied to the
+/// loaded model before the solve. Adds the wall time of the template build, the solver call and
+/// the solution extraction to `times`.
 pub(crate) fn solve_model_direct(
     solver: &mut HighsSolver,
     model: &Model,
+    fixes: Option<&CommitmentFixes>,
     times: &mut PhaseTimes,
 ) -> Result<LpSolution, SolverError> {
     let started_at = Instant::now();
@@ -50,6 +118,9 @@ pub(crate) fn solve_model_direct(
 
     let started_at = Instant::now();
     solver.load_model(template)?;
+    if let Some(fixes) = fixes {
+        fixes.apply(solver);
+    }
     let solved = solver.solve(None);
     times.solver += started_at.elapsed();
 
@@ -59,45 +130,13 @@ pub(crate) fn solve_model_direct(
     solution
 }
 
-/// Apply commitment fixes from a previous MILP solution.
-pub(crate) fn apply_commitment_fixes(
-    model: &mut Model,
-    source: &LpSolution,
-    col_offsets: &ColumnOffsets,
-) {
-    for (idx, variable) in model.variables.thermal_commitment.iter_mut().enumerate() {
-        let value = source.primal[col_offsets.thermal_commitment + idx];
-        variable.fixed_value = Some(if value >= 0.5 { 1.0 } else { 0.0 });
-    }
-
-    for (idx, variable) in model.variables.thermal_startup.iter_mut().enumerate() {
-        let value = source.primal[col_offsets.thermal_startup + idx];
-        variable.fixed_value = Some(if value >= 0.5 { 1.0 } else { 0.0 });
-    }
-
-    for (idx, variable) in model.variables.thermal_shutdown.iter_mut().enumerate() {
-        let value = source.primal[col_offsets.thermal_shutdown + idx];
-        variable.fixed_value = Some(if value >= 0.5 { 1.0 } else { 0.0 });
-    }
-
-    for (idx, variable) in model.variables.hydro_commitment.iter_mut().enumerate() {
-        let value = source.primal[col_offsets.hydro_commitment + idx];
-        variable.fixed_value = Some(if value >= 0.5 { 1.0 } else { 0.0 });
-    }
-}
-
 fn stage_model(
     system: &System,
     solve_mode: SolveMode,
-    commitment_source: Option<&LpSolution>,
     indexing: &Indexing,
-    col_offsets: &ColumnOffsets,
     max_swallowing_bounds: Option<&MaxSwallowingBounds>,
 ) -> Result<Model, SimulationError> {
     let mut model = Model::from_system(system, solve_mode);
-    if let Some(commitment_source) = commitment_source {
-        apply_commitment_fixes(&mut model, commitment_source, col_offsets);
-    }
     if let Some(bounds) = max_swallowing_bounds {
         model
             .constraints
@@ -115,12 +154,15 @@ const MAX_SWALLOWING_EXCEED_TOL_HM3: f64 = 1e-6;
 ///
 /// Returns `SimulationError::MaxSwallowingInfeasible` when the max-swallowing-free model is feasible and
 /// some row is exceeded, and `SimulationError::Solver(error)` (the original error,
-/// unchanged) otherwise.
+/// unchanged) otherwise. `fixes` is the commitment the failing solve fixed, applied to the
+/// max-swallowing-free model too.
+#[allow(clippy::too_many_arguments)]
 fn diagnose_max_swallowing_infeasibility(
     solver: &mut HighsSolver,
     system: &System,
     failing_model: &Model,
     max_swallowing_free_model: &Model,
+    fixes: Option<&CommitmentFixes>,
     stage: IterationStage,
     iteration: usize,
     error: SolverError,
@@ -129,6 +171,7 @@ fn diagnose_max_swallowing_infeasibility(
     let Ok(solution) = solve_model_direct(
         solver,
         max_swallowing_free_model,
+        fixes,
         &mut PhaseTimes::default(),
     ) else {
         return SimulationError::Solver(error);
@@ -235,7 +278,7 @@ pub(crate) fn solve_stage(
     dc_network: &DcNetworkModel,
     solve_mode: SolveMode,
     accumulated_cuts: &BTreeSet<FlowCutKey>,
-    commitment_source: Option<&LpSolution>,
+    fixes: Option<&CommitmentFixes>,
     max_swallowing: Option<&mut MaxSwallowingState>,
     stage: IterationStage,
     iteration: usize,
@@ -255,14 +298,7 @@ pub(crate) fn solve_stage(
 
     let build_model =
         |bounds: Option<&MaxSwallowingBounds>, relaxed: bool| -> Result<Model, SimulationError> {
-            let mut model = stage_model(
-                system,
-                solve_mode,
-                commitment_source,
-                &indexing,
-                &col_offsets,
-                bounds,
-            )?;
+            let mut model = stage_model(system, solve_mode, &indexing, bounds)?;
             add_flow_cuts(&mut model, system, accumulated_cuts, dc_network, relaxed);
             if relaxed {
                 add_operational_limit_slacks(&mut model, system);
@@ -280,7 +316,7 @@ pub(crate) fn solve_stage(
     let horizon = system.horizon.periods;
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let (summary, rows) = match solve_model_direct(solver, &model, &mut times) {
+    let (summary, rows) = match solve_model_direct(solver, &model, fixes, &mut times) {
         Ok(summary) => (
             summary,
             RowLayout::from_constraints(&model.constraints, horizon)?,
@@ -304,21 +340,23 @@ pub(crate) fn solve_stage(
             )?;
             times.model_build += build_started_at.elapsed();
 
-            let relaxed_summary = match solve_model_direct(solver, &relaxed_model, &mut times) {
-                Ok(summary) => summary,
-                Err(SolverError::Infeasible) if max_swallowing.is_some() => {
-                    return Err(diagnose_max_swallowing_infeasibility(
-                        solver,
-                        system,
-                        &relaxed_model,
-                        &build_model(None, true)?,
-                        stage,
-                        iteration,
-                        SolverError::Infeasible,
-                    ));
-                }
-                Err(error) => return Err(error.into()),
-            };
+            let relaxed_summary =
+                match solve_model_direct(solver, &relaxed_model, fixes, &mut times) {
+                    Ok(summary) => summary,
+                    Err(SolverError::Infeasible) if max_swallowing.is_some() => {
+                        return Err(diagnose_max_swallowing_infeasibility(
+                            solver,
+                            system,
+                            &relaxed_model,
+                            &build_model(None, true)?,
+                            fixes,
+                            stage,
+                            iteration,
+                            SolverError::Infeasible,
+                        ));
+                    }
+                    Err(error) => return Err(error.into()),
+                };
             network_infeasibilities.extend(collect_network_infeasibilities(
                 system,
                 accumulated_cuts,
@@ -345,6 +383,7 @@ pub(crate) fn solve_stage(
                 system,
                 &model,
                 &build_model(None, false)?,
+                fixes,
                 stage,
                 iteration,
                 SolverError::Infeasible,
@@ -407,7 +446,7 @@ pub(crate) fn solve_stage(
 pub(crate) fn solve_stage_without_network(
     system: &System,
     solve_mode: SolveMode,
-    commitment_source: Option<&LpSolution>,
+    fixes: Option<&CommitmentFixes>,
     max_swallowing: Option<&mut MaxSwallowingState>,
     stage: IterationStage,
     iteration: usize,
@@ -421,18 +460,10 @@ pub(crate) fn solve_stage_without_network(
     io::stdout().flush().ok();
 
     let indexing = Indexing::from_system(system);
-    let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
 
     let build_model =
         |bounds: Option<&MaxSwallowingBounds>, relaxed: bool| -> Result<Model, SimulationError> {
-            let mut model = stage_model(
-                system,
-                solve_mode,
-                commitment_source,
-                &indexing,
-                &col_offsets,
-                bounds,
-            )?;
+            let mut model = stage_model(system, solve_mode, &indexing, bounds)?;
             if relaxed {
                 add_operational_limit_slacks(&mut model, system);
             }
@@ -448,7 +479,7 @@ pub(crate) fn solve_stage_without_network(
 
     let horizon = system.horizon.periods;
     let started_at = Instant::now();
-    let (summary, rows) = match solve_model_direct(solver, &model, &mut times) {
+    let (summary, rows) = match solve_model_direct(solver, &model, fixes, &mut times) {
         Ok(summary) => (
             summary,
             RowLayout::from_constraints(&model.constraints, horizon)?,
@@ -471,21 +502,23 @@ pub(crate) fn solve_stage_without_network(
             )?;
             times.model_build += build_started_at.elapsed();
 
-            let relaxed_summary = match solve_model_direct(solver, &relaxed_model, &mut times) {
-                Ok(summary) => summary,
-                Err(SolverError::Infeasible) if max_swallowing.is_some() => {
-                    return Err(diagnose_max_swallowing_infeasibility(
-                        solver,
-                        system,
-                        &relaxed_model,
-                        &build_model(None, true)?,
-                        stage,
-                        iteration,
-                        SolverError::Infeasible,
-                    ));
-                }
-                Err(error) => return Err(error.into()),
-            };
+            let relaxed_summary =
+                match solve_model_direct(solver, &relaxed_model, fixes, &mut times) {
+                    Ok(summary) => summary,
+                    Err(SolverError::Infeasible) if max_swallowing.is_some() => {
+                        return Err(diagnose_max_swallowing_infeasibility(
+                            solver,
+                            system,
+                            &relaxed_model,
+                            &build_model(None, true)?,
+                            fixes,
+                            stage,
+                            iteration,
+                            SolverError::Infeasible,
+                        ));
+                    }
+                    Err(error) => return Err(error.into()),
+                };
             operational_limit_infeasibilities.extend(collect_operational_limit_infeasibilities(
                 system,
                 &relaxed_model,
@@ -504,6 +537,7 @@ pub(crate) fn solve_stage_without_network(
                 system,
                 &model,
                 &build_model(None, false)?,
+                fixes,
                 stage,
                 iteration,
                 SolverError::Infeasible,
@@ -553,6 +587,7 @@ pub(crate) fn solve_stage_without_network(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{
+        CommitmentFixes, add_flow_cuts, add_operational_limit_slacks,
         diagnose_max_swallowing_infeasibility, solve_model_direct, solve_stage,
         solve_stage_without_network, stage_model,
     };
@@ -601,7 +636,7 @@ mod tests {
         let mut failing = Model::from_system(system, SolveMode::LinearProgramming);
         failing.constraints.linear_constraints.extend(rows);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
-        let solution = solve_model_direct(&mut solver, &free, &mut PhaseTimes::default())
+        let solution = solve_model_direct(&mut solver, &free, None, &mut PhaseTimes::default())
             .expect("the model without the rows is feasible");
 
         let error = diagnose_max_swallowing_infeasibility(
@@ -609,6 +644,7 @@ mod tests {
             system,
             &failing,
             &free,
+            None,
             IterationStage::LinearProgramming,
             1,
             SolverError::Infeasible,
@@ -746,7 +782,7 @@ mod tests {
         system.submarkets[0].demand_mw = vec![100.0, 10.0];
         let free = Model::from_system(&system, SolveMode::LinearProgramming);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
-        let solution = solve_model_direct(&mut solver, &free, &mut PhaseTimes::default())
+        let solution = solve_model_direct(&mut solver, &free, None, &mut PhaseTimes::default())
             .expect("the model without the row is feasible");
         let layout = ColumnLayout::from_variables(&free.variables);
         let column = |period| {
@@ -777,6 +813,7 @@ mod tests {
             &system,
             &failing,
             &free,
+            None,
             IterationStage::LinearProgramming,
             1,
             SolverError::Infeasible,
@@ -850,17 +887,9 @@ mod tests {
     fn stage_model_without_max_swallowing_adds_no_max_swallowing_rows() {
         let system = minimal_system_with_hydro();
         let indexing = Indexing::from_system(&system);
-        let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
 
-        let model = stage_model(
-            &system,
-            SolveMode::LinearProgramming,
-            None,
-            &indexing,
-            &col_offsets,
-            None,
-        )
-        .expect("no max swallowing bounds to build");
+        let model = stage_model(&system, SolveMode::LinearProgramming, &indexing, None)
+            .expect("no max swallowing bounds to build");
 
         assert_eq!(model.constraints.max_swallowing().len(), 0);
     }
@@ -869,7 +898,6 @@ mod tests {
     fn stage_model_with_max_swallowing_builds_rows_from_the_given_bounds() {
         let system = minimal_system_with_hydro();
         let indexing = Indexing::from_system(&system);
-        let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
         // Copied into the rows, not computed: they differ from the plant's computed bound.
         let mut bounds = MaxSwallowingBounds::new(2);
         bounds.set(0, 0, 11.0);
@@ -878,9 +906,7 @@ mod tests {
         let model = stage_model(
             &system,
             SolveMode::LinearProgramming,
-            None,
             &indexing,
-            &col_offsets,
             Some(&bounds),
         )
         .expect("all bounds are present");
@@ -900,7 +926,6 @@ mod tests {
     fn stage_model_with_incomplete_bounds_is_model_error() {
         let system = minimal_system_with_hydro();
         let indexing = Indexing::from_system(&system);
-        let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
         // horizon 2: period 1 has no bound
         let mut bounds = MaxSwallowingBounds::new(2);
         bounds.set(0, 0, 11.0);
@@ -908,9 +933,7 @@ mod tests {
         let result = stage_model(
             &system,
             SolveMode::LinearProgramming,
-            None,
             &indexing,
-            &col_offsets,
             Some(&bounds),
         );
 
@@ -1230,5 +1253,162 @@ mod tests {
             (future_cost - 155.0).abs() <= 1e-6,
             "future cost {future_cost}, expected 155 from cut B at V_T = 150 hm³"
         );
+    }
+
+    const COMMITMENT_FAMILIES: [VarFamily; 4] = [
+        VarFamily::ThermalCommitment,
+        VarFamily::ThermalStartup,
+        VarFamily::ThermalShutdown,
+        VarFamily::HydroCommitment,
+    ];
+
+    fn solution_with_primal(primal: Vec<f64>) -> LpSolution {
+        LpSolution {
+            objective: 0.0,
+            primal,
+            dual: Vec::new(),
+            reduced_costs: Vec::new(),
+            iterations: 0,
+            solve_time_seconds: 0.0,
+        }
+    }
+
+    fn column_count(system: &System) -> usize {
+        Indexing::from_system(system)
+            .compute_column_offsets(system.horizon.periods)
+            .total
+    }
+
+    /// Columns of the four commitment families of `model` in the order `from_solution` lists
+    /// them, read from the `ColumnLayout` of the model.
+    fn commitment_columns(model: &Model) -> Vec<usize> {
+        let layout = ColumnLayout::from_variables(&model.variables);
+        let mut columns = Vec::new();
+        for family in COMMITMENT_FAMILIES {
+            for index in 0..model.variables.family(family).len() {
+                columns.push(
+                    layout
+                        .column(VarRef::new(family, index))
+                        .expect("a commitment variable has a column"),
+                );
+            }
+        }
+        columns
+    }
+
+    #[test]
+    fn commitment_fixes_cover_every_commitment_column() {
+        let mut system = with_forced_line_overload(uc_system());
+        system
+            .operational_limits
+            .push(term_1_generation_limit(Some(10_000.0), Some(20_000.0)));
+        let dc_network = DcNetworkModel::from_system(&system).expect("BUS-2 is the reference");
+        let fixed = Model::from_system(&system, SolveMode::LinearProgrammingWithFixedCommitment);
+        for family in COMMITMENT_FAMILIES {
+            assert!(
+                !fixed.variables.family(family).is_empty(),
+                "the system has no {family:?} variable to cover"
+            );
+        }
+        // The relaxed model appends its slack columns after the commitment ones.
+        let mut relaxed =
+            Model::from_system(&system, SolveMode::LinearProgrammingWithFixedCommitment);
+        add_flow_cuts(&mut relaxed, &system, &line_cuts(), &dc_network, true);
+        add_operational_limit_slacks(&mut relaxed, &system);
+        assert!(
+            !relaxed.variables.network_flow_slack.is_empty(),
+            "the relaxed model has no flow slack"
+        );
+        assert!(
+            !relaxed.variables.operational_limit_slack.is_empty(),
+            "the relaxed model has no limit slack"
+        );
+        let source = solution_with_primal(vec![0.0; column_count(&system)]);
+
+        let fixes = CommitmentFixes::from_solution(&system, &source)
+            .expect("the primal has every column of the layout");
+
+        assert_eq!(fixes.columns, commitment_columns(&fixed));
+        assert_eq!(fixes.columns, commitment_columns(&relaxed));
+    }
+
+    #[test]
+    fn commitment_fixes_round_at_one_half() {
+        let system = uc_system();
+        let columns = CommitmentFixes::from_solution(
+            &system,
+            &solution_with_primal(vec![0.0; column_count(&system)]),
+        )
+        .expect("the primal has every column of the layout")
+        .columns;
+        let mut primal = vec![0.0; column_count(&system)];
+        for (position, &column) in columns.iter().enumerate() {
+            primal[column] = if position % 2 == 0 { 0.5 } else { 0.4999 };
+        }
+
+        let fixes = CommitmentFixes::from_solution(&system, &solution_with_primal(primal))
+            .expect("the primal has every column of the layout");
+
+        let expected: Vec<f64> = (0..columns.len())
+            .map(|position| f64::from(position % 2 == 0))
+            .collect();
+        assert_eq!(fixes.values, expected);
+    }
+
+    #[test]
+    fn a_primal_that_ends_before_a_commitment_column_is_an_error_naming_the_family() {
+        let system = uc_system();
+        let first_column = Indexing::from_system(&system)
+            .compute_column_offsets(system.horizon.periods)
+            .thermal_commitment;
+
+        let error =
+            CommitmentFixes::from_solution(&system, &solution_with_primal(vec![0.0; first_column]))
+                .expect_err("the primal ends before the first commitment column");
+
+        assert!(
+            matches!(
+                &error,
+                SimulationError::IterativeProcess(message)
+                    if message.contains(&format!("ThermalCommitment column {first_column}"))
+            ),
+            "unexpected error {error:?}"
+        );
+    }
+
+    #[test]
+    fn fixes_reach_the_loaded_model_before_the_first_solve() {
+        let system = uc_system();
+        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        let milp = solve_model_direct(
+            &mut solver,
+            &Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming),
+            None,
+            &mut PhaseTimes::default(),
+        )
+        .expect("the MILP is feasible");
+        let fixes = CommitmentFixes::from_solution(&system, &milp)
+            .expect("the MILP solution has every column of the layout");
+        assert!(
+            fixes.values.contains(&1.0),
+            "the MILP commits no unit, so the fixes would not tell from the template's zeros"
+        );
+        let fixed = Model::from_system(&system, SolveMode::LinearProgrammingWithFixedCommitment);
+
+        let solution = solve_model_direct(
+            &mut solver,
+            &fixed,
+            Some(&fixes),
+            &mut PhaseTimes::default(),
+        )
+        .expect("the commitment of a feasible MILP is feasible");
+
+        for (&column, &value) in fixes.columns.iter().zip(&fixes.values) {
+            assert!(
+                (solution.primal[column] - value).abs() <= 1e-9,
+                "column {column} is {}, fixed at {value}",
+                solution.primal[column]
+            );
+        }
     }
 }

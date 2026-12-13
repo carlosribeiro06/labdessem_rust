@@ -14,7 +14,7 @@ use labdessem_solver::{HighsProfile, HighsSolver, LpSolution, SolverInterface};
 
 use crate::workflow::IterationStage;
 
-use super::solve::{StageSolution, run_lp_cut_loop, solve_stage};
+use super::solve::{CommitmentFixes, StageSolution, run_lp_cut_loop, solve_stage};
 use super::synthetic_smoke_tests::{SMOKE_DIMS, SMOKE_SEED};
 
 fn new_solver() -> HighsSolver {
@@ -33,12 +33,14 @@ fn solve_cmo(
     solver: &mut HighsSolver,
     milp: &LpSolution,
 ) -> LpSolution {
+    let fixes = CommitmentFixes::from_solution(system, milp)
+        .expect("the MILP solution has every commitment column");
     solve_stage(
         system,
         dc_network,
         SolveMode::LinearProgrammingWithFixedCommitment,
         &all_flow_constraints(system),
-        Some(milp),
+        Some(&fixes),
         None,
         IterationStage::LinearProgrammingCalculateCmo,
         1,

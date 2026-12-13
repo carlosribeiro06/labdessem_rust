@@ -16,7 +16,9 @@ use crate::results::IterativeSimulationResult;
 use crate::workflow::{ExecutionOption, IterationStage};
 
 use super::helpers::{compute_cmb_cmo_data, extend_cut_set, summarize_added_flow_cut_lines};
-use super::solve::{StageSolution, run_lp_cut_loop, solve_stage, solve_stage_without_network};
+use super::solve::{
+    CommitmentFixes, StageSolution, run_lp_cut_loop, solve_stage, solve_stage_without_network,
+};
 
 /// Run simulation with the specified execution option.
 pub fn run_simulation(
@@ -134,6 +136,7 @@ fn run_iterative_simulation_strategy(
         &mut flow_buffers,
         solver,
     )?;
+    let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
 
     if milp_violations.is_empty() || milp_used_slacks {
         let all_cuts = all_flow_constraints(system);
@@ -146,7 +149,7 @@ fn run_iterative_simulation_strategy(
             &dc_network,
             SolveMode::LinearProgrammingWithFixedCommitment,
             &all_cuts,
-            Some(&milp_summary),
+            Some(&fixes),
             max_swallowing.as_deref_mut(),
             IterationStage::LinearProgrammingCalculateCmo,
             1,
@@ -203,7 +206,7 @@ fn run_iterative_simulation_strategy(
             &dc_network,
             SolveMode::LinearProgrammingWithFixedCommitment,
             &accumulated_cuts,
-            Some(&milp_summary),
+            Some(&fixes),
             max_swallowing.as_deref_mut(),
             IterationStage::LinearProgrammingWithFixedCommitment,
             fixed_iteration,
@@ -244,7 +247,7 @@ fn run_iterative_simulation_strategy(
         &dc_network,
         SolveMode::LinearProgrammingWithFixedCommitment,
         &all_cuts,
-        Some(&milp_summary),
+        Some(&fixes),
         max_swallowing,
         IterationStage::LinearProgrammingCalculateCmo,
         1,
@@ -320,6 +323,7 @@ fn run_single_milp_simulation(
             &mut flow_buffers,
             solver,
         )?;
+        let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
 
         let StageSolution {
             solution: cmo_solution,
@@ -330,7 +334,7 @@ fn run_single_milp_simulation(
             &dc_network,
             SolveMode::LinearProgrammingWithFixedCommitment,
             &accumulated_cuts,
-            Some(&milp_summary),
+            Some(&fixes),
             max_swallowing.as_deref_mut(),
             IterationStage::LinearProgrammingCalculateCmo,
             1,
@@ -384,11 +388,12 @@ fn run_single_milp_simulation(
         &mut operational_limit_infeasibilities,
         solver,
     )?;
+    let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
 
     let (cmo_solution, cmo_rows) = solve_stage_without_network(
         system,
         SolveMode::LinearProgrammingWithFixedCommitment,
-        Some(&milp_summary),
+        Some(&fixes),
         max_swallowing,
         IterationStage::LinearProgrammingCalculateCmo,
         1,
@@ -449,11 +454,12 @@ fn run_simulation_without_network(
         &mut operational_limit_infeasibilities,
         solver,
     )?;
+    let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
 
     let (cmo_solution, cmo_rows) = solve_stage_without_network(
         system,
         SolveMode::LinearProgrammingWithFixedCommitment,
-        Some(&milp_summary),
+        Some(&fixes),
         max_swallowing,
         IterationStage::LinearProgrammingCalculateCmo,
         1,

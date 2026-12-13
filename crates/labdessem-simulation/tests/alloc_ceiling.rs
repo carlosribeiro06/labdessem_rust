@@ -11,9 +11,14 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 13720, measured by ticket-051d
-/// (28993 by ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by ticket-047, 103166 by
-/// ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Heap blocks the whole run allocates, exactly, with no slack: 13731, measured by ticket-052
+/// (13720 by ticket-051d, 28993 by ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by
+/// ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by
+/// ticket-038).
+/// Ticket-052 fixes the commitment of LP-FIXED with `CommitmentFixes`, which builds an `Indexing`
+/// once per MILP solution; the 11-block rise is that call, which the dhat profile of this run
+/// attributes 11 blocks to. This case has no UCT and no UCH, so the fixes hold no column: `apply`
+/// allocates nothing, and neither did the `apply_commitment_fixes` it replaces.
 /// Ticket-051d keeps one `HiGHS` instance resident and passes each loaded template to it as flat
 /// buffers, so `HighsSolver` no longer builds a `RowProblem` per solve; the 15273-block drop is the
 /// measured total of that change, not split between its parts. Of the 13720 blocks left, the dhat
@@ -57,7 +62,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// in other profiles, and the constant must not be set from one.
 ///
 /// Review trigger: ticket-056 replaces this ceiling with zero once the backend keeps a resident model.
-const ALLOC_BLOCK_CEILING: u64 = 13_720;
+const ALLOC_BLOCK_CEILING: u64 = 13_731;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {
