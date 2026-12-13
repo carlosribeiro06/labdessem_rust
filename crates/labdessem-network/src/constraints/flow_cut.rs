@@ -29,32 +29,13 @@ pub fn build_flow_cut_terms<K: Clone>(
     let ptdf_row = dc_network.ptdf_row_for_branch(branch_idx);
     let mut terms = Vec::new();
 
-    // Thermal generation (positive injection)
-    for entry in &input.thermal_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
-            && bus_pos < ptdf_row.len()
-        {
-            let coefficient = ptdf_row[bus_pos];
-            if coefficient.abs() > 1e-12 {
-                terms.push(NetworkTerm::new(entry.key.clone(), coefficient));
-            }
-        }
-    }
-
-    // Hydro generation (positive injection)
-    for entry in &input.hydro_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
-            && bus_pos < ptdf_row.len()
-        {
-            let coefficient = ptdf_row[bus_pos];
-            if coefficient.abs() > 1e-12 {
-                terms.push(NetworkTerm::new(entry.key.clone(), coefficient));
-            }
-        }
-    }
-
-    // Renewable generation (positive injection)
-    for entry in &input.renewable_entries {
+    // Thermal, hydro and renewable generation (positive injection)
+    let generators = input
+        .thermal_entries
+        .iter()
+        .chain(&input.hydro_entries)
+        .chain(&input.renewable_entries);
+    for entry in generators {
         if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
             && bus_pos < ptdf_row.len()
         {

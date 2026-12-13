@@ -31,12 +31,10 @@ pub fn build_thermal_ramp_constraints(
         return constraints;
     }
 
-    // Build transition constraints
     let transition_infos = build_transition_infos(system, indexing);
     let uc_transition = build_thermal_transition_constraints(&transition_infos, horizon);
     constraints.extend(uc_transition.into_iter().map(uc_constraint_to_linear));
 
-    // Build exclusive constraints
     if !variables.thermal_startup.is_empty() && !variables.thermal_shutdown.is_empty() {
         let uc_exclusive = build_startup_shutdown_exclusive_constraints(
             indexing.thermal_unit_entries.len(),
@@ -45,7 +43,6 @@ pub fn build_thermal_ramp_constraints(
         constraints.extend(uc_exclusive.into_iter().map(uc_constraint_to_linear));
     }
 
-    // Build trajectory bounds constraints
     if !variables.thermal_generation.is_empty() {
         let trajectory_data = build_trajectory_data(system, indexing);
         let trajectory_infos = build_trajectory_infos(system, indexing, &trajectory_data);
@@ -69,16 +66,13 @@ pub fn build_thermal_min_up_down_constraints(
         return constraints;
     }
 
-    // Build initial state fixing constraints
     let min_up_down_infos = build_min_up_down_infos(system, indexing);
     let uc_initial = build_initial_state_fixing_constraints(&min_up_down_infos, horizon);
     constraints.extend(uc_initial.into_iter().map(uc_constraint_to_linear));
 
-    // Build min up time constraints
     let uc_min_up = build_min_up_time_constraints(&min_up_down_infos, horizon);
     constraints.extend(uc_min_up.into_iter().map(uc_constraint_to_linear));
 
-    // Build min down time constraints
     let uc_min_down = build_min_down_time_constraints(&min_up_down_infos, horizon);
     constraints.extend(uc_min_down.into_iter().map(uc_constraint_to_linear));
 

@@ -902,9 +902,12 @@ mod tests {
             assert!(pinned.insert(name), "{name} is pinned twice");
         }
         let check_row = |model: &Model, system: &System, row: RowRef, name: &str| {
-            let built = model.constraints.linear_constraints.iter();
             assert!(
-                built.into_iter().any(|c| c.row == row),
+                model
+                    .constraints
+                    .linear_constraints
+                    .iter()
+                    .any(|c| c.row == row),
                 "{row:?} is not built"
             );
             assert_eq!(

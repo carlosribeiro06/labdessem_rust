@@ -519,7 +519,7 @@ synthetic (`max_bytes` 125508247 to 61149513):
 | all other sites | 44566717 | 42576585 | -1990132 |
 | total = `max_bytes` | 125508247 | 61149513 | -64358734 |
 
-- The four sites hold 4866936 of the 7197817 B that the 24barras peak lost, and 62368602 of the 64358734 B that the synthetic peak lost. At the before commit `NetworkTerm` (`labdessem-network/src/types.rs`) carries a `variable_name: String`, and `NetworkTerm::new` is the `new<&String>` site; at the after commit that site holds 0 B and the `NetworkTerm` list holds half the bytes. The other two sites are `LinearTerm` vectors. The dhat table names allocation sites; it does not attribute them to tickets.
+- The four sites hold 4866936 of the 7197817 B that the 24barras peak lost, and 62368602 of the 64358734 B that the synthetic peak lost. At the before commit `NetworkTerm` (`labdessem-network/src/types.rs`) carries a `variable_name: String`, and `NetworkTerm::new` is the `new<&String>` site; at the after commit that site holds 0 B and the `NetworkTerm` list holds half the bytes. `to_vec<LinearTerm>` holds the same bytes as `new<&String>` in both cases: it is the `String` name cloned together with each `LinearTerm` (the `variable` field at the before commit), not a vector buffer, and it is 0 B after. `with_capacity_in<LinearTerm>` is the `LinearTerm` vector-buffer site. The dhat table names allocation sites; it does not attribute them to tickets.
 - The stacks through `load_from_csc` in `row_storage.rs` (the site that `e1-results.md` found at the 24barras peak) hold 1370296 B at the 24barras peak and 14956824 B at the synthetic peak on both sides: no change between the two commits.
 
 ### Dominant phase

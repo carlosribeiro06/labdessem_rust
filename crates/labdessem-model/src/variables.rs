@@ -4,7 +4,7 @@ use crate::{
     layout::{VarFamily, VarRef},
 };
 use labdessem_core::system::System;
-use labdessem_uc::types::CommitmentDomain;
+use labdessem_uc::types::{CommitmentDomain, UcVariable};
 use labdessem_uc::{
     hydro::build_hydro_commitment_variables,
     thermal::{
@@ -230,10 +230,36 @@ impl Variables {
             })
             .collect();
 
-        let thermal_commitment = build_thermal_commitment(system, indexing, solve_mode, horizon);
-        let thermal_startup = build_thermal_startup(system, indexing, solve_mode, horizon);
-        let thermal_shutdown = build_thermal_shutdown(system, indexing, solve_mode, horizon);
-        let hydro_commitment = build_hydro_commitment(system, indexing, solve_mode, horizon);
+        let thermal_units = indexing.thermal_unit_entries.len();
+        let thermal_enabled = system.thermal_unit_commitment_enabled;
+        let thermal_commitment = commitment_variables(
+            thermal_enabled,
+            solve_mode,
+            thermal_units,
+            horizon,
+            build_thermal_commitment_variables,
+        );
+        let thermal_startup = commitment_variables(
+            thermal_enabled,
+            solve_mode,
+            thermal_units,
+            horizon,
+            build_thermal_startup_variables,
+        );
+        let thermal_shutdown = commitment_variables(
+            thermal_enabled,
+            solve_mode,
+            thermal_units,
+            horizon,
+            build_thermal_shutdown_variables,
+        );
+        let hydro_commitment = commitment_variables(
+            system.hydro_unit_commitment_enabled,
+            solve_mode,
+            indexing.hydro_unit_entries.len(),
+            horizon,
+            build_hydro_commitment_variables,
+        );
 
         Self {
             thermal_generation,
@@ -264,7 +290,7 @@ fn uc_domain_from_solve_mode(solve_mode: SolveMode) -> CommitmentDomain {
     }
 }
 
-fn uc_variable_to_variable(uc_var: &labdessem_uc::types::UcVariable) -> Variable {
+fn uc_variable_to_variable(uc_var: &UcVariable) -> Variable {
     let (domain, fixed_value) = match uc_var.domain {
         CommitmentDomain::Binary => (VariableDomain::Binary, None),
         CommitmentDomain::Fixed(v) => (VariableDomain::Continuous, Some(f64::from(v))),
@@ -278,77 +304,19 @@ fn uc_variable_to_variable(uc_var: &labdessem_uc::types::UcVariable) -> Variable
     }
 }
 
-fn build_thermal_commitment(
-    system: &System,
-    indexing: &Indexing,
+/// Commitment-family variables of the model; empty when the family is disabled. A uc builder
+/// returns nothing for an inactive domain, so the solve mode needs no separate check.
+fn commitment_variables(
+    enabled: bool,
     solve_mode: SolveMode,
+    unit_count: usize,
     horizon: usize,
+    build: fn(usize, usize, CommitmentDomain) -> Vec<UcVariable>,
 ) -> Vec<Variable> {
-    if !system.thermal_unit_commitment_enabled {
+    if !enabled {
         return Vec::new();
     }
-    let domain = uc_domain_from_solve_mode(solve_mode);
-    if !domain.is_active() {
-        return Vec::new();
-    }
-    build_thermal_commitment_variables(indexing.thermal_unit_entries.len(), horizon, domain)
-        .iter()
-        .map(uc_variable_to_variable)
-        .collect()
-}
-
-fn build_thermal_startup(
-    system: &System,
-    indexing: &Indexing,
-    solve_mode: SolveMode,
-    horizon: usize,
-) -> Vec<Variable> {
-    if !system.thermal_unit_commitment_enabled {
-        return Vec::new();
-    }
-    let domain = uc_domain_from_solve_mode(solve_mode);
-    if !domain.is_active() {
-        return Vec::new();
-    }
-    build_thermal_startup_variables(indexing.thermal_unit_entries.len(), horizon, domain)
-        .iter()
-        .map(uc_variable_to_variable)
-        .collect()
-}
-
-fn build_thermal_shutdown(
-    system: &System,
-    indexing: &Indexing,
-    solve_mode: SolveMode,
-    horizon: usize,
-) -> Vec<Variable> {
-    if !system.thermal_unit_commitment_enabled {
-        return Vec::new();
-    }
-    let domain = uc_domain_from_solve_mode(solve_mode);
-    if !domain.is_active() {
-        return Vec::new();
-    }
-    build_thermal_shutdown_variables(indexing.thermal_unit_entries.len(), horizon, domain)
-        .iter()
-        .map(uc_variable_to_variable)
-        .collect()
-}
-
-fn build_hydro_commitment(
-    system: &System,
-    indexing: &Indexing,
-    solve_mode: SolveMode,
-    horizon: usize,
-) -> Vec<Variable> {
-    if !system.hydro_unit_commitment_enabled {
-        return Vec::new();
-    }
-    let domain = uc_domain_from_solve_mode(solve_mode);
-    if !domain.is_active() {
-        return Vec::new();
-    }
-    build_hydro_commitment_variables(indexing.hydro_unit_entries.len(), horizon, domain)
+    build(unit_count, horizon, uc_domain_from_solve_mode(solve_mode))
         .iter()
         .map(uc_variable_to_variable)
         .collect()
