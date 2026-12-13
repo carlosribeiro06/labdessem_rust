@@ -51,7 +51,7 @@ fn template(variant: u32) -> LpTemplate {
         col_lower: vec![0.0; NUM_COLS],
         col_upper: vec![100.0; NUM_COLS],
         objective: (0..NUM_COLS).map(|col| scale + col as f64 / 16.0).collect(),
-        row_lower: vec![0.0; NUM_ROWS],
+        row_lower: vec![f64::NEG_INFINITY; NUM_ROWS],
         row_upper: (0..NUM_ROWS).map(|row| 50.0 + row as f64).collect(),
         col_domains: vec![VariableDomain::Continuous; NUM_COLS],
     };

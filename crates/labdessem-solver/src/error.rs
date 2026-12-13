@@ -2,6 +2,15 @@
 
 use std::{error::Error, fmt};
 
+/// Why a row cannot be sent to the solver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedRowKind {
+    /// Two finite, different bounds.
+    Range,
+    /// No usable bound.
+    Free,
+}
+
 /// Terminal failure modes from a solve attempt.
 #[derive(Debug, Clone)]
 pub enum SolverError {
@@ -56,6 +65,14 @@ pub enum SolverError {
 
     /// The row batch failed `RowBatch::validate`; carries its message.
     InvalidRowBatch(String),
+
+    /// A row is a range or has no usable bound, which the backend does not support.
+    UnsupportedRow {
+        /// Index of the row in the model.
+        row: usize,
+        /// What is wrong with the row.
+        kind: UnsupportedRowKind,
+    },
 }
 
 impl fmt::Display for SolverError {
@@ -92,6 +109,17 @@ impl fmt::Display for SolverError {
             Self::Io(message) => write!(f, "I/O error: {message}"),
             Self::InvalidTemplate(message) => write!(f, "invalid LP template: {message}"),
             Self::InvalidRowBatch(message) => write!(f, "invalid row batch: {message}"),
+            Self::UnsupportedRow {
+                row,
+                kind: UnsupportedRowKind::Range,
+            } => write!(
+                f,
+                "row {row} has two finite, different bounds (range row), which the good_lp backend does not support"
+            ),
+            Self::UnsupportedRow {
+                row,
+                kind: UnsupportedRowKind::Free,
+            } => write!(f, "row {row} has no usable bound (free row)"),
         }
     }
 }
@@ -207,6 +235,23 @@ mod tests {
             err.to_string(),
             "invalid row batch: col_indices[0] (2) out of range [0, 2)"
         );
+    }
+
+    #[test]
+    fn solver_error_display_unsupported_row() {
+        let range = SolverError::UnsupportedRow {
+            row: 3,
+            kind: UnsupportedRowKind::Range,
+        };
+        assert_eq!(
+            range.to_string(),
+            "row 3 has two finite, different bounds (range row), which the good_lp backend does not support"
+        );
+        let free = SolverError::UnsupportedRow {
+            row: 7,
+            kind: UnsupportedRowKind::Free,
+        };
+        assert_eq!(free.to_string(), "row 7 has no usable bound (free row)");
     }
 
     #[test]

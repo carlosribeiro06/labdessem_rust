@@ -17,7 +17,7 @@ pub use accessor::SolutionAccessor;
 pub use backends::HighsSolver;
 pub use basis_status::BasisStatus;
 pub use conversion::model_to_lp_template;
-pub use error::SolverError;
+pub use error::{SolverError, UnsupportedRowKind};
 pub use profile::HighsProfile;
 pub use statistics::SolverStatistics;
 pub use trait_def::SolverInterface;

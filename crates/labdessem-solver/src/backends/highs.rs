@@ -10,11 +10,45 @@ use good_lp::{
 use super::row_storage::RowStorage;
 use crate::{
     Basis, BasisStatus, HighsProfile, LpTemplate, RowBatch, SolutionView, SolverError,
-    SolverInterface, SolverStatistics, VariableDomain,
+    SolverInterface, SolverStatistics, UnsupportedRowKind, VariableDomain,
 };
 
 /// Constraint reference returned by `good_lp` for dual extraction.
 type ConstraintRef = good_lp::constraint::ConstraintReference;
+
+/// The `good_lp` constraint a row's bounds map to, with its right-hand side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowSense {
+    Equal(f64),
+    LessEqual(f64),
+    GreaterEqual(f64),
+}
+
+/// Maps row `row`'s bounds to a single `good_lp` constraint.
+///
+/// A range row would need two constraints and a free row none, either of which breaks the
+/// one-to-one addressing of rows and duals (ADR-012), so both are rejected.
+fn classify_row(row: usize, lower: f64, upper: f64) -> Result<RowSense, SolverError> {
+    let has_lower = lower > f64::NEG_INFINITY;
+    let has_upper = upper < f64::INFINITY;
+    if (upper - lower).abs() < 1e-10 {
+        Ok(RowSense::Equal(lower))
+    } else if has_lower && has_upper {
+        Err(SolverError::UnsupportedRow {
+            row,
+            kind: UnsupportedRowKind::Range,
+        })
+    } else if has_upper {
+        Ok(RowSense::LessEqual(upper))
+    } else if has_lower {
+        Ok(RowSense::GreaterEqual(lower))
+    } else {
+        Err(SolverError::UnsupportedRow {
+            row,
+            kind: UnsupportedRowKind::Free,
+        })
+    }
+}
 
 /// `HiGHS` solver implementation via `good_lp`.
 ///
@@ -152,8 +186,7 @@ impl HighsSolver {
         self.constraints.clear();
         self.row_dual_negated.clear();
         for row in 0..cache.num_rows {
-            let row_lb = cache.row_lower[row];
-            let row_ub = cache.row_upper[row];
+            let sense = classify_row(row, cache.row_lower[row], cache.row_upper[row])?;
 
             let (cols, vals) = self.rows.row(row);
             let expr: Expression = cols
@@ -162,32 +195,17 @@ impl HighsSolver {
                 .map(|(&col, &coef)| coef * self.variables[col])
                 .sum();
 
-            // Determine constraint type based on bounds
-            let is_equal = (row_ub - row_lb).abs() < 1e-10;
-            let has_lower = row_lb > f64::NEG_INFINITY;
-            let has_upper = row_ub < f64::INFINITY;
-
-            let mut negated = false;
-            let constraint_ref = if is_equal {
-                problem.add_constraint(constraint!(expr == row_lb))
-            } else if has_lower && has_upper {
-                // Range constraint: add as two-sided (use upper bound form)
-                // good_lp doesn't directly support range, so we approximate with equality
-                // For now, use <= upper if both exist
-                problem.add_constraint(constraint!(expr <= row_ub))
-            } else if has_upper {
-                problem.add_constraint(constraint!(expr <= row_ub))
-            } else if has_lower {
-                negated = true;
-                problem.add_constraint(constraint!(expr >= row_lb))
-            } else {
-                // Unbounded row - skip (shouldn't happen in practice)
-                continue;
+            let constraint_ref = match sense {
+                RowSense::Equal(rhs) => problem.add_constraint(constraint!(expr == rhs)),
+                RowSense::LessEqual(rhs) => problem.add_constraint(constraint!(expr <= rhs)),
+                RowSense::GreaterEqual(rhs) => problem.add_constraint(constraint!(expr >= rhs)),
             };
 
             self.constraints.push(constraint_ref);
-            self.row_dual_negated.push(negated);
+            self.row_dual_negated
+                .push(matches!(sense, RowSense::GreaterEqual(_)));
         }
+        debug_assert_eq!(self.constraints.len(), cache.num_rows);
 
         // Solve
         let solve_result = problem.solve();
@@ -274,6 +292,14 @@ impl SolverInterface for HighsSolver {
 
     fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError> {
         template.validate().map_err(SolverError::InvalidTemplate)?;
+        for (row, (&lower, &upper)) in template
+            .row_lower
+            .iter()
+            .zip(&template.row_upper)
+            .enumerate()
+        {
+            classify_row(row, lower, upper)?;
+        }
 
         let LpTemplate {
             num_cols,
@@ -323,6 +349,9 @@ impl SolverInterface for HighsSolver {
                 message: "no model loaded".to_string(),
                 error_code: None,
             })?;
+        for (i, (&lower, &upper)) in rows.row_lower.iter().zip(&rows.row_upper).enumerate() {
+            classify_row(cache.num_rows + i, lower, upper)?;
+        }
 
         cache.row_lower.extend_from_slice(&rows.row_lower);
         cache.row_upper.extend_from_slice(&rows.row_upper);
@@ -618,6 +647,144 @@ mod tests {
         let after = solver.solve(None).expect("should solve");
         assert_eq!(after.dual.len(), before.dual.len());
         assert_eq!(after.objective.to_bits(), before.objective.to_bits());
+    }
+
+    /// `x + y >= 1` (row 0) and a second row `x + y` with the given bounds (row 1).
+    fn two_row_lp(row1_lower: f64, row1_upper: f64) -> LpTemplate {
+        LpTemplate {
+            num_rows: 2,
+            num_nz: 4,
+            col_starts: vec![0, 2, 4],
+            row_indices: vec![0, 1, 0, 1],
+            values: vec![1.0; 4],
+            row_lower: vec![1.0, row1_lower],
+            row_upper: vec![f64::INFINITY, row1_upper],
+            ..two_var_lp()
+        }
+    }
+
+    #[test]
+    fn load_model_rejects_range_and_free_rows() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(two_var_lp()).expect("valid template");
+        let objective_before = solver.solve(None).expect("should solve").objective;
+
+        for (lower, upper, expected) in [
+            (1.0, 2.0, UnsupportedRowKind::Range),
+            (f64::NEG_INFINITY, f64::INFINITY, UnsupportedRowKind::Free),
+        ] {
+            let error = solver
+                .load_model(two_row_lp(lower, upper))
+                .expect_err("unsupported row must be rejected");
+            assert!(
+                matches!(&error, SolverError::UnsupportedRow { row: 1, kind } if *kind == expected),
+                "expected UnsupportedRow {{ row: 1, kind: {expected:?} }}, got {error:?}"
+            );
+
+            assert_eq!(solver.num_rows, 1);
+            let objective_after = solver.solve(None).expect("should solve").objective;
+            assert_eq!(objective_after.to_bits(), objective_before.to_bits());
+        }
+    }
+
+    #[test]
+    fn add_rows_rejects_range_row() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(two_var_lp()).expect("valid template");
+        let before = solver.solve(None).expect("should solve").to_owned();
+
+        let batch = RowBatch {
+            num_rows: 2,
+            row_starts: vec![0, 1, 2],
+            col_indices: vec![0, 1],
+            values: vec![1.0, 1.0],
+            row_lower: vec![f64::NEG_INFINITY, 1.0],
+            row_upper: vec![5.0, 2.0],
+        };
+        batch.validate(2).expect("fixture is valid");
+        let error = solver
+            .add_rows(&batch)
+            .expect_err("range row must be rejected");
+        assert!(
+            matches!(
+                &error,
+                SolverError::UnsupportedRow {
+                    row: 2,
+                    kind: UnsupportedRowKind::Range
+                }
+            ),
+            "expected UnsupportedRow {{ row: 2, kind: Range }}, got {error:?}"
+        );
+
+        assert_eq!(solver.num_rows, 1);
+        let after = solver.solve(None).expect("should solve");
+        assert_eq!(after.dual.len(), before.dual.len());
+        assert_eq!(after.objective.to_bits(), before.objective.to_bits());
+    }
+
+    #[test]
+    fn solve_rejects_range_row_created_by_set_row_bounds() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver
+            .load_model(two_row_lp(f64::NEG_INFINITY, 3.0))
+            .expect("valid template");
+
+        solver.set_row_bounds(&[1], &[1.0], &[2.0]);
+        let error = solver.solve(None).expect_err("range row must be rejected");
+        assert!(
+            matches!(
+                &error,
+                SolverError::UnsupportedRow {
+                    row: 1,
+                    kind: UnsupportedRowKind::Range
+                }
+            ),
+            "expected UnsupportedRow {{ row: 1, kind: Range }}, got {error:?}"
+        );
+        let stats = solver.statistics();
+        assert_eq!(stats.success_count, 0);
+        assert_eq!(stats.failure_count, 0);
+
+        solver.set_row_bounds(&[1], &[f64::NEG_INFINITY], &[3.0]);
+        solver.solve(None).expect("restored row solves");
+    }
+
+    #[test]
+    fn classify_row_keeps_equality_tolerance() {
+        assert!(matches!(
+            classify_row(0, 1.0, 1.0 + 5e-11),
+            Ok(RowSense::Equal(rhs)) if rhs.to_bits() == 1.0_f64.to_bits()
+        ));
+        assert!(matches!(
+            classify_row(4, 1.0, 1.0 + 2e-10),
+            Err(SolverError::UnsupportedRow {
+                row: 4,
+                kind: UnsupportedRowKind::Range
+            })
+        ));
+    }
+
+    #[test]
+    fn classify_row_maps_each_bound_pattern() {
+        const INF: f64 = f64::INFINITY;
+        assert_eq!(classify_row(0, 2.0, 2.0).ok(), Some(RowSense::Equal(2.0)));
+        assert_eq!(
+            classify_row(0, -INF, 3.0).ok(),
+            Some(RowSense::LessEqual(3.0))
+        );
+        assert_eq!(
+            classify_row(0, 1.0, INF).ok(),
+            Some(RowSense::GreaterEqual(1.0))
+        );
+        for (lower, upper) in [(-INF, INF), (f64::NAN, f64::NAN)] {
+            assert!(matches!(
+                classify_row(5, lower, upper),
+                Err(SolverError::UnsupportedRow {
+                    row: 5,
+                    kind: UnsupportedRowKind::Free
+                })
+            ));
+        }
     }
 
     #[test]

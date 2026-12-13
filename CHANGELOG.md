@@ -66,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now: `fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError>`; an invalid batch returns `SolverError::InvalidRowBatch` with the `validate` message and a call with no model loaded returns `SolverError::InternalError`, both leaving the solver unchanged; `HighsSolver` appends the rows to its row-wise storage without moving the existing ones, and keeps the column-wise copy no longer
   - No run changes: the simulation does not call `add_rows`, and a solve after `add_rows` gives the same bits as loading a template that already holds the rows
   - To migrate, handle the returned `Result` (`solver.add_rows(&batch)?`) and add a `SolverError::InvalidRowBatch(_)` arm to exhaustive matches on `SolverError`
+- **BREAKING**: `HighsSolver` rejects range rows and rows without a usable bound
+  - Before: a row with two finite, different bounds was sent to HiGHS as `expr <= upper`, dropping its lower bound, and a row with neither bound was skipped, which moved the dual of every later row to the wrong index
+  - Now: `load_model`, `add_rows` and `solve` (for a row changed by `set_row_bounds`) return `SolverError::UnsupportedRow { row, kind }`, with `kind` `UnsupportedRowKind::Range` or `UnsupportedRowKind::Free`
+  - No run changes: the models the simulation builds have no such rows (golden comparison without recapture)
+  - To migrate, split a range row into one `<=` row and one `>=` row before loading it, drop rows without bounds, and add a `SolverError::UnsupportedRow { .. }` arm to exhaustive matches on `SolverError`
 
 ## [0.13.0] - 2026-11-27
 
