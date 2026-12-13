@@ -14,7 +14,7 @@ use labdessem_core::test_support::{
     },
 };
 
-use labdessem_model::{Model, SolveMode, indexing::Indexing, lazy_names::stored_name_mismatches};
+use labdessem_model::{Model, SolveMode, indexing::Indexing};
 use labdessem_simulation::{IterationStage, SimulationError};
 use labdessem_solver::model_to_lp_template;
 
@@ -822,35 +822,6 @@ fn golden_g6_erro_engolimento() {
 )]
 fn golden_g8_familias() {
     check_variant("g8_familias");
-}
-
-/// ADR-010: every column and row of the base model of each variant has the name its builder
-/// stored, when generated from its typed id.
-#[test]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow: run with --features slow-tests"
-)]
-fn golden_variant_models_have_lazy_names() {
-    for spec in VARIANTS {
-        if matches!(spec.expect, Expect::Error(_)) {
-            continue;
-        }
-        let case =
-            DerivedCase::from_example("24Barras").expect("derived case from examples/24Barras");
-        (spec.edits)(&case).unwrap_or_else(|error| panic!("edits: {}: {error}", spec.id));
-        let outcome = run_case(case.path(), threads())
-            .unwrap_or_else(|error| panic!("run_case: {}: {}", spec.id, error_chain(&*error)));
-        for model in golden_base_models(spec.id, &outcome) {
-            assert_eq!(
-                stored_name_mismatches(&model, &outcome.system),
-                Vec::<String>::new(),
-                "{}: {:?}",
-                spec.id,
-                model.solve_mode
-            );
-        }
-    }
 }
 
 #[test]

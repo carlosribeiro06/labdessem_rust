@@ -4,13 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::indexing::Indexing;
-use crate::variables::Variables;
 use labdessem_uc::UcRowKind;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::lazy_names::{column_name, row_name};
 use crate::{
-    BoundSide, Model, ModelError, RowFamily, RowLayout, RowRef, SolveMode, VarRef, constraints,
-    names, objective,
+    BoundSide, Model, ModelError, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, VarRef,
+    constraints, names, objective,
 };
 use labdessem_core::{
     entities::{
@@ -28,15 +28,16 @@ use labdessem_core::{
     },
 };
 
-fn var_name(variables: &Variables, var: VarRef) -> &str {
-    variables
-        .get(var)
-        .map(|variable| variable.name.as_str())
-        .expect("term variable must be inside its family")
+fn var_name(model: &Model, system: &System, var: VarRef) -> String {
+    column_name(model, system, var).expect("term variable must be inside its family")
 }
 
-fn term_name<'a>(variables: &'a Variables, term: &constraints::LinearTerm) -> &'a str {
-    var_name(variables, term.var)
+fn term_name(model: &Model, system: &System, term: &constraints::LinearTerm) -> String {
+    var_name(model, system, term.var)
+}
+
+fn row_is(model: &Model, system: &System, row: &constraints::LinearConstraint, name: &str) -> bool {
+    row_name(model, system, row.row).as_deref() == Some(name)
 }
 
 fn fpha_segments() -> Vec<HydroFphaSegment> {
@@ -389,13 +390,15 @@ fn builds_model_skeleton() {
     assert_eq!(model.constraints.hydro_turbining_limits().len(), 4);
     assert_eq!(model.constraints.hydro_spillage_nonnegativity().len(), 2);
     assert_eq!(model.constraints.hydro_fpha().len(), 2);
-    assert!(
+    let has_row = |name: &str| {
         model
             .constraints
-            .names()
-            .contains(&"__network_flow_cuts_marker__")
-    );
-    assert!(model.constraints.names().contains(&"unit_commitment"));
+            .linear_constraints
+            .iter()
+            .any(|row| row_is(&model, &system, row, name))
+    };
+    assert!(has_row("__network_flow_cuts_marker__"));
+    assert!(has_row("unit_commitment"));
 }
 
 #[test]
@@ -425,30 +428,39 @@ fn builds_demand_balance_by_submarket_and_period() {
     assert_eq!(balances.len(), 4);
 
     let first = &balances[0];
-    assert_eq!(first.name, "demand_balance[submarket=SE,t=1]");
+    assert!(row_is(
+        &model,
+        &system,
+        first,
+        "demand_balance[submarket=SE,t=1]"
+    ));
     assert_eq!(first.rhs, 100.0);
 
     let term_names: Vec<_> = first
         .terms
         .iter()
-        .map(|term| term_name(&model.variables, term))
+        .map(|term| term_name(&model, &system, term))
         .collect();
-    assert!(term_names.contains(&"thermal_generation[p=UTE-1,u=GT-1,t=1]"));
-    assert!(term_names.contains(&"renewable_generation[p=REN-1,t=1]"));
-    assert!(term_names.contains(&"interchange[from=S,to=SE,t=1]"));
-    assert!(term_names.contains(&"interchange[from=SE,to=S,t=1]"));
+    for expected in [
+        "thermal_generation[p=UTE-1,u=GT-1,t=1]",
+        "renewable_generation[p=REN-1,t=1]",
+        "interchange[from=S,to=SE,t=1]",
+        "interchange[from=SE,to=S,t=1]",
+    ] {
+        assert!(term_names.iter().any(|name| name == expected), "{expected}");
+    }
 
     let incoming = first
         .terms
         .iter()
-        .find(|term| term_name(&model.variables, term) == "interchange[from=S,to=SE,t=1]")
+        .find(|term| term_name(&model, &system, term) == "interchange[from=S,to=SE,t=1]")
         .expect("incoming interchange term should exist");
     assert_eq!(incoming.coefficient, 1.0);
 
     let outgoing = first
         .terms
         .iter()
-        .find(|term| term_name(&model.variables, term) == "interchange[from=SE,to=S,t=1]")
+        .find(|term| term_name(&model, &system, term) == "interchange[from=SE,to=S,t=1]")
         .expect("outgoing interchange term should exist");
     assert_eq!(outgoing.coefficient, -1.0);
 }
@@ -459,21 +471,21 @@ fn builds_hydro_turbining_and_spillage_variables() {
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
 
     assert_eq!(
-        model.variables.hydro_turbining[0].name,
+        var_name(&model, &system, VarRef::new(VarFamily::HydroTurbining, 0)),
         "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
     );
     assert_eq!(model.variables.hydro_turbining[0].lower_bound, 0.0);
     assert_eq!(model.variables.hydro_turbining[0].upper_bound, Some(20.0));
 
     assert_eq!(
-        model.variables.hydro_spillage[0].name,
+        var_name(&model, &system, VarRef::new(VarFamily::HydroSpillage, 0)),
         "hydro_spillage[p=UHE-1,t=1]"
     );
     assert_eq!(model.variables.hydro_spillage[0].lower_bound, 0.0);
     assert_eq!(model.variables.hydro_spillage[0].upper_bound, None);
 
     assert_eq!(
-        model.variables.hydro_volume[0].name,
+        var_name(&model, &system, VarRef::new(VarFamily::HydroVolume, 0)),
         "hydro_volume[p=UHE-1,t=0]"
     );
     assert_eq!(model.variables.hydro_volume[0].lower_bound, 1.0);
@@ -498,41 +510,44 @@ fn adds_pumping_to_demand_and_hydro_balances() {
 
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
     assert_eq!(model.variables.pumping.len(), 1);
-    assert_eq!(model.variables.pumping[0].name, "pumping[p=USIE-1,t=1]");
+    assert_eq!(
+        var_name(&model, &system, VarRef::new(VarFamily::Pumping, 0)),
+        "pumping[p=USIE-1,t=1]"
+    );
 
     let demand = model.constraints.demand_balance()[0];
     let pumping_in_demand = demand
         .terms
         .iter()
-        .find(|term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]")
+        .find(|term| term_name(&model, &system, term) == "pumping[p=USIE-1,t=1]")
         .expect("pumping should enter demand balance");
     assert!((pumping_in_demand.coefficient + 0.5 / 0.0036).abs() < 1e-8);
 
     let hydro_balances = model.constraints.hydro_balance();
     let upstream_balance = hydro_balances
         .iter()
-        .find(|constraint| constraint.name == "hydro_balance[p=UHE-A,t=1]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_balance[p=UHE-A,t=1]"))
         .expect("upstream hydro balance should exist");
     assert!(
         upstream_balance
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]"
+                |term| term_name(&model, &system, term) == "pumping[p=USIE-1,t=1]"
                     && term.coefficient == -1.0
             )
     );
 
     let downstream_balance = hydro_balances
         .iter()
-        .find(|constraint| constraint.name == "hydro_balance[p=UHE-C,t=1]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_balance[p=UHE-C,t=1]"))
         .expect("downstream hydro balance should exist");
     assert!(
         downstream_balance
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]"
+                |term| term_name(&model, &system, term) == "pumping[p=USIE-1,t=1]"
                     && term.coefficient == 1.0
             )
     );
@@ -548,13 +563,27 @@ fn builds_interchange_limit_constraints_with_directional_values() {
 
     let se_to_s = limits
         .iter()
-        .find(|constraint| constraint.name == "interchange_limit[from=SE,to=S,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "interchange_limit[from=SE,to=S,t=1]",
+            )
+        })
         .expect("SE to S interchange limit should exist");
     assert_eq!(se_to_s.rhs, 80.0);
 
     let s_to_se = limits
         .iter()
-        .find(|constraint| constraint.name == "interchange_limit[from=S,to=SE,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "interchange_limit[from=S,to=SE,t=1]",
+            )
+        })
         .expect("S to SE interchange limit should exist");
     assert_eq!(s_to_se.rhs, 65.0);
 }
@@ -563,13 +592,10 @@ fn builds_interchange_limit_constraints_with_directional_values() {
 fn does_not_fix_hydro_volume_in_first_period() {
     let system = build_system();
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
-    assert!(
-        !model
-            .constraints
-            .names()
-            .iter()
-            .any(|name| name.starts_with("initial_hydro_volume["))
-    );
+    assert!(!model.constraints.linear_constraints.iter().any(|row| {
+        row_name(&model, &system, row.row)
+            .is_some_and(|name| name.starts_with("initial_hydro_volume["))
+    }));
 }
 
 #[test]
@@ -581,7 +607,7 @@ fn builds_hydro_balance_for_first_period_with_boundary_condition() {
         .constraints
         .hydro_balance()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_balance[p=UHE-1,t=1]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_balance[p=UHE-1,t=1]"))
         .expect("first-period hydro balance should exist");
 
     assert_eq!(first.sense, constraints::ConstraintSense::Equal);
@@ -591,7 +617,7 @@ fn builds_hydro_balance_for_first_period_with_boundary_condition() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=1]"
+                |term| term_name(&model, &system, term) == "hydro_volume[p=UHE-1,t=1]"
                     && term.coefficient == 1.0
             )
     );
@@ -600,12 +626,12 @@ fn builds_hydro_balance_for_first_period_with_boundary_condition() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=0]"
+                |term| term_name(&model, &system, term) == "hydro_volume[p=UHE-1,t=0]"
                     && term.coefficient == -1.0
             )
     );
     assert!(first.terms.iter().any(|term| {
-        term_name(&model.variables, term) == "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
+        term_name(&model, &system, term) == "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
             && term.coefficient == 1.0
     }));
     assert!(
@@ -613,7 +639,7 @@ fn builds_hydro_balance_for_first_period_with_boundary_condition() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_spillage[p=UHE-1,t=1]"
+                |term| term_name(&model, &system, term) == "hydro_spillage[p=UHE-1,t=1]"
                     && term.coefficient == 1.0
             )
     );
@@ -622,7 +648,7 @@ fn builds_hydro_balance_for_first_period_with_boundary_condition() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=2]"
+                |term| term_name(&model, &system, term) == "hydro_volume[p=UHE-1,t=2]"
                     && term.coefficient == -1.0
             )
     );
@@ -637,7 +663,7 @@ fn builds_hydro_balance_for_later_periods_with_previous_volume() {
         .constraints
         .hydro_balance()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_balance[p=UHE-1,t=2]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_balance[p=UHE-1,t=2]"))
         .expect("later-period hydro balance should exist");
 
     assert_eq!(second.sense, constraints::ConstraintSense::Equal);
@@ -647,7 +673,7 @@ fn builds_hydro_balance_for_later_periods_with_previous_volume() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=2]"
+                |term| term_name(&model, &system, term) == "hydro_volume[p=UHE-1,t=2]"
                     && term.coefficient == 1.0
             )
     );
@@ -656,7 +682,7 @@ fn builds_hydro_balance_for_later_periods_with_previous_volume() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_volume[p=UHE-1,t=1]"
+                |term| term_name(&model, &system, term) == "hydro_volume[p=UHE-1,t=1]"
                     && term.coefficient == -1.0
             )
     );
@@ -671,7 +697,14 @@ fn builds_hydro_turbining_spillage_and_fpha_constraints() {
         .constraints
         .hydro_turbining_limits()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_turbining_upper[p=UHE-1,g=CJ-1,u=UG-1,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "hydro_turbining_upper[p=UHE-1,g=CJ-1,u=UG-1,t=1]",
+            )
+        })
         .expect("hydro turbining upper limit should exist");
     assert_eq!(turbining_upper.rhs, 20.0);
 
@@ -679,7 +712,14 @@ fn builds_hydro_turbining_spillage_and_fpha_constraints() {
         .constraints
         .hydro_spillage_nonnegativity()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_spillage_nonnegative[p=UHE-1,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "hydro_spillage_nonnegative[p=UHE-1,t=1]",
+            )
+        })
         .expect("hydro spillage nonnegativity should exist");
     assert_eq!(
         spillage_nonnegative.sense,
@@ -691,20 +731,20 @@ fn builds_hydro_turbining_spillage_and_fpha_constraints() {
         .constraints
         .hydro_fpha()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_fpha[p=UHE-1,seg=1,t=1]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_fpha[p=UHE-1,seg=1,t=1]"))
         .expect("hydro FPHA constraint should exist");
     assert_eq!(fpha.sense, constraints::ConstraintSense::LessOrEqual);
     assert!(
         fpha.terms
             .iter()
-            .any(|term| term_name(&model.variables, term)
+            .any(|term| term_name(&model, &system, term)
                 == "hydro_generation[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
                 && term.coefficient == 1.0)
     );
     assert!(
         fpha.terms
             .iter()
-            .any(|term| term_name(&model.variables, term)
+            .any(|term| term_name(&model, &system, term)
                 == "hydro_turbining[p=UHE-1,g=CJ-1,u=UG-1,t=1]"
                 && (term.coefficient + (2.5 / 0.0036)).abs() < 1e-9)
     );
@@ -719,14 +759,14 @@ fn sums_all_upstream_plants_in_hydro_balance() {
         .constraints
         .hydro_balance()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_balance[p=UHE-C,t=1]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_balance[p=UHE-C,t=1]"))
         .expect("hydro balance with multiple upstreams should exist");
 
     assert!(
         balance
             .terms
             .iter()
-            .any(|term| term_name(&model.variables, term)
+            .any(|term| term_name(&model, &system, term)
                 == "hydro_turbining[p=UHE-A,g=CJ-A,u=UG-A,t=1]"
                 && term.coefficient == -1.0)
     );
@@ -735,7 +775,7 @@ fn sums_all_upstream_plants_in_hydro_balance() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_spillage[p=UHE-A,t=1]"
+                |term| term_name(&model, &system, term) == "hydro_spillage[p=UHE-A,t=1]"
                     && term.coefficient == -1.0
             )
     );
@@ -743,7 +783,7 @@ fn sums_all_upstream_plants_in_hydro_balance() {
         balance
             .terms
             .iter()
-            .any(|term| term_name(&model.variables, term)
+            .any(|term| term_name(&model, &system, term)
                 == "hydro_turbining[p=UHE-B,g=CJ-B,u=UG-B,t=1]"
                 && term.coefficient == -1.0)
     );
@@ -752,7 +792,7 @@ fn sums_all_upstream_plants_in_hydro_balance() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_spillage[p=UHE-B,t=1]"
+                |term| term_name(&model, &system, term) == "hydro_spillage[p=UHE-B,t=1]"
                     && term.coefficient == -1.0
             )
     );
@@ -770,11 +810,11 @@ fn adds_diversion_flows_to_hydro_balance() {
         .constraints
         .hydro_balance()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_balance[p=UHE-C,t=1]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_balance[p=UHE-C,t=1]"))
         .expect("hydro balance with diversion upstream should exist");
 
     assert!(diversion_destination_balance.terms.iter().any(|term| {
-        term_name(&model.variables, term) == "hydro_diversion[p=UHE-A,t=1]"
+        term_name(&model, &system, term) == "hydro_diversion[p=UHE-A,t=1]"
             && term.coefficient == -1.0
     }));
 
@@ -782,11 +822,11 @@ fn adds_diversion_flows_to_hydro_balance() {
         .constraints
         .hydro_balance()
         .into_iter()
-        .find(|constraint| constraint.name == "hydro_balance[p=UHE-A,t=1]")
+        .find(|constraint| row_is(&model, &system, constraint, "hydro_balance[p=UHE-A,t=1]"))
         .expect("hydro balance with diversion outflow should exist");
 
     assert!(diversion_origin_balance.terms.iter().any(|term| {
-        term_name(&model.variables, term) == "hydro_diversion[p=UHE-A,t=1]"
+        term_name(&model, &system, term) == "hydro_diversion[p=UHE-A,t=1]"
             && term.coefficient == 1.0
     }));
 }
@@ -801,7 +841,14 @@ fn builds_channeling_constraints_for_commitment_modes() {
 
     let hydro_lower = channeling
         .iter()
-        .find(|constraint| constraint.name == "channeling_hydro_lower[p=UHE-1,g=CJ-1,u=UG-1,t=2]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "channeling_hydro_lower[p=UHE-1,g=CJ-1,u=UG-1,t=2]",
+            )
+        })
         .expect("hydro lower channeling should exist");
     assert_eq!(
         hydro_lower.sense,
@@ -811,7 +858,7 @@ fn builds_channeling_constraints_for_commitment_modes() {
         hydro_lower
             .terms
             .iter()
-            .any(|term| term_name(&model.variables, term)
+            .any(|term| term_name(&model, &system, term)
                 == "hydro_generation[p=UHE-1,g=CJ-1,u=UG-1,t=2]"
                 && term.coefficient == 1.0)
     );
@@ -820,7 +867,7 @@ fn builds_channeling_constraints_for_commitment_modes() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "hydro_on[p=UHE-1,g=CJ-1,u=UG-1,t=2]"
+                |term| term_name(&model, &system, term) == "hydro_on[p=UHE-1,g=CJ-1,u=UG-1,t=2]"
                     && term.coefficient == -5.0
             )
     );
@@ -863,14 +910,28 @@ fn builds_volume_operational_limits_on_useful_volume() {
 
     let lower = limits
         .iter()
-        .find(|constraint| constraint.name == "operational_limit_lower[p=UHE-1,var=VOL,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "operational_limit_lower[p=UHE-1,var=VOL,t=1]",
+            )
+        })
         .expect("lower volume operational limit should exist");
     assert_eq!(lower.sense, constraints::ConstraintSense::GreaterOrEqual);
     assert_eq!(lower.rhs, 3.0);
 
     let upper = limits
         .iter()
-        .find(|constraint| constraint.name == "operational_limit_upper[p=UHE-1,var=VOL,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "operational_limit_upper[p=UHE-1,var=VOL,t=1]",
+            )
+        })
         .expect("upper volume operational limit should exist");
     assert_eq!(upper.sense, constraints::ConstraintSense::LessOrEqual);
     assert_eq!(upper.rhs, 5.0);
@@ -894,13 +955,27 @@ fn converts_flow_operational_limits_from_m3s_to_hm3() {
 
     let lower = limits
         .iter()
-        .find(|constraint| constraint.name == "operational_limit_lower[p=UHE-1,var=TURB,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "operational_limit_lower[p=UHE-1,var=TURB,t=1]",
+            )
+        })
         .expect("lower turbining operational limit should exist");
     assert!((lower.rhs - 0.36).abs() < 1e-10);
 
     let upper = limits
         .iter()
-        .find(|constraint| constraint.name == "operational_limit_upper[p=UHE-1,var=TURB,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "operational_limit_upper[p=UHE-1,var=TURB,t=1]",
+            )
+        })
         .expect("upper turbining operational limit should exist");
     assert!((upper.rhs - 0.72).abs() < 1e-10);
 }
@@ -977,12 +1052,19 @@ fn builds_pumping_operational_limits() {
         .constraints
         .operational_limits()
         .into_iter()
-        .find(|constraint| constraint.name == "operational_limit_upper[p=USIE-1,var=QBOM,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "operational_limit_upper[p=USIE-1,var=QBOM,t=1]",
+            )
+        })
         .expect("pumping operational limit should exist");
     assert!((limit.rhs - 0.36).abs() < 1e-10);
     assert!(
         limit.terms.iter().any(
-            |term| term_name(&model.variables, term) == "pumping[p=USIE-1,t=1]"
+            |term| term_name(&model, &system, term) == "pumping[p=USIE-1,t=1]"
                 && term.coefficient == 1.0
         )
     );
@@ -1010,16 +1092,29 @@ fn builds_thermal_min_up_down_constraints_with_remaining_initial_on_time() {
     let model = Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming);
     let thermal_limits = model.constraints.thermal_min_up_down();
 
-    assert!(thermal_limits.iter().any(|constraint| constraint.name
-        == "thermal_initial_on_fix[p=UTE-1,u=GT-1,t=1]"
-        && constraint.rhs == 1.0));
-    assert!(thermal_limits.iter().any(|constraint| constraint.name
-        == "thermal_initial_on_fix[p=UTE-1,u=GT-1,t=2]"
-        && constraint.rhs == 1.0));
+    assert!(thermal_limits.iter().any(|constraint| row_is(
+        &model,
+        &system,
+        constraint,
+        "thermal_initial_on_fix[p=UTE-1,u=GT-1,t=1]"
+    ) && constraint.rhs == 1.0));
+    assert!(thermal_limits.iter().any(|constraint| row_is(
+        &model,
+        &system,
+        constraint,
+        "thermal_initial_on_fix[p=UTE-1,u=GT-1,t=2]"
+    ) && constraint.rhs == 1.0));
 
     let first_ton = thermal_limits
         .iter()
-        .find(|constraint| constraint.name == "thermal_min_up[p=UTE-1,u=GT-1,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "thermal_min_up[p=UTE-1,u=GT-1,t=1]",
+            )
+        })
         .expect("first-period thermal minimum up constraint should exist");
     assert_eq!(
         first_ton.sense,
@@ -1031,7 +1126,7 @@ fn builds_thermal_min_up_down_constraints_with_remaining_initial_on_time() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
+                |term| term_name(&model, &system, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
                     && term.coefficient == -3.0
             )
     );
@@ -1040,7 +1135,7 @@ fn builds_thermal_min_up_down_constraints_with_remaining_initial_on_time() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=2]"
+                |term| term_name(&model, &system, term) == "thermal_on[p=UTE-1,u=GT-1,t=2]"
                     && term.coefficient == 1.0
             )
     );
@@ -1049,7 +1144,7 @@ fn builds_thermal_min_up_down_constraints_with_remaining_initial_on_time() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=3]"
+                |term| term_name(&model, &system, term) == "thermal_on[p=UTE-1,u=GT-1,t=3]"
                     && term.coefficient == 1.0
             )
     );
@@ -1075,7 +1170,14 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
 
     let first_transition = ramps
         .iter()
-        .find(|constraint| constraint.name == "thermal_transition[p=UTE-1,u=GT-1,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "thermal_transition[p=UTE-1,u=GT-1,t=1]",
+            )
+        })
         .expect("first thermal transition constraint should exist");
     assert_eq!(first_transition.sense, constraints::ConstraintSense::Equal);
     assert_eq!(first_transition.rhs, 1.0);
@@ -1084,7 +1186,7 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
+                |term| term_name(&model, &system, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
                     && term.coefficient == 1.0
             )
     );
@@ -1093,7 +1195,7 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
+                |term| term_name(&model, &system, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
                     && term.coefficient == -1.0
             )
     );
@@ -1101,14 +1203,22 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
         first_transition
             .terms
             .iter()
-            .any(|term| term_name(&model.variables, term)
-                == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]"
-                && term.coefficient == 1.0)
+            .any(
+                |term| term_name(&model, &system, term) == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]"
+                    && term.coefficient == 1.0
+            )
     );
 
     let first_lower = ramps
         .iter()
-        .find(|constraint| constraint.name == "thermal_ramp_lower[p=UTE-1,u=GT-1,t=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "thermal_ramp_lower[p=UTE-1,u=GT-1,t=1]",
+            )
+        })
         .expect("first thermal lower ramp constraint should exist");
     assert_eq!(
         first_lower.sense,
@@ -1119,7 +1229,7 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
         first_lower
             .terms
             .iter()
-            .any(|term| term_name(&model.variables, term)
+            .any(|term| term_name(&model, &system, term)
                 == "thermal_generation[p=UTE-1,u=GT-1,t=1]"
                 && term.coefficient == 1.0)
     );
@@ -1128,7 +1238,7 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
+                |term| term_name(&model, &system, term) == "thermal_on[p=UTE-1,u=GT-1,t=1]"
                     && term.coefficient == -20.0
             )
     );
@@ -1137,7 +1247,7 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
+                |term| term_name(&model, &system, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
                     && term.coefficient == 20.0
             )
     );
@@ -1146,7 +1256,7 @@ fn builds_thermal_ramp_constraints_for_commitment_modes() {
             .terms
             .iter()
             .any(
-                |term| term_name(&model.variables, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
+                |term| term_name(&model, &system, term) == "thermal_startup[p=UTE-1,u=GT-1,t=1]"
                     && term.coefficient == -20.0
             )
     );
@@ -1164,7 +1274,7 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
         .terms
         .iter()
         .find(|term| {
-            var_name(&model.variables, term.var) == "thermal_generation[p=UTE-1,u=GT-1,t=1]"
+            var_name(&model, &system, term.var) == "thermal_generation[p=UTE-1,u=GT-1,t=1]"
         })
         .expect("thermal generation cost should exist");
     assert_eq!(thermal_cost.coefficient, 100.0);
@@ -1173,7 +1283,7 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
         .objective
         .terms
         .iter()
-        .find(|term| var_name(&model.variables, term.var) == "hydro_spillage[p=UHE-1,t=1]")
+        .find(|term| var_name(&model, &system, term.var) == "hydro_spillage[p=UHE-1,t=1]")
         .expect("spillage cost should exist");
     assert_eq!(spillage_cost.coefficient, 0.0);
 
@@ -1181,7 +1291,7 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
         .objective
         .terms
         .iter()
-        .find(|term| var_name(&model.variables, term.var) == "interchange[from=SE,to=S,t=1]")
+        .find(|term| var_name(&model, &system, term.var) == "interchange[from=SE,to=S,t=1]")
         .expect("interchange penalty should exist");
     assert_eq!(interchange_cost.coefficient, 2.0);
 
@@ -1190,7 +1300,7 @@ fn builds_objective_with_operating_costs_in_lp_mode() {
             .objective
             .terms
             .iter()
-            .any(|term| var_name(&model.variables, term.var).starts_with("thermal_startup["))
+            .any(|term| var_name(&model, &system, term.var).starts_with("thermal_startup["))
     );
 }
 
@@ -1203,7 +1313,7 @@ fn builds_objective_with_startup_and_shutdown_costs_in_commitment_modes() {
         .objective
         .terms
         .iter()
-        .find(|term| var_name(&model.variables, term.var) == "thermal_startup[p=UTE-1,u=GT-1,t=1]")
+        .find(|term| var_name(&model, &system, term.var) == "thermal_startup[p=UTE-1,u=GT-1,t=1]")
         .expect("thermal startup cost should exist");
     assert_eq!(thermal_startup.coefficient, 10.0);
 
@@ -1211,7 +1321,7 @@ fn builds_objective_with_startup_and_shutdown_costs_in_commitment_modes() {
         .objective
         .terms
         .iter()
-        .find(|term| var_name(&model.variables, term.var) == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]")
+        .find(|term| var_name(&model, &system, term.var) == "thermal_shutdown[p=UTE-1,u=GT-1,t=1]")
         .expect("thermal shutdown cost should exist");
     assert_eq!(thermal_shutdown.coefficient, 5.0);
 }
@@ -1246,21 +1356,24 @@ fn adds_future_cost_variable_constraints_and_objective_when_enabled() {
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
 
     assert_eq!(model.variables.future_cost.len(), 1);
-    assert_eq!(model.variables.future_cost[0].name, "future_cost");
+    assert_eq!(
+        var_name(&model, &system, VarRef::new(VarFamily::FutureCost, 0)),
+        "future_cost"
+    );
 
     let future_cost_term = model
         .objective
         .terms
         .iter()
-        .find(|term| var_name(&model.variables, term.var) == "future_cost")
+        .find(|term| var_name(&model, &system, term.var) == "future_cost")
         .expect("future cost must enter the objective");
     assert_eq!(future_cost_term.coefficient, 1.0);
 
-    let cut_names: Vec<&str> = model
+    let cut_names: Vec<String> = model
         .constraints
         .future_cost()
         .into_iter()
-        .map(|constraint| constraint.name.as_str())
+        .map(|constraint| row_name(&model, &system, constraint.row).expect("cut row has a name"))
         .collect();
     assert_eq!(cut_names, ["future_cost_cut[stage=2,cut=7]"]);
 }
@@ -1283,11 +1396,13 @@ fn future_cost_cut_couples_total_final_volume() {
 
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
 
+    let final_volume_ref = (0..model.variables.hydro_volume.len())
+        .map(|idx| VarRef::new(VarFamily::HydroVolume, idx))
+        .find(|&var| var_name(&model, &system, var) == "hydro_volume[p=UHE-1,t=2]")
+        .expect("final volume variable should exist");
     let final_volume = model
         .variables
-        .hydro_volume
-        .iter()
-        .find(|variable| variable.name == "hydro_volume[p=UHE-1,t=2]")
+        .get(final_volume_ref)
         .expect("final volume variable should exist");
     assert_eq!(final_volume.lower_bound, 4.0);
     assert_eq!(final_volume.upper_bound, Some(10.0));
@@ -1296,20 +1411,28 @@ fn future_cost_cut_couples_total_final_volume() {
         .constraints
         .future_cost()
         .into_iter()
-        .find(|constraint| constraint.name == "future_cost_cut[stage=1,cut=1]")
+        .find(|constraint| {
+            row_is(
+                &model,
+                &system,
+                constraint,
+                "future_cost_cut[stage=1,cut=1]",
+            )
+        })
         .expect("active future cost cut should exist");
     assert_eq!(cut.sense, constraints::ConstraintSense::GreaterOrEqual);
     assert_eq!(cut.rhs, 100.0);
     assert_eq!(cut.terms.len(), 2);
     assert!(
+        cut.terms.iter().any(
+            |term| term_name(&model, &system, term) == "future_cost" && term.coefficient == 1.0
+        )
+    );
+    assert!(
         cut.terms
             .iter()
-            .any(|term| term_name(&model.variables, term) == "future_cost"
-                && term.coefficient == 1.0)
+            .any(|term| term.var == final_volume_ref && term.coefficient == 3.0)
     );
-    assert!(cut.terms.iter().any(
-        |term| term_name(&model.variables, term) == final_volume.name && term.coefficient == 3.0
-    ));
 }
 
 fn computed_fpha_segments() -> Vec<HydroFphaSegment> {
@@ -1385,28 +1508,39 @@ fn fpha_computed_flow_adds_constraints_correctly() {
     );
 
     // Verify constraint names follow expected pattern
-    let constraint_names: Vec<&str> = fpha_constraints.iter().map(|c| c.name.as_str()).collect();
+    let constraint_names: Vec<String> = fpha_constraints
+        .iter()
+        .map(|c| row_name(&model_after, &system, c.row).expect("fpha row has a name"))
+        .collect();
     assert!(
-        constraint_names.contains(&"hydro_fpha[p=UHE-1,seg=1,t=1]"),
+        constraint_names
+            .iter()
+            .any(|name| name == "hydro_fpha[p=UHE-1,seg=1,t=1]"),
         "Missing constraint for segment 1, period 1"
     );
     assert!(
-        constraint_names.contains(&"hydro_fpha[p=UHE-1,seg=1,t=2]"),
+        constraint_names
+            .iter()
+            .any(|name| name == "hydro_fpha[p=UHE-1,seg=1,t=2]"),
         "Missing constraint for segment 1, period 2"
     );
     assert!(
-        constraint_names.contains(&"hydro_fpha[p=UHE-1,seg=2,t=1]"),
+        constraint_names
+            .iter()
+            .any(|name| name == "hydro_fpha[p=UHE-1,seg=2,t=1]"),
         "Missing constraint for segment 2, period 1"
     );
     assert!(
-        constraint_names.contains(&"hydro_fpha[p=UHE-1,seg=2,t=2]"),
+        constraint_names
+            .iter()
+            .any(|name| name == "hydro_fpha[p=UHE-1,seg=2,t=2]"),
         "Missing constraint for segment 2, period 2"
     );
 
     // Verify RHS values include correction factor
     let seg1_t2 = fpha_constraints
         .iter()
-        .find(|c| c.name == "hydro_fpha[p=UHE-1,seg=1,t=2]")
+        .find(|c| row_is(&model_after, &system, c, "hydro_fpha[p=UHE-1,seg=1,t=2]"))
         .expect("constraint should exist");
     assert!(
         (seg1_t2.rhs - 0.95 * 100.0).abs() < 1e-6,
@@ -1436,18 +1570,13 @@ fn fpha_rows_split_volume_coefficient_across_period_slots() -> Result<(), Box<dy
     let volume_terms_and_rhs = |name: &str| -> Result<(Vec<(String, f64)>, f64), String> {
         let row = rows
             .iter()
-            .find(|row| row.name == name)
+            .find(|row| row_is(&model, &system, row, name))
             .ok_or_else(|| format!("missing row {name}"))?;
         let terms = row
             .terms
             .iter()
-            .filter(|term| term_name(&model.variables, term).starts_with("hydro_volume["))
-            .map(|term| {
-                (
-                    term_name(&model.variables, term).to_owned(),
-                    term.coefficient,
-                )
-            })
+            .filter(|term| term_name(&model, &system, term).starts_with("hydro_volume["))
+            .map(|term| (term_name(&model, &system, term), term.coefficient))
             .collect();
         Ok((terms, row.rhs))
     };
@@ -1496,14 +1625,14 @@ fn extend_with_max_swallowing_adds_plant_rows() {
 
     let c1 = max_swallowing_constraints
         .iter()
-        .find(|c| c.name == "engmax[p=UHE-1,t=1]")
+        .find(|c| row_is(&model, &system, c, "engmax[p=UHE-1,t=1]"))
         .expect("max swallowing constraint for t=1 should exist");
     assert_eq!(c1.sense, constraints::ConstraintSense::LessOrEqual);
     assert!((c1.rhs - 15.0).abs() < 1e-6);
 
     let c2 = max_swallowing_constraints
         .iter()
-        .find(|c| c.name == "engmax[p=UHE-1,t=2]")
+        .find(|c| row_is(&model, &system, c, "engmax[p=UHE-1,t=2]"))
         .expect("max swallowing constraint for t=2 should exist");
     assert!((c2.rhs - 18.0).abs() < 1e-6);
 }
@@ -1560,7 +1689,7 @@ fn extend_with_max_swallowing_sums_every_unit_of_the_plant() {
     );
 
     let row = &max_swallowing_constraints[0];
-    assert_eq!(row.name, "engmax[p=UHE-MULTI,t=1]");
+    assert!(row_is(&model, &system, row, "engmax[p=UHE-MULTI,t=1]"));
     assert_eq!(row.sense, constraints::ConstraintSense::LessOrEqual);
     assert!((row.rhs - 30.0).abs() < 1e-6);
 
@@ -1573,10 +1702,10 @@ fn extend_with_max_swallowing_sums_every_unit_of_the_plant() {
     .iter()
     .map(|(group, unit)| hydro_turbining_name("UHE-MULTI", group, unit, 0))
     .collect();
-    let actual: Vec<&str> = row
+    let actual: Vec<String> = row
         .terms
         .iter()
-        .map(|t| term_name(&model.variables, t))
+        .map(|t| term_name(&model, &system, t))
         .collect();
     assert_eq!(actual, expected);
     assert!(
@@ -1593,14 +1722,21 @@ fn max_swallowing_name_matches_builder_rows() {
         "engmax[p=UHE-1,t=1]"
     );
 
+    // The models are built before the horizon is stretched to 3 periods: the name decode of a
+    // max swallowing row reads only the system.
     let mut one_plant = build_multi_group_system();
+    let one_plant_model = Model::from_system(&one_plant, SolveMode::LinearProgramming);
     one_plant.horizon.periods = 3;
     // 3 plants with distinct names tell a swapped plant index apart; 3 periods tell a base-0
     // period from a base-1 one apart.
     let mut three_plants = build_system_with_multiple_upstreams();
+    let three_plants_model = Model::from_system(&three_plants, SolveMode::LinearProgramming);
     three_plants.horizon.periods = 3;
 
-    for system in [one_plant, three_plants] {
+    for (system, model) in [
+        (one_plant, one_plant_model),
+        (three_plants, three_plants_model),
+    ] {
         let indexing = Indexing::from_system(&system);
         let mut bounds = MaxSwallowingBounds::new(system.hydro_plants.len() * 3);
         for plant in 0..system.hydro_plants.len() {
@@ -1625,10 +1761,13 @@ fn max_swallowing_name_matches_builder_rows() {
         assert_eq!(keys, expected_keys);
         for (row, (plant, period)) in rows.iter().zip(keys) {
             assert_eq!(
-                row.name,
-                names::max_swallowing_constraint_name(
-                    &system.hydro_plants[plant as usize].name,
-                    period as usize
+                row_name(&model, &system, row.row).as_deref(),
+                Some(
+                    names::max_swallowing_constraint_name(
+                        &system.hydro_plants[plant as usize].name,
+                        period as usize
+                    )
+                    .as_str()
                 )
             );
         }
@@ -2200,7 +2339,8 @@ fn assert_rows_name_their_variables(fpha: bool) {
     let mut active_cuts = system.future_cost_cuts.iter().filter(|cut| cut.is_active);
     let mut seen = BTreeSet::new();
     for row in &model.constraints.linear_constraints {
-        let Some((kind, body)) = row.name.split_once('[') else {
+        let name = row_name(&model, &system, row.row).expect("every model row has a name");
+        let Some((kind, body)) = name.split_once('[') else {
             continue;
         };
         let fields: BTreeMap<&str, &str> = body
@@ -2240,14 +2380,9 @@ fn assert_rows_name_their_variables(fpha: bool) {
         let actual: Vec<(String, f64)> = row
             .terms
             .iter()
-            .map(|term| {
-                (
-                    term_name(&model.variables, term).to_string(),
-                    term.coefficient,
-                )
-            })
+            .map(|term| (term_name(&model, &system, term), term.coefficient))
             .collect();
-        assert_eq!(bits(&actual), bits(&expected), "terms of {}", row.name);
+        assert_eq!(bits(&actual), bits(&expected), "terms of {name}");
     }
     assert!(active_cuts.next().is_none(), "one row per active cut");
 
@@ -2354,19 +2489,19 @@ fn objective_terms_name_the_variables_they_price() {
     }
     expected.insert("future_cost".into(), (Some(1.0), 1));
 
-    let mut actual: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    let mut actual: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for term in &model.objective.terms {
         actual
-            .entry(var_name(&model.variables, term.var))
+            .entry(var_name(&model, &system, term.var))
             .or_default()
             .push(term.coefficient);
     }
     for (name, coefficients) in &actual {
         assert!(
-            expected.contains_key(*name),
+            expected.contains_key(name),
             "{name} is priced but not expected"
         );
-        let (first, count) = &expected[*name];
+        let (first, count) = &expected[name];
         assert_eq!(coefficients.len(), *count, "term count of {name}");
         if let Some(first) = first {
             assert_eq!(coefficients[0].to_bits(), first.to_bits(), "cost of {name}");
@@ -2466,16 +2601,17 @@ fn row_families_match_name_prefixes() {
         let expected: Vec<RowFamily> = rows
             .iter()
             .map(|row| {
+                let name = row_name(&model, &system, row.row).expect("every model row has a name");
                 let mut matching = ROW_NAME_PREFIXES
                     .iter()
-                    .filter(|(prefix, _)| row.name.starts_with(prefix));
+                    .filter(|(prefix, _)| name.starts_with(prefix));
                 let (_, family) = matching.next().expect("the row name has a listed prefix");
-                assert!(matching.next().is_none(), "{} has two prefixes", row.name);
+                assert!(matching.next().is_none(), "{name} has two prefixes");
                 *family
             })
             .collect();
         for (row, family) in rows.iter().zip(&expected) {
-            assert_eq!(row.row.family(), *family, "{}", row.name);
+            assert_eq!(row.row.family(), *family, "{:?}", row.row);
         }
 
         let layout = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
@@ -2590,17 +2726,21 @@ fn constraint_set_filters_return_the_rows_of_their_name_prefixes() {
 
     let mut non_empty = BTreeSet::new();
     for fpha in [true, false] {
-        let (_, model) = model_with_every_row_family(fpha);
+        let (system, model) = model_with_every_row_family(fpha);
+        let name_of = |row: &constraints::LinearConstraint| {
+            row_name(&model, &system, row.row).expect("every model row has a name")
+        };
         for (label, filter, prefixes) in &filters {
-            let expected: Vec<&str> = model
+            let expected: Vec<String> = model
                 .constraints
-                .names()
-                .into_iter()
+                .linear_constraints
+                .iter()
+                .map(name_of)
                 .filter(|name| prefixes.iter().any(|prefix| name.starts_with(prefix)))
                 .collect();
-            let actual: Vec<&str> = filter(&model.constraints)
+            let actual: Vec<String> = filter(&model.constraints)
                 .into_iter()
-                .map(|row| row.name.as_str())
+                .map(name_of)
                 .collect();
             assert_eq!(actual, expected, "{label} with fpha {fpha}");
             if !actual.is_empty() {
@@ -2691,13 +2831,8 @@ fn name_of_row_ref(system: &System, model: &Model, row: RowRef) -> String {
             period + 1
         ),
         RowRef::FutureCostCut { cut } => {
-            let stage = system
-                .future_cost_cuts
-                .iter()
-                .find(|candidate| candidate.cut_id == u64::from(cut))
-                .expect("the row names an existing cut")
-                .stage_id;
-            format!("future_cost_cut[stage={stage},cut={cut}]")
+            let cut = &system.future_cost_cuts[cut as usize];
+            format!("future_cost_cut[stage={},cut={}]", cut.stage_id, cut.cut_id)
         }
         RowRef::OperationalLimit {
             limit,
@@ -2756,8 +2891,8 @@ fn row_refs_spell_the_names_of_their_rows() {
         let (system, model) = model_with_every_row_family(fpha);
         for row in &model.constraints.linear_constraints {
             assert_eq!(
-                name_of_row_ref(&system, &model, row.row),
-                row.name,
+                Some(name_of_row_ref(&system, &model, row.row)),
+                row_name(&model, &system, row.row),
                 "{:?}",
                 row.row
             );

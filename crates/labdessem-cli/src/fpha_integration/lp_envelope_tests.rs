@@ -131,7 +131,7 @@ fn measure_plants() -> Vec<PlantMeasurement> {
                 plant_result.name
             );
             let ctx = &contexts[&plant_result.id];
-            let rows = lp_fpha_rows(&model, &plant_result.name, flow_conversion);
+            let rows = lp_fpha_rows(&model, &system, &plant_result.name, flow_conversion);
             assert!(
                 !rows.is_empty(),
                 "no period-2 LP rows for plant {code} ({})",

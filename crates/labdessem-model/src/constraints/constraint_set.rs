@@ -70,7 +70,6 @@ impl ConstraintSet {
         // Marker for network flow cut insertion point
         linear_constraints.push(LinearConstraint {
             row: RowRef::NetworkFlowCutsMarker,
-            name: "__network_flow_cuts_marker__".into(),
             terms: Vec::new(),
             sense: ConstraintSense::Equal,
             rhs: 0.0,
@@ -84,7 +83,6 @@ impl ConstraintSet {
         {
             linear_constraints.push(LinearConstraint {
                 row: RowRef::UnitCommitmentMarker,
-                name: "unit_commitment".into(),
                 terms: Vec::new(),
                 sense: ConstraintSense::Equal,
                 rhs: 0.0,
@@ -92,13 +90,6 @@ impl ConstraintSet {
         }
 
         Self { linear_constraints }
-    }
-
-    pub fn names(&self) -> Vec<&str> {
-        self.linear_constraints
-            .iter()
-            .map(|constraint| constraint.name.as_str())
-            .collect()
     }
 
     fn rows_of(&self, families: &[RowFamily]) -> Vec<&LinearConstraint> {

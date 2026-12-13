@@ -573,12 +573,10 @@ mod tests {
     use labdessem_solver::{HighsSolver, LpSolution, SolverError};
     use std::collections::BTreeSet;
 
-    /// Max swallowing row `terms <= rhs` of `plant` in `period` (0-based). Its stored name is not
-    /// the generated one: the diagnosis must not read it.
+    /// Max swallowing row `terms <= rhs` of `plant` in `period` (0-based).
     fn engmax_row(plant: u32, period: u32, terms: Vec<LinearTerm>, rhs: f64) -> LinearConstraint {
         LinearConstraint {
             row: RowRef::MaxSwallowing { plant, period },
-            name: "the diagnosis does not read the stored name".into(),
             terms,
             sense: ConstraintSense::LessOrEqual,
             rhs,

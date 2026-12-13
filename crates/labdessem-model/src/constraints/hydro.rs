@@ -9,11 +9,10 @@ use labdessem_core::system::System;
 use crate::ModelError;
 use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
-use crate::names;
 use crate::row_layout::{BoundSide, RowRef};
 use crate::variables::Variables;
 
-use super::{ConstraintSense, LinearConstraint, display_period, term, uc_constraint_to_linear};
+use super::{ConstraintSense, LinearConstraint, term, uc_constraint_to_linear};
 
 /// Build hydraulic balance constraints for all hydro plants.
 pub fn build_hydro_balance_constraints(
@@ -121,11 +120,6 @@ pub fn build_hydro_balance_constraints(
                         plant: plant_entry_idx as u32,
                         period: period as u32,
                     },
-                    name: format!(
-                        "hydro_balance[p={},t={}]",
-                        plant.name,
-                        display_period(period)
-                    ),
                     terms,
                     sense: ConstraintSense::Equal,
                     rhs: plant.natural_inflow_hm3[period] - plant.water_withdrawal_hm3[period],
@@ -144,9 +138,8 @@ pub fn build_hydro_turbining_limit_constraints(
     let mut constraints = Vec::new();
 
     for (entry_idx, entry) in indexing.hydro_unit_entries.iter().enumerate() {
-        let plant = &system.hydro_plants[entry.plant_idx];
-        let group = &plant.groups[entry.group_idx];
-        let unit = &group.units[entry.unit_idx];
+        let unit =
+            &system.hydro_plants[entry.plant_idx].groups[entry.group_idx].units[entry.unit_idx];
 
         for period in 0..horizon {
             let turbining = VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period);
@@ -157,13 +150,6 @@ pub fn build_hydro_turbining_limit_constraints(
                     period: period as u32,
                     side: BoundSide::Upper,
                 },
-                name: format!(
-                    "hydro_turbining_upper[p={},g={},u={},t={}]",
-                    plant.name,
-                    group.name,
-                    unit.name,
-                    display_period(period)
-                ),
                 terms: vec![term(turbining, 1.0)],
                 sense: ConstraintSense::LessOrEqual,
                 rhs: unit.max_turbining_hm3,
@@ -175,13 +161,6 @@ pub fn build_hydro_turbining_limit_constraints(
                     period: period as u32,
                     side: BoundSide::Lower,
                 },
-                name: format!(
-                    "hydro_turbining_lower[p={},g={},u={},t={}]",
-                    plant.name,
-                    group.name,
-                    unit.name,
-                    display_period(period)
-                ),
                 terms: vec![term(turbining, 1.0)],
                 sense: ConstraintSense::GreaterOrEqual,
                 rhs: 0.0,
@@ -203,18 +182,12 @@ pub fn build_hydro_spillage_nonnegativity_constraints(
         .hydro_plant_entries
         .iter()
         .enumerate()
-        .flat_map(|(entry_idx, entry)| {
-            let plant = &system.hydro_plants[entry.plant_idx];
+        .flat_map(|(entry_idx, _)| {
             (0..horizon).map(move |period| LinearConstraint {
                 row: RowRef::HydroSpillageNonnegative {
                     plant: entry_idx as u32,
                     period: period as u32,
                 },
-                name: format!(
-                    "hydro_spillage_nonnegative[p={},t={}]",
-                    plant.name,
-                    display_period(period)
-                ),
                 terms: vec![term(
                     VarRef::new(VarFamily::HydroSpillage, entry_idx * horizon + period),
                     1.0,
@@ -297,12 +270,6 @@ pub fn build_hydro_fpha_constraints(system: &System, indexing: &Indexing) -> Vec
                             segment: segment.segment as u32,
                             period: period as u32,
                         },
-                        name: format!(
-                            "hydro_fpha[p={},seg={},t={}]",
-                            plant.name,
-                            segment.segment,
-                            display_period(period)
-                        ),
                         terms,
                         sense: ConstraintSense::LessOrEqual,
                         rhs,
@@ -324,8 +291,6 @@ pub fn build_hydro_generation_turbining_coupling_constraints(
 
     for (entry_idx, entry) in indexing.hydro_unit_entries.iter().enumerate() {
         let plant = &system.hydro_plants[entry.plant_idx];
-        let group = &plant.groups[entry.group_idx];
-        let unit = &group.units[entry.unit_idx];
         let max_productivity = plant
             .fpha_segments
             .iter()
@@ -347,13 +312,6 @@ pub fn build_hydro_generation_turbining_coupling_constraints(
                     unit: entry_idx as u32,
                     period: period as u32,
                 },
-                name: format!(
-                    "hydro_generation_turbining_coupling[p={},g={},u={},t={}]",
-                    plant.name,
-                    group.name,
-                    unit.name,
-                    display_period(period)
-                ),
                 terms: vec![term(generation, 1.0), term(turbining, -max_productivity)],
                 sense: ConstraintSense::LessOrEqual,
                 rhs: 0.0,
@@ -407,11 +365,6 @@ pub fn build_hydro_productivity_constraints(
                         plant: plant_entry_idx as u32,
                         period: period as u32,
                     },
-                    name: format!(
-                        "hydro_productivity[p={},t={}]",
-                        plant.name,
-                        display_period(period)
-                    ),
                     terms,
                     sense: ConstraintSense::Equal,
                     rhs: 0.0,
@@ -496,7 +449,6 @@ pub fn build_max_swallowing_constraints(
                     plant: plant_idx as u32,
                     period: period as u32,
                 },
-                name: names::max_swallowing_constraint_name(&plant.name, period),
                 terms: entry_indices
                     .iter()
                     .map(|&entry_idx| {

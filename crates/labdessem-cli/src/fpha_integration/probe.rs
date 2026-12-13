@@ -23,7 +23,7 @@ use labdessem_model::production::{
     FitPlantParams, FittingBounds, ProductionFunction, build_fit_params, build_grid,
     build_long_term_mean_inflow_table, compute_alpha_fpha, fit_context,
 };
-use labdessem_model::{Model, SolveMode, VarFamily};
+use labdessem_model::{Model, RowRef, SolveMode, VarFamily};
 
 use super::{FphaComputeError, FphaComputeResult, fit_failure_text};
 
@@ -83,8 +83,8 @@ fn single_coefficient(row: &LinearConstraint, family: VarFamily) -> f64 {
     let coefficients = coefficients_of(row, family);
     assert!(
         coefficients.len() == 1,
-        "{}: expected exactly one {family:?} term, found {}",
-        row.name,
+        "{:?}: expected exactly one {family:?} term, found {}",
+        row.row,
         coefficients.len()
     );
     coefficients[0]
@@ -93,14 +93,14 @@ fn single_coefficient(row: &LinearConstraint, family: VarFamily) -> f64 {
 fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
     assert!(
         row.sense == ConstraintSense::LessOrEqual,
-        "{}: an FPHA row must be an upper bound on generation",
-        row.name
+        "{:?}: an FPHA row must be an upper bound on generation",
+        row.row
     );
     let generation = coefficients_of(row, VarFamily::HydroGeneration);
     assert!(
         !generation.is_empty() && generation.iter().all(|coefficient| *coefficient == 1.0),
-        "{}: every generation term must have coefficient 1",
-        row.name
+        "{:?}: every generation term must have coefficient 1",
+        row.row
     );
     let turbining = coefficients_of(row, VarFamily::HydroTurbining);
     let unit_turbining = *turbining
@@ -110,15 +110,15 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
         turbining
             .iter()
             .all(|coefficient| *coefficient == unit_turbining),
-        "{}: unit turbining coefficients differ: {turbining:?}",
-        row.name
+        "{:?}: unit turbining coefficients differ: {turbining:?}",
+        row.row
     );
 
     let volume = coefficients_of(row, VarFamily::HydroVolume);
     assert!(
         volume.len() == 2 && volume[0] == volume[1],
-        "{}: expected two equal hydro_volume terms (the halves on the period-mean volume), found {volume:?}",
-        row.name
+        "{:?}: expected two equal hydro_volume terms (the halves on the period-mean volume), found {volume:?}",
+        row.row
     );
 
     // The row carries turbining and spillage in hm3 per period; `flow_conversion` converts back
@@ -133,7 +133,7 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
     }
 }
 
-/// Period-2 `hydro_fpha` rows of the plant named `plant_name` (as stored in the `System`).
+/// Period-2 `hydro_fpha` rows of the plant named `plant_name` in `system`.
 ///
 /// Period 2 is the first period whose row has both volume slots free: the period-1 row has no
 /// slot-0 term and carries half the initial-volume term in its right-hand side.
@@ -142,19 +142,25 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
 /// m3/s and hm3 per period. A plant without rows yields an empty vector.
 pub(super) fn lp_fpha_rows(
     model: &Model,
+    system: &System,
     plant_name: &str,
     flow_conversion: f64,
 ) -> Vec<EnvelopeRow> {
-    let prefix = format!("hydro_fpha[p={plant_name},");
+    let entry = model
+        .indexing
+        .hydro_plant_entries
+        .iter()
+        .position(|entry| system.hydro_plants[entry.plant_idx].name == plant_name);
     model
         .constraints
         .hydro_fpha()
         .into_iter()
         .filter(|row| {
-            // Exact `,t=2]` suffix: `t=12` and above must never match.
-            row.name
-                .strip_prefix(&prefix)
-                .is_some_and(|rest| rest.starts_with("seg=") && rest.ends_with(",t=2]"))
+            // Base-0 period 1 is `t=2`; `RowRef::HydroFpha::plant` indexes the plant entries.
+            matches!(
+                row.row,
+                RowRef::HydroFpha { plant, period: 1, .. } if Some(plant as usize) == entry
+            )
         })
         .map(|row| envelope_row(row, flow_conversion))
         .collect()
@@ -291,7 +297,7 @@ fn probe_lp_rows_match_injected_segments() {
         let q_max = ctx.pf.max_turbined_m3s();
 
         // Act
-        let rows = lp_fpha_rows(&model, &plant.name, flow_conversion);
+        let rows = lp_fpha_rows(&model, &system, &plant.name, flow_conversion);
 
         // Assert
         assert!(

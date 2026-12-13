@@ -1,7 +1,7 @@
 //! Names of columns and rows generated on demand from their typed ids (ADR-010).
 //!
-//! [`column_name`] and [`row_name`] return the name a builder stores in `Variable::name` or
-//! `LinearConstraint::name`, decoding the id as the builder of its family encodes it.
+//! [`column_name`] and [`row_name`] return the name of a column or a row, decoding the id as the
+//! builder of its family encodes it. The model stores no name.
 
 use labdessem_core::entities::HydroPlant;
 use labdessem_core::system::System;
@@ -132,10 +132,9 @@ pub fn column_name(model: &Model, system: &System, var: VarRef) -> Option<String
 /// unit slice the UC builder received; the model builds that slice with one info per entry of
 /// `Indexing::thermal_unit_entries` or `hydro_unit_entries`, in order, so it is the entry index.
 ///
-/// `RowRef::FutureCostCut` holds `cut_id` as a `u32`. It is decoded by looking the id up among the
-/// active cuts of `system` (the builder emits one row per active cut), never by truncating a cut
-/// id: a cut whose id does not fit in a `u32` has no name here, and an id shared by active cuts of
-/// different stages has none either, because the row does not say which one it is.
+/// `RowRef::FutureCostCut` holds the position of the cut in `System::future_cost_cuts`; the name
+/// carries the full `u64` id of the cut there. A position past the end of the list, or at a cut
+/// that is not active, has no name: the model has no row for an inactive cut.
 pub fn row_name(model: &Model, system: &System, row: RowRef) -> Option<String> {
     match row {
         RowRef::DemandBalance { submarket, period } => {
@@ -206,7 +205,16 @@ pub fn row_name(model: &Model, system: &System, row: RowRef) -> Option<String> {
                 in_horizon(system, period as usize)?,
             ))
         }
-        RowRef::FutureCostCut { cut } => future_cost_cut_name(system, cut),
+        RowRef::FutureCostCut { cut } => {
+            let cut = system
+                .future_cost_cuts
+                .get(cut as usize)
+                .filter(|cut| cut.is_active)?;
+            Some(names::future_cost_cut_constraint_name(
+                cut.stage_id,
+                cut.cut_id,
+            ))
+        }
         RowRef::OperationalLimit {
             limit,
             period,
@@ -243,34 +251,6 @@ pub fn row_name(model: &Model, system: &System, row: RowRef) -> Option<String> {
             ))
         }
     }
-}
-
-/// Every column and row of `model` whose stored name differs from the lazy one, as
-/// `"{ref:?}: stored={..} lazy={..}"` (`lazy` is `None` when the id has no lazy name).
-///
-/// Migration oracle: it is removed in ticket-049a, together with the stored names it compares.
-#[doc(hidden)]
-pub fn stored_name_mismatches(model: &Model, system: &System) -> Vec<String> {
-    let mut mismatches = Vec::new();
-    for family in VarFamily::ALL {
-        for (idx, variable) in model.variables.family(family).iter().enumerate() {
-            let var = VarRef::new(family, idx);
-            let lazy = column_name(model, system, var);
-            if lazy.as_deref() != Some(variable.name.as_str()) {
-                mismatches.push(format!("{var:?}: stored={:?} lazy={lazy:?}", variable.name));
-            }
-        }
-    }
-    for constraint in &model.constraints.linear_constraints {
-        let lazy = row_name(model, system, constraint.row);
-        if lazy.as_deref() != Some(constraint.name.as_str()) {
-            mismatches.push(format!(
-                "{:?}: stored={:?} lazy={lazy:?}",
-                constraint.row, constraint.name
-            ));
-        }
-    }
-    mismatches
 }
 
 fn split(idx: usize, stride: usize) -> Option<(usize, usize)> {
@@ -350,16 +330,6 @@ fn hydro_plant_column(
     Some(name(&plant.name, period))
 }
 
-fn future_cost_cut_name(system: &System, cut: u32) -> Option<String> {
-    let mut cuts = system
-        .future_cost_cuts
-        .iter()
-        .filter(|candidate| candidate.is_active && candidate.cut_id == u64::from(cut));
-    let first = cuts.next()?;
-    cuts.all(|other| other.stage_id == first.stage_id)
-        .then(|| names::future_cost_cut_constraint_name(first.stage_id, first.cut_id))
-}
-
 fn uc_row_name(model: &Model, system: &System, row: UcRowRef) -> Option<String> {
     let label = names::uc_row_label(row.kind);
     let period = in_horizon(system, row.period())?;
@@ -407,8 +377,9 @@ mod tests {
         fpha_segments, minimal_branch, minimal_bus, minimal_hydro, minimal_submarket,
         minimal_system, minimal_thermal,
     };
+    use labdessem_uc::{UcRowKind, UcRowRef};
 
-    use super::{column_name, row_name, stored_name_mismatches};
+    use super::{column_name, row_name};
     use crate::constraints::{ConstraintSense, LinearConstraint};
     use crate::variables::{Variable, VariableDomain};
     use crate::{BoundSide, Model, RowFamily, RowRef, SolveMode, VarFamily, VarRef};
@@ -614,9 +585,8 @@ mod tests {
         }
     }
 
-    fn slack(name: String) -> Variable {
+    fn slack() -> Variable {
         Variable {
-            name,
             lower_bound: 0.0,
             upper_bound: None,
             domain: VariableDomain::Continuous,
@@ -624,51 +594,41 @@ mod tests {
         }
     }
 
-    fn flow_cut(row: RowRef, name: String) -> LinearConstraint {
+    fn flow_cut(row: RowRef) -> LinearConstraint {
         LinearConstraint {
             row,
-            name,
             terms: Vec::new(),
             sense: ConstraintSense::Equal,
             rhs: 0.0,
         }
     }
 
-    /// What `labdessem-simulation` appends, spelled here from literals: an upper then a lower
-    /// slack and row per (branch, period), and one slack per operational limit row in row order.
-    fn append_flow_cuts_and_limit_slacks(model: &mut Model, system: &System) {
+    /// What `labdessem-simulation` appends: an upper then a lower slack and row per (branch,
+    /// period), and one slack per operational limit row in row order.
+    fn append_flow_cuts_and_limit_slacks(model: &mut Model) {
         for (branch, period) in [(0_u32, 2_u32), (1, 0)] {
-            let name = &system.branches[branch as usize].name;
-            let t = period + 1;
-            for (side, label) in [(BoundSide::Upper, "upper"), (BoundSide::Lower, "lower")] {
+            for side in [BoundSide::Upper, BoundSide::Lower] {
+                model.variables.network_flow_slack.push(slack());
                 model
-                    .variables
-                    .network_flow_slack
-                    .push(slack(format!("flow_slack_{label}[branch={name},t={t}]")));
-                model.constraints.linear_constraints.push(flow_cut(
-                    RowRef::FlowCut {
+                    .constraints
+                    .linear_constraints
+                    .push(flow_cut(RowRef::FlowCut {
                         branch,
                         period,
                         side,
-                    },
-                    format!("flow_cut_{label}[branch={name},t={t}]"),
-                ));
+                    }));
             }
         }
-        let slack_names: Vec<String> = model
+        let limit_rows = model
             .constraints
             .linear_constraints
             .iter()
             .filter(|row| matches!(row.row, RowRef::OperationalLimit { .. }))
-            .map(|row| {
-                row.name
-                    .replacen("operational_limit_", "operational_limit_slack_", 1)
-            })
-            .collect();
+            .count();
         model
             .variables
             .operational_limit_slack
-            .extend(slack_names.into_iter().map(slack));
+            .extend((0..limit_rows).map(|_| slack()));
     }
 
     fn with_every_row(system: &System, mode: SolveMode, swallowing: bool) -> Model {
@@ -685,50 +645,305 @@ mod tests {
                 .extend_with_max_swallowing(system, &model.indexing, &bounds)
                 .expect("every plant and period has a bound");
         }
-        append_flow_cuts_and_limit_slacks(&mut model, system);
+        append_flow_cuts_and_limit_slacks(&mut model);
         model
     }
 
+    fn uc(kind: UcRowKind, unit: usize, period: usize) -> RowRef {
+        RowRef::Uc(UcRowRef::new(kind, unit, period))
+    }
+
+    /// Literals copied from the names the builders stored before ticket-049a, one per family (per
+    /// side where a family has two), with entry and period past zero so a wrong decode shows.
+    /// `HydroVolume` prints the 0-based period; every other family prints period + 1.
     #[test]
-    fn lazy_names_match_stored_names() {
-        let mut columns = BTreeSet::new();
-        let mut rows = BTreeSet::new();
-        let mut uc_kinds = BTreeSet::new();
-        for fpha in [true, false] {
-            let system = system(fpha);
-            for mode in [
-                SolveMode::LinearProgramming,
-                SolveMode::MixedIntegerLinearProgramming,
-                SolveMode::LinearProgrammingWithFixedCommitment,
-            ] {
-                for swallowing in [false, true] {
-                    let model = with_every_row(&system, mode, swallowing);
-                    let mismatches = stored_name_mismatches(&model, &system);
-                    assert!(
-                        mismatches.is_empty(),
-                        "fpha {fpha}, {mode:?}, swallowing {swallowing}: {mismatches:#?}"
-                    );
-                    columns.extend(
-                        VarFamily::ALL
-                            .into_iter()
-                            .filter(|&family| !model.variables.family(family).is_empty()),
-                    );
-                    for constraint in &model.constraints.linear_constraints {
-                        rows.insert(constraint.row.family());
-                        if let RowRef::Uc(uc) = constraint.row {
-                            uc_kinds.insert(format!("{:?}", uc.kind));
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(
-            columns,
-            BTreeSet::from(VarFamily::ALL),
-            "a family had no column"
+    fn every_family_has_a_pinned_name() {
+        let with_fpha = system(true);
+        let without_fpha = system(false);
+        let mode = SolveMode::MixedIntegerLinearProgramming;
+        let fpha_model = with_every_row(&with_fpha, mode, true);
+        let plain_model = with_every_row(&without_fpha, mode, true);
+
+        let columns = [
+            (
+                VarFamily::ThermalGeneration,
+                4,
+                "thermal_generation[p=TERM-1,u=UNIT-1-2,t=2]",
+            ),
+            (
+                VarFamily::HydroGeneration,
+                7,
+                "hydro_generation[p=HYDRO-1,g=GROUP-1-2,u=UNIT-1-3,t=2]",
+            ),
+            (
+                VarFamily::HydroTurbining,
+                4,
+                "hydro_turbining[p=HYDRO-1,g=GROUP-1-1,u=UNIT-1-2,t=2]",
+            ),
+            (
+                VarFamily::HydroTurbining,
+                10,
+                "hydro_turbining[p=HYDRO-2,g=GROUP-2-1,u=UNIT-2-1,t=2]",
+            ),
+            (VarFamily::HydroSpillage, 4, "hydro_spillage[p=HYDRO-2,t=2]"),
+            (
+                VarFamily::HydroDiversion,
+                5,
+                "hydro_diversion[p=HYDRO-2,t=3]",
+            ),
+            (VarFamily::Pumping, 5, "pumping[p=USIE-2,t=3]"),
+            (VarFamily::HydroVolume, 7, "hydro_volume[p=HYDRO-2,t=3]"),
+            (VarFamily::FutureCost, 0, "future_cost"),
+            (
+                VarFamily::RenewableGeneration,
+                5,
+                "renewable_generation[p=REN-2,t=3]",
+            ),
+            (
+                VarFamily::Interchange,
+                3,
+                "interchange[from=SBM-2,to=SBM-1,t=2]",
+            ),
+            (
+                VarFamily::ThermalCommitment,
+                7,
+                "thermal_on[p=TERM-2,u=UNIT-2-1,t=2]",
+            ),
+            (
+                VarFamily::ThermalStartup,
+                4,
+                "thermal_startup[p=TERM-1,u=UNIT-1-2,t=2]",
+            ),
+            (
+                VarFamily::ThermalShutdown,
+                8,
+                "thermal_shutdown[p=TERM-2,u=UNIT-2-1,t=3]",
+            ),
+            (
+                VarFamily::HydroCommitment,
+                10,
+                "hydro_on[p=HYDRO-2,g=GROUP-2-1,u=UNIT-2-1,t=2]",
+            ),
+            (
+                VarFamily::NetworkFlowSlack,
+                3,
+                "flow_slack_lower[branch=BRANCH-2,t=1]",
+            ),
+            (
+                VarFamily::OperationalLimitSlack,
+                7,
+                "operational_limit_slack_lower[p=HYDRO-2,var=DEFLU,t=2]",
+            ),
+            (
+                VarFamily::OperationalLimitSlack,
+                8,
+                "operational_limit_slack_upper[p=HYDRO-2,var=DEFLU,t=2]",
+            ),
+        ];
+        let rows = [
+            (
+                RowRef::DemandBalance {
+                    submarket: 1,
+                    period: 2,
+                },
+                "demand_balance[submarket=SBM-2,t=3]",
+            ),
+            (
+                RowRef::HydroBalance {
+                    plant: 1,
+                    period: 1,
+                },
+                "hydro_balance[p=HYDRO-2,t=2]",
+            ),
+            (
+                RowRef::InterchangeLimit { entry: 2 },
+                "interchange_limit[from=SBM-1,to=SBM-2,t=2]",
+            ),
+            (
+                RowRef::HydroTurbiningLimit {
+                    unit: 2,
+                    period: 1,
+                    side: BoundSide::Lower,
+                },
+                "hydro_turbining_lower[p=HYDRO-1,g=GROUP-1-2,u=UNIT-1-3,t=2]",
+            ),
+            (
+                RowRef::HydroTurbiningLimit {
+                    unit: 3,
+                    period: 2,
+                    side: BoundSide::Upper,
+                },
+                "hydro_turbining_upper[p=HYDRO-2,g=GROUP-2-1,u=UNIT-2-1,t=3]",
+            ),
+            (
+                RowRef::HydroSpillageNonnegative {
+                    plant: 1,
+                    period: 2,
+                },
+                "hydro_spillage_nonnegative[p=HYDRO-2,t=3]",
+            ),
+            (
+                RowRef::HydroFpha {
+                    plant: 1,
+                    segment: 2,
+                    period: 1,
+                },
+                "hydro_fpha[p=HYDRO-2,seg=2,t=2]",
+            ),
+            (
+                RowRef::HydroGenerationTurbiningCoupling { unit: 3, period: 1 },
+                "hydro_generation_turbining_coupling[p=HYDRO-2,g=GROUP-2-1,u=UNIT-2-1,t=2]",
+            ),
+            (
+                RowRef::FutureCostCut { cut: 1 },
+                "future_cost_cut[stage=4,cut=3]",
+            ),
+            (
+                RowRef::OperationalLimit {
+                    limit: 5,
+                    period: 1,
+                    side: BoundSide::Lower,
+                },
+                "operational_limit_lower[p=USIE-2,var=QBOM,t=2]",
+            ),
+            (
+                RowRef::OperationalLimit {
+                    limit: 3,
+                    period: 2,
+                    side: BoundSide::Upper,
+                },
+                "operational_limit_upper[p=HYDRO-2,var=DEFLU,t=3]",
+            ),
+            (
+                RowRef::NetworkFlowCutsMarker,
+                "__network_flow_cuts_marker__",
+            ),
+            (RowRef::UnitCommitmentMarker, "unit_commitment"),
+            (
+                RowRef::MaxSwallowing {
+                    plant: 1,
+                    period: 2,
+                },
+                "engmax[p=HYDRO-2,t=3]",
+            ),
+            (
+                RowRef::FlowCut {
+                    branch: 0,
+                    period: 2,
+                    side: BoundSide::Upper,
+                },
+                "flow_cut_upper[branch=BRANCH-1,t=3]",
+            ),
+            (
+                RowRef::FlowCut {
+                    branch: 1,
+                    period: 0,
+                    side: BoundSide::Lower,
+                },
+                "flow_cut_lower[branch=BRANCH-2,t=1]",
+            ),
+            (
+                uc(UcRowKind::ThermalInitialOnFix, 0, 1),
+                "thermal_initial_on_fix[p=TERM-1,u=UNIT-1-1,t=2]",
+            ),
+            (
+                uc(UcRowKind::ThermalInitialOffFix, 1, 1),
+                "thermal_initial_off_fix[p=TERM-1,u=UNIT-1-2,t=2]",
+            ),
+            (
+                uc(UcRowKind::ThermalMinUp, 2, 1),
+                "thermal_min_up[p=TERM-2,u=UNIT-2-1,t=2]",
+            ),
+            (
+                uc(UcRowKind::ThermalMinDown, 1, 2),
+                "thermal_min_down[p=TERM-1,u=UNIT-1-2,t=3]",
+            ),
+            (
+                uc(UcRowKind::ThermalTransition, 2, 1),
+                "thermal_transition[p=TERM-2,u=UNIT-2-1,t=2]",
+            ),
+            (
+                uc(UcRowKind::ThermalStartupShutdownExclusive, 1, 2),
+                "thermal_startup_shutdown_exclusive[p=TERM-1,u=UNIT-1-2,t=3]",
+            ),
+            (
+                uc(UcRowKind::ThermalRampLower, 2, 1),
+                "thermal_ramp_lower[p=TERM-2,u=UNIT-2-1,t=2]",
+            ),
+            (
+                uc(UcRowKind::ThermalRampUpper, 1, 2),
+                "thermal_ramp_upper[p=TERM-1,u=UNIT-1-2,t=3]",
+            ),
+            (
+                uc(UcRowKind::HydroChannelingUpper, 3, 1),
+                "channeling_hydro_upper[p=HYDRO-2,g=GROUP-2-1,u=UNIT-2-1,t=2]",
+            ),
+            (
+                uc(UcRowKind::HydroChannelingLower, 2, 2),
+                "channeling_hydro_lower[p=HYDRO-1,g=GROUP-1-2,u=UNIT-1-3,t=3]",
+            ),
+        ];
+        let productivity = (
+            RowRef::HydroProductivity {
+                plant: 1,
+                period: 1,
+            },
+            "hydro_productivity[p=HYDRO-2,t=2]",
         );
-        assert_eq!(rows, BTreeSet::from(RowFamily::ALL), "a family had no row");
-        assert_eq!(uc_kinds.len(), 10, "{uc_kinds:?}");
+
+        let mut pinned = BTreeSet::new();
+        for (family, idx, name) in columns {
+            let var = VarRef::new(family, idx);
+            assert_eq!(
+                column_name(&fpha_model, &with_fpha, var).as_deref(),
+                Some(name),
+                "{var:?}"
+            );
+            assert!(pinned.insert(name), "{name} is pinned twice");
+        }
+        let check_row = |model: &Model, system: &System, row: RowRef, name: &str| {
+            let built = model.constraints.linear_constraints.iter();
+            assert!(
+                built.into_iter().any(|c| c.row == row),
+                "{row:?} is not built"
+            );
+            assert_eq!(
+                row_name(model, system, row).as_deref(),
+                Some(name),
+                "{row:?}"
+            );
+        };
+        for (row, name) in rows {
+            check_row(&fpha_model, &with_fpha, row, name);
+            assert!(pinned.insert(name), "{name} is pinned twice");
+        }
+        let (row, name) = productivity;
+        check_row(&plain_model, &without_fpha, row, name);
+        assert!(pinned.insert(name), "{name} is pinned twice");
+
+        let pinned_columns: BTreeSet<_> = columns.iter().map(|&(family, ..)| family).collect();
+        assert_eq!(pinned_columns, BTreeSet::from(VarFamily::ALL));
+        let pinned_rows: BTreeSet<_> = rows
+            .iter()
+            .map(|&(row, _)| row.family())
+            .chain([productivity.0.family()])
+            .collect();
+        assert_eq!(pinned_rows, BTreeSet::from(RowFamily::ALL));
+        let pinned_uc: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|&(row, _)| match row {
+                RowRef::Uc(uc) => Some(format!("{:?}", uc.kind)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pinned_uc.len(), 10, "{pinned_uc:?}");
+        let pinned_variants: BTreeSet<String> = rows
+            .iter()
+            .map(|&(row, _)| format!("{row:?}"))
+            .chain([format!("{:?}", productivity.0)])
+            .map(|debug| debug.split([' ', '(']).next().unwrap().to_string())
+            .collect();
+        assert_eq!(pinned_variants.len(), 15, "{pinned_variants:?}");
     }
 
     #[test]
@@ -766,40 +981,50 @@ mod tests {
         };
         assert_eq!(row_name(&model, &system, missing_segment), None);
 
-        model
-            .variables
-            .network_flow_slack
-            .push(slack("flow_slack_upper[branch=none,t=1]".into()));
+        model.variables.network_flow_slack.push(slack());
         let no_row = VarRef::new(VarFamily::NetworkFlowSlack, 0);
         assert_eq!(column_name(&model, &system, no_row), None);
     }
 
     #[test]
-    fn lazy_names_future_cost_cut_ids_are_not_truncated() {
+    fn lazy_names_future_cost_cut_rows_point_at_the_cut_by_position() {
         let mut system = system(true);
+        system.future_cost_cuts = vec![
+            cut(STAGE, 7, true),
+            cut(STAGE, 3, true),
+            cut(STAGE, 9, false),
+            cut(STAGE, u64::from(u32::MAX) + 6, true),
+            cut(STAGE + 1, 7, true),
+        ];
         let model = Model::from_system(&system, SolveMode::LinearProgramming);
-        let named = |system: &System, cut| row_name(&model, system, RowRef::FutureCostCut { cut });
+        let built: Vec<RowRef> = model
+            .constraints
+            .linear_constraints
+            .iter()
+            .map(|constraint| constraint.row)
+            .filter(|row| matches!(row, RowRef::FutureCostCut { .. }))
+            .collect();
+        let at = |cut| RowRef::FutureCostCut { cut };
+        assert_eq!(built, [at(0), at(1), at(3), at(4)]);
 
+        let named = |cut| row_name(&model, &system, at(cut));
         assert_eq!(
-            named(&system, 7).as_deref(),
-            Some("future_cost_cut[stage=4,cut=7]")
-        );
-        assert_eq!(named(&system, 9), None, "an inactive cut has no row");
-        assert_eq!(named(&system, 8), None, "no cut has this id");
-
-        system.future_cost_cuts.push(cut(STAGE, 7, true));
-        assert_eq!(
-            named(&system, 7).as_deref(),
+            named(0).as_deref(),
             Some("future_cost_cut[stage=4,cut=7]"),
-            "the same id in the same stage names one row"
+            "a position is not an id"
         );
-        system.future_cost_cuts.push(cut(STAGE + 1, 7, true));
-        assert_eq!(named(&system, 7), None, "the same id in two stages");
-
-        system
-            .future_cost_cuts
-            .push(cut(STAGE, u64::from(u32::MAX) + 2, true));
-        assert_eq!(named(&system, 1), None, "an id above u32::MAX is not cut 1");
-        assert_eq!(named(&system, u32::MAX), None);
+        assert_eq!(named(1).as_deref(), Some("future_cost_cut[stage=4,cut=3]"));
+        assert_eq!(
+            named(3).as_deref(),
+            Some("future_cost_cut[stage=4,cut=4294967301]"),
+            "an id above u32::MAX keeps its high bits"
+        );
+        assert_eq!(
+            named(4).as_deref(),
+            Some("future_cost_cut[stage=5,cut=7]"),
+            "the same id in another stage is another row"
+        );
+        assert_eq!(named(2), None, "an inactive cut has no row");
+        assert_eq!(named(5), None, "no cut at this position");
     }
 }

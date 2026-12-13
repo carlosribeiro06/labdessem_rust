@@ -353,7 +353,6 @@ mod tests {
                 .iter()
                 .map(|&row| LinearConstraint {
                     row,
-                    name: String::new(),
                     terms: Vec::new(),
                     sense: ConstraintSense::Equal,
                     rhs: 0.0,

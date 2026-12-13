@@ -19,7 +19,6 @@ pub struct LinearTerm {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinearConstraint {
     pub row: RowRef,
-    pub name: String,
     pub terms: Vec<LinearTerm>,
     pub sense: ConstraintSense,
     pub rhs: f64,

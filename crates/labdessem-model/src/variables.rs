@@ -21,7 +21,6 @@ pub enum VariableDomain {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Variable {
-    pub name: String,
     pub lower_bound: f64,
     pub upper_bound: Option<f64>,
     pub domain: VariableDomain,
@@ -81,15 +80,8 @@ impl Variables {
             .thermal_unit_entries
             .iter()
             .flat_map(|entry| {
-                let plant = &system.thermal_plants[entry.plant_idx];
-                let unit = &plant.units[entry.unit_idx];
-                (0..horizon).map(move |period| Variable {
-                    name: format!(
-                        "thermal_generation[p={},u={},t={}]",
-                        plant.name,
-                        unit.name,
-                        display_period(period)
-                    ),
+                let unit = &system.thermal_plants[entry.plant_idx].units[entry.unit_idx];
+                (0..horizon).map(move |_| Variable {
                     lower_bound: 0.0,
                     upper_bound: Some(unit.max_generation_mw),
                     domain: VariableDomain::Continuous,
@@ -102,17 +94,9 @@ impl Variables {
             .hydro_unit_entries
             .iter()
             .flat_map(|entry| {
-                let plant = &system.hydro_plants[entry.plant_idx];
-                let group = &plant.groups[entry.group_idx];
-                let unit = &group.units[entry.unit_idx];
-                (0..horizon).map(move |period| Variable {
-                    name: format!(
-                        "hydro_generation[p={},g={},u={},t={}]",
-                        plant.name,
-                        group.name,
-                        unit.name,
-                        display_period(period)
-                    ),
+                let unit = &system.hydro_plants[entry.plant_idx].groups[entry.group_idx].units
+                    [entry.unit_idx];
+                (0..horizon).map(move |_| Variable {
                     lower_bound: 0.0,
                     upper_bound: Some(unit.max_generation_mw),
                     domain: VariableDomain::Continuous,
@@ -125,17 +109,9 @@ impl Variables {
             .hydro_unit_entries
             .iter()
             .flat_map(|entry| {
-                let plant = &system.hydro_plants[entry.plant_idx];
-                let group = &plant.groups[entry.group_idx];
-                let unit = &group.units[entry.unit_idx];
-                (0..horizon).map(move |period| Variable {
-                    name: format!(
-                        "hydro_turbining[p={},g={},u={},t={}]",
-                        plant.name,
-                        group.name,
-                        unit.name,
-                        display_period(period)
-                    ),
+                let unit = &system.hydro_plants[entry.plant_idx].groups[entry.group_idx].units
+                    [entry.unit_idx];
+                (0..horizon).map(move |_| Variable {
                     lower_bound: 0.0,
                     upper_bound: Some(unit.max_turbining_hm3),
                     domain: VariableDomain::Continuous,
@@ -147,14 +123,8 @@ impl Variables {
         let hydro_spillage = indexing
             .hydro_plant_entries
             .iter()
-            .flat_map(|entry| {
-                let plant = &system.hydro_plants[entry.plant_idx];
-                (0..horizon).map(move |period| Variable {
-                    name: format!(
-                        "hydro_spillage[p={},t={}]",
-                        plant.name,
-                        display_period(period)
-                    ),
+            .flat_map(|_| {
+                (0..horizon).map(|_| Variable {
                     lower_bound: 0.0,
                     upper_bound: None,
                     domain: VariableDomain::Continuous,
@@ -168,12 +138,7 @@ impl Variables {
             .iter()
             .flat_map(|entry| {
                 let plant = &system.hydro_plants[entry.plant_idx];
-                (0..horizon).map(move |period| Variable {
-                    name: format!(
-                        "hydro_diversion[p={},t={}]",
-                        plant.name,
-                        display_period(period)
-                    ),
+                (0..horizon).map(move |_| Variable {
                     lower_bound: 0.0,
                     upper_bound: if plant.diversion_plant_id.is_some() {
                         None
@@ -192,7 +157,6 @@ impl Variables {
             .flat_map(|entry| {
                 let plant = &system.hydro_plants[entry.plant_idx];
                 (0..=horizon).map(move |period| Variable {
-                    name: format!("hydro_volume[p={},t={}]", plant.name, period),
                     lower_bound: plant.reservoir.min_volume_hm3,
                     upper_bound: Some(plant.reservoir.max_volume_hm3),
                     domain: VariableDomain::Continuous,
@@ -210,8 +174,7 @@ impl Variables {
             .iter()
             .flat_map(|entry| {
                 let plant = &system.pumping_plants[entry.plant_idx];
-                (0..horizon).map(move |period| Variable {
-                    name: format!("pumping[p={},t={}]", plant.name, display_period(period)),
+                (0..horizon).map(move |_| Variable {
                     lower_bound: plant.min_pumping_hm3,
                     upper_bound: Some(plant.max_pumping_hm3),
                     domain: VariableDomain::Continuous,
@@ -222,7 +185,6 @@ impl Variables {
 
         let future_cost = if system.future_cost_enabled {
             vec![Variable {
-                name: "future_cost".into(),
                 lower_bound: 0.0,
                 upper_bound: None,
                 domain: VariableDomain::Continuous,
@@ -238,11 +200,6 @@ impl Variables {
             .flat_map(|entry| {
                 let plant = &system.renewable_plants[entry.plant_idx];
                 (0..horizon).map(move |period| Variable {
-                    name: format!(
-                        "renewable_generation[p={},t={}]",
-                        plant.name,
-                        display_period(period)
-                    ),
                     lower_bound: 0.0,
                     upper_bound: Some(plant.available_generation_mw[period]),
                     domain: VariableDomain::Continuous,
@@ -259,12 +216,6 @@ impl Variables {
                 let to = &system.submarkets[entry.to_submarket_idx];
 
                 Variable {
-                    name: format!(
-                        "interchange[from={},to={},t={}]",
-                        from.name,
-                        to.name,
-                        display_period(entry.period)
-                    ),
                     lower_bound: 0.0,
                     upper_bound: system
                         .interchange_limits
@@ -313,14 +264,13 @@ fn uc_domain_from_solve_mode(solve_mode: SolveMode) -> CommitmentDomain {
     }
 }
 
-fn uc_variable_to_variable(uc_var: labdessem_uc::types::UcVariable) -> Variable {
+fn uc_variable_to_variable(uc_var: &labdessem_uc::types::UcVariable) -> Variable {
     let (domain, fixed_value) = match uc_var.domain {
         CommitmentDomain::Binary => (VariableDomain::Binary, None),
         CommitmentDomain::Fixed(v) => (VariableDomain::Continuous, Some(f64::from(v))),
         CommitmentDomain::Inactive => (VariableDomain::Continuous, None),
     };
     Variable {
-        name: uc_var.name,
         lower_bound: uc_var.lower_bound,
         upper_bound: Some(uc_var.upper_bound),
         domain,
@@ -354,7 +304,7 @@ fn build_thermal_commitment(
         })
         .collect();
     build_thermal_commitment_variables(&units, horizon, domain)
-        .into_iter()
+        .iter()
         .map(uc_variable_to_variable)
         .collect()
 }
@@ -385,7 +335,7 @@ fn build_thermal_startup(
         })
         .collect();
     build_thermal_startup_variables(&units, horizon, domain)
-        .into_iter()
+        .iter()
         .map(uc_variable_to_variable)
         .collect()
 }
@@ -416,7 +366,7 @@ fn build_thermal_shutdown(
         })
         .collect();
     build_thermal_shutdown_variables(&units, horizon, domain)
-        .into_iter()
+        .iter()
         .map(uc_variable_to_variable)
         .collect()
 }
@@ -449,11 +399,7 @@ fn build_hydro_commitment(
         })
         .collect();
     build_hydro_commitment_variables(&units, horizon, domain)
-        .into_iter()
+        .iter()
         .map(uc_variable_to_variable)
         .collect()
-}
-
-fn display_period(period: usize) -> usize {
-    period + 1
 }

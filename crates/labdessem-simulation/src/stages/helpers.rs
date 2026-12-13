@@ -13,7 +13,6 @@ use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, S
 use labdessem_model::{
     BoundSide, ColumnLayout, Model, RowFamily, RowLayout, RowRef, VarFamily, VarRef,
     constraints::{ConstraintSense, LinearConstraint, LinearTerm},
-    names,
     objective::ObjectiveTerm,
     variables::{Variable, VariableDomain, Variables},
 };
@@ -88,13 +87,12 @@ pub(crate) fn flow_terms_for_cut(
         .collect()
 }
 
-pub(crate) fn add_network_flow_slack_variable(model: &mut Model, name: &str) -> VarRef {
+pub(crate) fn add_network_flow_slack_variable(model: &mut Model) -> VarRef {
     let var = VarRef::new(
         VarFamily::NetworkFlowSlack,
         model.variables.network_flow_slack.len(),
     );
     model.variables.network_flow_slack.push(Variable {
-        name: name.to_string(),
         lower_bound: 0.0,
         upper_bound: None,
         domain: VariableDomain::Continuous,
@@ -145,12 +143,8 @@ pub(crate) fn add_flow_cuts(
         let mut lower_terms = terms;
 
         if use_slack_variables {
-            let upper_slack_name =
-                names::network_flow_slack_name(&branch.name, cut_key.period, BoundSide::Upper);
-            let lower_slack_name =
-                names::network_flow_slack_name(&branch.name, cut_key.period, BoundSide::Lower);
-            let upper_slack = add_network_flow_slack_variable(model, &upper_slack_name);
-            let lower_slack = add_network_flow_slack_variable(model, &lower_slack_name);
+            let upper_slack = add_network_flow_slack_variable(model);
+            let lower_slack = add_network_flow_slack_variable(model);
 
             upper_terms.push(LinearTerm {
                 var: upper_slack,
@@ -168,7 +162,6 @@ pub(crate) fn add_flow_cuts(
                 period: cut_key.period as u32,
                 side: BoundSide::Upper,
             },
-            name: names::flow_cut_name(&branch.name, cut_key.period, BoundSide::Upper),
             terms: upper_terms,
             sense: ConstraintSense::LessOrEqual,
             rhs: branch.thermal_limit_mw + rhs_shift,
@@ -180,7 +173,6 @@ pub(crate) fn add_flow_cuts(
                 period: cut_key.period as u32,
                 side: BoundSide::Lower,
             },
-            name: names::flow_cut_name(&branch.name, cut_key.period, BoundSide::Lower),
             terms: lower_terms,
             sense: ConstraintSense::GreaterOrEqual,
             rhs: -branch.thermal_limit_mw + rhs_shift,
@@ -191,42 +183,30 @@ pub(crate) fn add_flow_cuts(
 /// Append one slack to every operational-limit row, in row order: `+1.0` on a lower row and
 /// `-1.0` on an upper one.
 pub(crate) fn add_operational_limit_slacks(model: &mut Model, system: &System) {
-    let mut slack_specs = Vec::<(usize, String, f64)>::new();
+    let mut slack_specs = Vec::<(usize, f64)>::new();
 
     for (constraint_idx, constraint) in model.constraints.linear_constraints.iter().enumerate() {
-        let RowRef::OperationalLimit {
-            limit,
-            period,
-            side,
-        } = constraint.row
-        else {
+        let RowRef::OperationalLimit { limit, side, .. } = constraint.row else {
             continue;
         };
-        let limit = system.operational_limits.get(limit as usize);
-        debug_assert!(limit.is_some(), "an operational limit row names a limit");
-        let Some(limit) = limit else {
+        let known_limit = (limit as usize) < system.operational_limits.len();
+        debug_assert!(known_limit, "an operational limit row names a limit");
+        if !known_limit {
             continue;
-        };
+        }
         let coefficient = match side {
             BoundSide::Lower => 1.0,
             BoundSide::Upper => -1.0,
         };
-        let slack_name = names::operational_limit_slack_name(
-            &limit.plant_name,
-            limit.variable,
-            period as usize,
-            side,
-        );
-        slack_specs.push((constraint_idx, slack_name, coefficient));
+        slack_specs.push((constraint_idx, coefficient));
     }
 
-    for (constraint_idx, slack_name, coefficient) in slack_specs {
+    for (constraint_idx, coefficient) in slack_specs {
         let var = VarRef::new(
             VarFamily::OperationalLimitSlack,
             model.variables.operational_limit_slack.len(),
         );
         model.variables.operational_limit_slack.push(Variable {
-            name: slack_name,
             lower_bound: 0.0,
             upper_bound: None,
             domain: VariableDomain::Continuous,
@@ -561,7 +541,7 @@ mod tests {
     use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
     use labdessem_io::read_study_from_path;
     use labdessem_model::constraints::ConstraintSet;
-    use labdessem_model::lazy_names::stored_name_mismatches;
+    use labdessem_model::lazy_names::{column_name, row_name};
     use labdessem_model::{
         BoundSide, ColumnLayout, Model, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, VarRef,
         names,
@@ -665,8 +645,8 @@ mod tests {
     fn slack_columns_follow_the_limit_rows_that_exist() {
         let system = system_with_limits();
         let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
-        add_network_flow_slack_variable(&mut model, "flow_slack_upper[branch=L1,t=1]");
-        add_network_flow_slack_variable(&mut model, "flow_slack_lower[branch=L1,t=1]");
+        add_network_flow_slack_variable(&mut model);
+        add_network_flow_slack_variable(&mut model);
         add_operational_limit_slacks(&mut model, &system);
 
         // No commitment column exists in LP mode.
@@ -915,8 +895,8 @@ mod tests {
         let system = system_with_limits();
         let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
         let objective_before = model.objective.terms.len();
-        let upper = add_network_flow_slack_variable(&mut model, "flow_slack_upper[branch=L1,t=1]");
-        let lower = add_network_flow_slack_variable(&mut model, "flow_slack_lower[branch=L1,t=1]");
+        let upper = add_network_flow_slack_variable(&mut model);
+        let lower = add_network_flow_slack_variable(&mut model);
         add_operational_limit_slacks(&mut model, &system);
 
         let network = |idx| VarRef::new(VarFamily::NetworkFlowSlack, idx);
@@ -1012,7 +992,7 @@ mod tests {
             assert_eq!(slack_term.var, limit(next_slack));
             assert_eq!(slack_term.coefficient.to_bits(), coefficient.to_bits());
             assert_eq!(
-                model.variables.get(slack_term.var).map(|v| v.name.as_str()),
+                column_name(&model, &system, slack_term.var).as_deref(),
                 Some(name)
             );
             next_slack += 1;
@@ -1053,8 +1033,8 @@ mod tests {
                 assert_eq!(slack_term.var, slack(idx));
                 assert_eq!(slack_term.coefficient.to_bits(), coefficient.to_bits());
                 assert_eq!(
-                    model.variables.get(slack_term.var).map(|v| v.name.as_str()),
-                    Some(format!("flow_slack_{kind}[branch={branch},t={t}]").as_str())
+                    column_name(&model, &system, slack_term.var),
+                    Some(format!("flow_slack_{kind}[branch={branch},t={t}]"))
                 );
                 assert_eq!(generation, flow_terms.as_slice());
             }
@@ -1352,7 +1332,7 @@ mod tests {
     }
 
     #[test]
-    fn simulation_rows_and_slacks_have_lazy_names() {
+    fn simulation_rows_and_slacks_have_pinned_names() {
         let mut system = case_24_barras();
         let thermal = (
             system.thermal_plants[0].id,
@@ -1417,10 +1397,107 @@ mod tests {
             .expect("the rows follow the layout");
         assert_eq!(layout.range(RowFamily::FlowCut).len(), 6);
         assert!(!layout.range(RowFamily::MaxSwallowing).is_empty());
-        assert_eq!(
-            stored_name_mismatches(&model, &system),
-            Vec::<String>::new()
-        );
+
+        let flow_slacks = [
+            "flow_slack_upper[branch=LINHA-1,t=1]",
+            "flow_slack_lower[branch=LINHA-1,t=1]",
+            "flow_slack_upper[branch=LINHA-1,t=4]",
+            "flow_slack_lower[branch=LINHA-1,t=4]",
+            "flow_slack_upper[branch=LINHA-2,t=3]",
+            "flow_slack_lower[branch=LINHA-2,t=3]",
+        ];
+        let limit_slacks = [
+            "operational_limit_slack_lower[p=Termica-1,var=GER,t=1]",
+            "operational_limit_slack_upper[p=Termica-1,var=GER,t=1]",
+            "operational_limit_slack_lower[p=Termica-1,var=GER,t=2]",
+            "operational_limit_slack_upper[p=Termica-1,var=GER,t=2]",
+            "operational_limit_slack_upper[p=CAMARGOS,var=VOL,t=2]",
+            "operational_limit_slack_upper[p=CAMARGOS,var=VOL,t=3]",
+            "operational_limit_slack_lower[p=CAMARGOS,var=GER,t=3]",
+        ];
+        for (family, names) in [
+            (VarFamily::NetworkFlowSlack, flow_slacks.as_slice()),
+            (VarFamily::OperationalLimitSlack, limit_slacks.as_slice()),
+        ] {
+            for (idx, &name) in names.iter().enumerate() {
+                let var = VarRef::new(family, idx);
+                assert_eq!(
+                    column_name(&model, &system, var).as_deref(),
+                    Some(name),
+                    "{var:?}"
+                );
+            }
+        }
+
+        let cut = |branch, period, side| RowRef::FlowCut {
+            branch,
+            period,
+            side,
+        };
+        let limit_row = |limit, period, side| RowRef::OperationalLimit {
+            limit,
+            period,
+            side,
+        };
+        let (lower, upper) = (BoundSide::Lower, BoundSide::Upper);
+        let rows = [
+            (cut(0, 0, upper), "flow_cut_upper[branch=LINHA-1,t=1]"),
+            (cut(0, 0, lower), "flow_cut_lower[branch=LINHA-1,t=1]"),
+            (cut(0, 3, upper), "flow_cut_upper[branch=LINHA-1,t=4]"),
+            (cut(0, 3, lower), "flow_cut_lower[branch=LINHA-1,t=4]"),
+            (cut(1, 2, upper), "flow_cut_upper[branch=LINHA-2,t=3]"),
+            (cut(1, 2, lower), "flow_cut_lower[branch=LINHA-2,t=3]"),
+            (
+                limit_row(0, 0, lower),
+                "operational_limit_lower[p=Termica-1,var=GER,t=1]",
+            ),
+            (
+                limit_row(0, 0, upper),
+                "operational_limit_upper[p=Termica-1,var=GER,t=1]",
+            ),
+            (
+                limit_row(0, 1, lower),
+                "operational_limit_lower[p=Termica-1,var=GER,t=2]",
+            ),
+            (
+                limit_row(0, 1, upper),
+                "operational_limit_upper[p=Termica-1,var=GER,t=2]",
+            ),
+            (
+                limit_row(1, 1, upper),
+                "operational_limit_upper[p=CAMARGOS,var=VOL,t=2]",
+            ),
+            (
+                limit_row(1, 2, upper),
+                "operational_limit_upper[p=CAMARGOS,var=VOL,t=3]",
+            ),
+            (
+                limit_row(2, 2, lower),
+                "operational_limit_lower[p=CAMARGOS,var=GER,t=3]",
+            ),
+            (
+                RowRef::MaxSwallowing {
+                    plant: 3,
+                    period: 19,
+                },
+                "engmax[p=FURNAS,t=20]",
+            ),
+        ];
+        for (row, name) in rows {
+            assert!(
+                model
+                    .constraints
+                    .linear_constraints
+                    .iter()
+                    .any(|built| built.row == row),
+                "{row:?} is not in the model"
+            );
+            assert_eq!(
+                row_name(&model, &system, row).as_deref(),
+                Some(name),
+                "{row:?}"
+            );
+        }
     }
 
     /// The pre-ticket path: terms keyed by the variable name, with the name built from the plant,
@@ -1485,7 +1562,7 @@ mod tests {
                         | VarFamily::Pumping
                 ));
                 assert_eq!(
-                    model.variables.get(got.var).map(|v| v.name.as_str()),
+                    column_name(&model, system, got.var).as_deref(),
                     Some(want.key.as_str())
                 );
                 assert_eq!(got.coefficient.to_bits(), want.coefficient.to_bits());

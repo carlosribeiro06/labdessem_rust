@@ -51,7 +51,6 @@ pub(crate) fn uc_constraint_to_linear(uc: labdessem_uc::UcConstraint) -> LinearC
     };
     LinearConstraint {
         row: RowRef::Uc(uc.row),
-        name: uc.name,
         terms: uc
             .terms
             .into_iter()
@@ -63,8 +62,4 @@ pub(crate) fn uc_constraint_to_linear(uc: labdessem_uc::UcConstraint) -> LinearC
         sense,
         rhs: uc.rhs,
     }
-}
-
-pub(crate) fn display_period(period: usize) -> usize {
-    period + 1
 }

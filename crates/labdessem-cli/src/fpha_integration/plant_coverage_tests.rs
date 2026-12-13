@@ -3,8 +3,8 @@
 //! without units is excluded from fitting.
 //!
 //! Each test runs `compute_fpha` on a derived copy of `examples/24Barras`. The control test runs the
-//! computed-FPHA sequence, builds the LP model and counts the `hydro_fpha[...]` and
-//! `hydro_generation_turbining_coupling[...]` rows by name prefix, so the failure tests are a
+//! computed-FPHA sequence, builds the LP model and counts the `HydroFpha` and
+//! `HydroGenerationTurbiningCoupling` rows by their typed reference, so the failure tests are a
 //! property of the missing input, not of the row-name format.
 
 use std::error::Error;
@@ -15,8 +15,7 @@ use labdessem_core::entities::HydroPlant;
 use labdessem_core::ids::HydroPlantId;
 use labdessem_core::system::System;
 use labdessem_io::read_study_from_path;
-use labdessem_model::constraints::LinearConstraint;
-use labdessem_model::{Model, SolveMode};
+use labdessem_model::{Model, RowRef, SolveMode};
 
 use super::probe::{DerivedCase, computed_system, fast_case};
 use super::{
@@ -61,16 +60,21 @@ fn plant_by_code(system: &System, code: u32) -> &HydroPlant {
         .expect("the 24Barras system has a hydro plant with the requested code")
 }
 
-fn count_with_prefix(rows: &[&LinearConstraint], prefix: &str) -> usize {
-    rows.iter()
-        .filter(|row| row.name.starts_with(prefix))
+/// Number of `hydro_fpha` rows of the plant at `plant_idx` in `System::hydro_plants`, over every
+/// segment and period.
+fn fpha_row_count(model: &Model, plant_idx: usize) -> usize {
+    let entry = model
+        .indexing
+        .hydro_plant_entries
+        .iter()
+        .position(|entry| entry.plant_idx == plant_idx)
+        .expect("every hydro plant has an entry");
+    model
+        .constraints
+        .hydro_fpha()
+        .iter()
+        .filter(|row| matches!(row.row, RowRef::HydroFpha { plant, .. } if plant as usize == entry))
         .count()
-}
-
-/// Number of `hydro_fpha` rows of the plant named `plant_name`, over every segment and period.
-fn fpha_row_count(model: &Model, plant_name: &str) -> usize {
-    let prefix = format!("hydro_fpha[p={plant_name},");
-    count_with_prefix(&model.constraints.hydro_fpha(), &prefix)
 }
 
 /// Message and failures of `compute_fpha` on `case`, which must fail with `PlantsNotFitted`.
@@ -94,20 +98,33 @@ fn plants_not_fitted(
     }
 }
 
-/// Number of coupling rows of one unit over the horizon: the full `p=,g=,u=,` prefix is matched so
-/// a unit name that prefixes another one cannot be counted twice.
+/// Number of coupling rows of one unit over the horizon, selected by the unit's position in
+/// `System::hydro_plants[plant_idx].groups[group_idx].units`.
 fn unit_coupling_row_count(
     model: &Model,
-    plant_name: &str,
-    group_name: &str,
-    unit_name: &str,
+    plant_idx: usize,
+    group_idx: usize,
+    unit_idx: usize,
 ) -> usize {
-    let prefix =
-        format!("hydro_generation_turbining_coupling[p={plant_name},g={group_name},u={unit_name},");
-    count_with_prefix(
-        &model.constraints.hydro_generation_turbining_coupling(),
-        &prefix,
-    )
+    let entry = model
+        .indexing
+        .hydro_unit_entries
+        .iter()
+        .position(|entry| {
+            (entry.plant_idx, entry.group_idx, entry.unit_idx) == (plant_idx, group_idx, unit_idx)
+        })
+        .expect("every hydro unit has an entry");
+    model
+        .constraints
+        .hydro_generation_turbining_coupling()
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.row,
+                RowRef::HydroGenerationTurbiningCoupling { unit, .. } if unit as usize == entry
+            )
+        })
+        .count()
 }
 
 /// A plant with units and no geometry rows fails the computed FPHA, naming the plant and the
@@ -329,13 +346,14 @@ fn control_a2_full_geometry_links_every_plant() {
     assert_eq!(result.plants_skipped, 0, "no plant may be skipped");
     assert_eq!(result.plants_processed, HYDRO_PLANT_COUNT);
     let mut plants_with_units = 0;
-    for plant in system
+    for (plant_idx, plant) in system
         .hydro_plants
         .iter()
-        .filter(|plant| !plant.groups.is_empty())
+        .enumerate()
+        .filter(|(_, plant)| !plant.groups.is_empty())
     {
         plants_with_units += 1;
-        let fpha_rows = fpha_row_count(&model, &plant.name);
+        let fpha_rows = fpha_row_count(&model, plant_idx);
         eprintln!(
             "control_a2[full_geometry] plant={} segments={} hydro_fpha_rows={fpha_rows}",
             plant.name,
@@ -352,10 +370,9 @@ fn control_a2_full_geometry_links_every_plant() {
             "plant {}: one hydro_fpha row per segment and period",
             plant.name
         );
-        for group in &plant.groups {
-            for unit in &group.units {
-                let coupling_rows =
-                    unit_coupling_row_count(&model, &plant.name, &group.name, &unit.name);
+        for (group_idx, group) in plant.groups.iter().enumerate() {
+            for (unit_idx, unit) in group.units.iter().enumerate() {
+                let coupling_rows = unit_coupling_row_count(&model, plant_idx, group_idx, unit_idx);
                 eprintln!(
                     "control_a2[full_geometry] plant={} group={} unit={} coupling_rows={coupling_rows}",
                     plant.name, group.name, unit.name,

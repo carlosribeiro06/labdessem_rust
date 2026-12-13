@@ -6,7 +6,7 @@ use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
 use crate::row_layout::RowRef;
 
-use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term};
+use super::{ConstraintSense, LinearConstraint, LinearTerm, term};
 
 /// Build demand balance constraints for all submarkets.
 pub fn build_demand_balance_constraints(
@@ -24,11 +24,6 @@ pub fn build_demand_balance_constraints(
                     submarket: submarket_idx as u32,
                     period: period as u32,
                 },
-                name: format!(
-                    "demand_balance[submarket={},t={}]",
-                    submarket.name,
-                    display_period(period)
-                ),
                 terms: demand_balance_terms(system, indexing, submarket_idx, period),
                 sense: ConstraintSense::Equal,
                 rhs: submarket.demand_mw[period],
@@ -57,12 +52,6 @@ pub fn build_interchange_limit_constraints(
                 row: RowRef::InterchangeLimit {
                     entry: entry_idx as u32,
                 },
-                name: format!(
-                    "interchange_limit[from={},to={},t={}]",
-                    from.name,
-                    to.name,
-                    display_period(entry.period)
-                ),
                 terms: vec![term(VarRef::new(VarFamily::Interchange, entry_idx), 1.0)],
                 sense: ConstraintSense::LessOrEqual,
                 rhs: limit.max_flow_mw,

@@ -124,30 +124,10 @@ mod tests {
 
     const SIZES: [usize; VarFamily::COUNT] = [2, 7, 3, 11, 5, 0, 13, 1, 17, 4, 19, 6, 23, 8, 29, 9];
 
-    const FIELDS: [(VarFamily, &str); VarFamily::COUNT] = [
-        (VarFamily::ThermalGeneration, "thermal_generation"),
-        (VarFamily::HydroGeneration, "hydro_generation"),
-        (VarFamily::HydroTurbining, "hydro_turbining"),
-        (VarFamily::HydroSpillage, "hydro_spillage"),
-        (VarFamily::HydroDiversion, "hydro_diversion"),
-        (VarFamily::Pumping, "pumping"),
-        (VarFamily::HydroVolume, "hydro_volume"),
-        (VarFamily::FutureCost, "future_cost"),
-        (VarFamily::RenewableGeneration, "renewable_generation"),
-        (VarFamily::Interchange, "interchange"),
-        (VarFamily::ThermalCommitment, "thermal_commitment"),
-        (VarFamily::ThermalStartup, "thermal_startup"),
-        (VarFamily::ThermalShutdown, "thermal_shutdown"),
-        (VarFamily::HydroCommitment, "hydro_commitment"),
-        (VarFamily::NetworkFlowSlack, "network_flow_slack"),
-        (VarFamily::OperationalLimitSlack, "operational_limit_slack"),
-    ];
-
-    fn named(field: &str, len: usize) -> Vec<Variable> {
+    fn tagged(family_idx: usize, len: usize) -> Vec<Variable> {
         (0..len)
             .map(|k| Variable {
-                name: format!("{field}[{k}]"),
-                lower_bound: 0.0,
+                lower_bound: tag(family_idx, k),
                 upper_bound: None,
                 domain: VariableDomain::Continuous,
                 fixed_value: None,
@@ -155,24 +135,28 @@ mod tests {
             .collect()
     }
 
+    fn tag(family_idx: usize, k: usize) -> f64 {
+        (family_idx * 1000 + k) as f64
+    }
+
     fn fixture() -> Variables {
         Variables {
-            thermal_generation: named("thermal_generation", SIZES[0]),
-            hydro_generation: named("hydro_generation", SIZES[1]),
-            hydro_turbining: named("hydro_turbining", SIZES[2]),
-            hydro_spillage: named("hydro_spillage", SIZES[3]),
-            hydro_diversion: named("hydro_diversion", SIZES[4]),
-            pumping: named("pumping", SIZES[5]),
-            hydro_volume: named("hydro_volume", SIZES[6]),
-            future_cost: named("future_cost", SIZES[7]),
-            renewable_generation: named("renewable_generation", SIZES[8]),
-            interchange: named("interchange", SIZES[9]),
-            thermal_commitment: named("thermal_commitment", SIZES[10]),
-            thermal_startup: named("thermal_startup", SIZES[11]),
-            thermal_shutdown: named("thermal_shutdown", SIZES[12]),
-            hydro_commitment: named("hydro_commitment", SIZES[13]),
-            network_flow_slack: named("network_flow_slack", SIZES[14]),
-            operational_limit_slack: named("operational_limit_slack", SIZES[15]),
+            thermal_generation: tagged(0, SIZES[0]),
+            hydro_generation: tagged(1, SIZES[1]),
+            hydro_turbining: tagged(2, SIZES[2]),
+            hydro_spillage: tagged(3, SIZES[3]),
+            hydro_diversion: tagged(4, SIZES[4]),
+            pumping: tagged(5, SIZES[5]),
+            hydro_volume: tagged(6, SIZES[6]),
+            future_cost: tagged(7, SIZES[7]),
+            renewable_generation: tagged(8, SIZES[8]),
+            interchange: tagged(9, SIZES[9]),
+            thermal_commitment: tagged(10, SIZES[10]),
+            thermal_startup: tagged(11, SIZES[11]),
+            thermal_shutdown: tagged(12, SIZES[12]),
+            hydro_commitment: tagged(13, SIZES[13]),
+            network_flow_slack: tagged(14, SIZES[14]),
+            operational_limit_slack: tagged(15, SIZES[15]),
         }
     }
 
@@ -202,21 +186,19 @@ mod tests {
     fn variables_family_matches_fields() {
         let variables = fixture();
 
-        for (i, (family, field)) in FIELDS.into_iter().enumerate() {
-            let names: Vec<&str> = variables
+        for (i, family) in VarFamily::ALL.into_iter().enumerate() {
+            let bounds: Vec<f64> = variables
                 .family(family)
                 .iter()
-                .map(|v| v.name.as_str())
+                .map(|v| v.lower_bound)
                 .collect();
-            let expected: Vec<String> = (0..SIZES[i]).map(|k| format!("{field}[{k}]")).collect();
-            assert_eq!(names, expected, "{family:?}");
+            let expected: Vec<f64> = (0..SIZES[i]).map(|k| tag(i, k)).collect();
+            assert_eq!(bounds, expected, "{family:?}");
 
-            for (k, name) in expected.iter().enumerate() {
+            for (k, tagged) in expected.iter().enumerate() {
                 assert_eq!(
-                    variables
-                        .get(VarRef::new(family, k))
-                        .map(|v| v.name.as_str()),
-                    Some(name.as_str()),
+                    variables.get(VarRef::new(family, k)).map(|v| v.lower_bound),
+                    Some(*tagged),
                     "{family:?} {k}"
                 );
             }

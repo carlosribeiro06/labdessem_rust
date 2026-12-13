@@ -83,11 +83,11 @@ const _: () = {
 /// `plant` indexes `Indexing::hydro_plant_entries` (`system.hydro_plants` for `MaxSwallowing`),
 /// `unit` indexes `Indexing::hydro_unit_entries`, `entry` indexes `Indexing::interchange_entries`,
 /// `limit` indexes `System::operational_limits`, `segment` is `HydroFphaSegment::segment`, `cut`
-/// is `FutureCostCut::cut_id` and `branch` indexes `System::branches`.
+/// indexes `System::future_cost_cuts` (the position of the cut in the list, not its `cut_id`) and
+/// `branch` indexes `System::branches`.
 ///
 /// The indices are `u32`, like `VarRef::idx`: a study with more entities of one kind than
-/// `u32::MAX` is not supported, and the future-cost builder checks `cut_id` against the limit with
-/// a `debug_assert!`.
+/// `u32::MAX` is not supported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowRef {
     DemandBalance {
@@ -311,7 +311,6 @@ mod tests {
                 .iter()
                 .map(|&row| LinearConstraint {
                     row,
-                    name: String::new(),
                     terms: Vec::new(),
                     sense: ConstraintSense::Equal,
                     rhs: 0.0,

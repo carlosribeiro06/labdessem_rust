@@ -7,11 +7,10 @@ use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, S
 
 use crate::indexing::Indexing;
 use crate::layout::{VarFamily, VarRef};
-use crate::names::operational_limit_variable_label;
 use crate::row_layout::{BoundSide, RowRef};
 use crate::variables::Variables;
 
-use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term};
+use super::{ConstraintSense, LinearConstraint, LinearTerm, term};
 
 /// Build future cost (Benders cut) constraints.
 ///
@@ -32,8 +31,9 @@ pub fn build_future_cost_constraints(
     system
         .future_cost_cuts
         .iter()
-        .filter(|cut| cut.is_active)
-        .map(|cut| {
+        .enumerate()
+        .filter(|(_, cut)| cut.is_active)
+        .map(|(position, cut)| {
             let mut terms = vec![term(VarRef::new(VarFamily::FutureCost, 0), 1.0)];
 
             for (plant_entry_idx, &coefficient) in cut
@@ -53,16 +53,10 @@ pub fn build_future_cost_constraints(
                 terms.push(term(final_volume, -coefficient));
             }
 
-            debug_assert!(
-                u32::try_from(cut.cut_id).is_ok(),
-                "cut_id {} exceeds u32",
-                cut.cut_id
-            );
             LinearConstraint {
                 row: RowRef::FutureCostCut {
-                    cut: cut.cut_id as u32,
+                    cut: position as u32,
                 },
-                name: format!("future_cost_cut[stage={},cut={}]", cut.stage_id, cut.cut_id),
                 terms,
                 sense: ConstraintSense::GreaterOrEqual,
                 rhs: cut.intercept,
@@ -91,12 +85,6 @@ pub fn build_operational_limit_constraints(
                         period: period as u32,
                         side: BoundSide::Lower,
                     },
-                    name: format!(
-                        "operational_limit_lower[p={},var={},t={}]",
-                        limit.plant_name,
-                        operational_limit_variable_label(limit.variable),
-                        display_period(period)
-                    ),
                     terms: terms.clone(),
                     sense: ConstraintSense::GreaterOrEqual,
                     rhs,
@@ -111,12 +99,6 @@ pub fn build_operational_limit_constraints(
                         period: period as u32,
                         side: BoundSide::Upper,
                     },
-                    name: format!(
-                        "operational_limit_upper[p={},var={},t={}]",
-                        limit.plant_name,
-                        operational_limit_variable_label(limit.variable),
-                        display_period(period)
-                    ),
                     terms: terms.clone(),
                     sense: ConstraintSense::LessOrEqual,
                     rhs,

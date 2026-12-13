@@ -291,9 +291,8 @@ mod tests {
         );
     }
 
-    fn slack(name: &str, upper_bound: f64) -> Variable {
+    fn slack(upper_bound: f64) -> Variable {
         Variable {
-            name: name.to_owned(),
             lower_bound: 0.0,
             upper_bound: Some(upper_bound),
             domain: ModelVariableDomain::Continuous,
@@ -304,14 +303,8 @@ mod tests {
     fn milp_model_24barras_with_slacks() -> Model {
         let system = read_study_from_path(examples_24barras_path()).expect("should read case");
         let mut model = Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming);
-        model
-            .variables
-            .network_flow_slack
-            .push(slack("flow_slack_probe", 11.0));
-        model
-            .variables
-            .operational_limit_slack
-            .push(slack("limit_slack_probe", 13.0));
+        model.variables.network_flow_slack.push(slack(11.0));
+        model.variables.operational_limit_slack.push(slack(13.0));
         model
     }
 
@@ -343,20 +336,22 @@ mod tests {
     fn layout_column_order_matches_legacy_collect_order() {
         let model = milp_model_24barras_with_slacks();
         let legacy = legacy_order(&model.variables);
-        let legacy_names: Vec<Option<&str>> =
-            legacy.iter().map(|v| Some(v.name.as_str())).collect();
+        let legacy_ids: Vec<Option<*const Variable>> = legacy
+            .iter()
+            .map(|&v| Some(std::ptr::from_ref(v)))
+            .collect();
 
         let layout = ColumnLayout::from_variables(&model.variables);
-        let mut layout_names: Vec<Option<&str>> = vec![None; layout.num_cols()];
+        let mut layout_ids: Vec<Option<*const Variable>> = vec![None; layout.num_cols()];
         for family in VarFamily::ALL {
             for (idx, var) in model.variables.family(family).iter().enumerate() {
                 let column = layout
                     .column(VarRef::new(family, idx))
                     .expect("index inside its family");
-                layout_names[column] = Some(var.name.as_str());
+                layout_ids[column] = Some(std::ptr::from_ref(var));
             }
         }
-        assert_eq!(layout_names, legacy_names);
+        assert_eq!(layout_ids, legacy_ids);
 
         let template = model_to_lp_template(&model).expect("should convert");
         assert_eq!(template.num_cols, legacy.len());
@@ -383,20 +378,20 @@ mod tests {
             .collect();
         assert_eq!(template.col_domains, domains);
 
-        let position: BTreeMap<&str, usize> = legacy
+        let position: BTreeMap<*const Variable, usize> = legacy
             .iter()
             .enumerate()
-            .map(|(col, v)| (v.name.as_str(), col))
+            .map(|(col, &v)| (std::ptr::from_ref(v), col))
             .collect();
         let mut expected: Vec<(usize, usize, u64)> = Vec::new();
         for (row, constraint) in model.constraints.linear_constraints.iter().enumerate() {
             for term in &constraint.terms {
-                let name = model
+                let variable = model
                     .variables
                     .get(term.var)
                     .expect("term inside its family");
                 expected.push((
-                    position[name.name.as_str()],
+                    position[&std::ptr::from_ref(variable)],
                     row,
                     term.coefficient.to_bits(),
                 ));
