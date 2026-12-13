@@ -2,76 +2,72 @@
 
 use crate::types::{CommitmentDomain, UcVariable};
 
-use super::commitment::ThermalUnitInfo;
-
 #[must_use]
 pub fn build_thermal_shutdown_variables(
-    units: &[ThermalUnitInfo<'_>],
+    unit_count: usize,
     horizon: usize,
     domain: CommitmentDomain,
 ) -> Vec<UcVariable> {
-    if !domain.is_active() {
-        return Vec::new();
-    }
-
-    units
-        .iter()
-        .flat_map(|unit| {
-            (0..horizon).map(move |period| {
-                let name = format!(
-                    "thermal_shutdown[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                );
-                match domain {
-                    CommitmentDomain::Binary => UcVariable::binary(name),
-                    CommitmentDomain::Fixed(v) => UcVariable::fixed(name, v),
-                    CommitmentDomain::Inactive => unreachable!(),
-                }
-            })
-        })
-        .collect()
+    let variable = match domain {
+        CommitmentDomain::Binary => UcVariable::binary(),
+        CommitmentDomain::Fixed(v) => UcVariable::fixed(v),
+        CommitmentDomain::Inactive => return Vec::new(),
+    };
+    vec![variable; unit_count * horizon]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_units() -> Vec<ThermalUnitInfo<'static>> {
-        vec![ThermalUnitInfo {
-            plant_name: "UTE1",
-            unit_name: "UTE1-1",
-        }]
+    const UNIT_COUNT: usize = 3;
+    const HORIZON: usize = 4;
+
+    fn unit_interval(domain: CommitmentDomain) -> UcVariable {
+        UcVariable {
+            lower_bound: 0.0,
+            upper_bound: 1.0,
+            domain,
+        }
     }
 
     #[test]
-    fn builds_correct_count() {
-        let units = sample_units();
-        let vars = build_thermal_shutdown_variables(&units, 3, CommitmentDomain::Binary);
-        assert_eq!(vars.len(), 3);
+    fn shutdown_variables_follow_domain() {
+        let milp = build_thermal_shutdown_variables(UNIT_COUNT, HORIZON, CommitmentDomain::Binary);
+        assert_eq!(
+            milp,
+            vec![unit_interval(CommitmentDomain::Binary); UNIT_COUNT * HORIZON]
+        );
+
+        let lp_fixed =
+            build_thermal_shutdown_variables(UNIT_COUNT, HORIZON, CommitmentDomain::Fixed(0));
+        assert_eq!(
+            lp_fixed,
+            vec![unit_interval(CommitmentDomain::Fixed(0)); UNIT_COUNT * HORIZON]
+        );
+
+        let lp = build_thermal_shutdown_variables(UNIT_COUNT, HORIZON, CommitmentDomain::Inactive);
+        assert_eq!(lp, [] as [UcVariable; 0]);
     }
 
     #[test]
-    fn variable_names_are_correct() {
-        let units = sample_units();
-        let vars = build_thermal_shutdown_variables(&units, 2, CommitmentDomain::Binary);
-
-        assert_eq!(vars[0].name, "thermal_shutdown[p=UTE1,u=UTE1-1,t=1]");
-        assert_eq!(vars[1].name, "thermal_shutdown[p=UTE1,u=UTE1-1,t=2]");
+    fn variable_count_is_unit_count_times_horizon() {
+        let domain = CommitmentDomain::Binary;
+        assert_eq!(build_thermal_shutdown_variables(1, 1, domain).len(), 1);
+        assert_eq!(build_thermal_shutdown_variables(2, 5, domain).len(), 10);
+        assert_eq!(
+            build_thermal_shutdown_variables(0, HORIZON, domain).len(),
+            0
+        );
+        assert_eq!(
+            build_thermal_shutdown_variables(UNIT_COUNT, 0, domain).len(),
+            0
+        );
     }
 
     #[test]
-    fn inactive_domain_returns_empty() {
-        let units = sample_units();
-        let vars = build_thermal_shutdown_variables(&units, 3, CommitmentDomain::Inactive);
-        assert_eq!(vars, [] as [UcVariable; 0]);
-    }
-
-    #[test]
-    fn milp_uses_binary() {
-        let units = sample_units();
-        let vars = build_thermal_shutdown_variables(&units, 1, CommitmentDomain::Binary);
-        assert_eq!(vars[0].domain, CommitmentDomain::Binary);
+    fn fixed_domain_sets_value() {
+        let vars = build_thermal_shutdown_variables(2, 3, CommitmentDomain::Fixed(1));
+        assert_eq!(vars, vec![unit_interval(CommitmentDomain::Fixed(1)); 6]);
     }
 }

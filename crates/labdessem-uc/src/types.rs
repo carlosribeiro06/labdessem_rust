@@ -30,7 +30,6 @@ impl CommitmentDomain {
 /// A unit commitment variable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UcVariable {
-    pub name: String,
     pub lower_bound: f64,
     pub upper_bound: f64,
     pub domain: CommitmentDomain,
@@ -39,9 +38,8 @@ pub struct UcVariable {
 impl UcVariable {
     /// Create a new binary commitment variable.
     #[must_use]
-    pub fn binary(name: String) -> Self {
+    pub fn binary() -> Self {
         Self {
-            name,
             lower_bound: 0.0,
             upper_bound: 1.0,
             domain: CommitmentDomain::Binary,
@@ -50,9 +48,8 @@ impl UcVariable {
 
     /// Create a new fixed commitment variable.
     #[must_use]
-    pub fn fixed(name: String, value: i8) -> Self {
+    pub fn fixed(value: i8) -> Self {
         Self {
-            name,
             lower_bound: 0.0,
             upper_bound: 1.0,
             domain: CommitmentDomain::Fixed(value),
@@ -61,9 +58,8 @@ impl UcVariable {
 
     /// Create a new continuous variable in [0, 1] (for startup variables in MILP).
     #[must_use]
-    pub fn unit_interval(name: String) -> Self {
+    pub fn unit_interval() -> Self {
         Self {
-            name,
             lower_bound: 0.0,
             upper_bound: 1.0,
             domain: CommitmentDomain::Binary,
@@ -99,8 +95,8 @@ pub enum UcVarFamily {
 /// A variable named by its family and its index inside that family.
 ///
 /// Every family the UC constraints touch is laid out unit by unit, `horizon` variables per unit,
-/// in the order of the unit slice the constructor receives, so the index is
-/// `unit_idx * horizon + period`.
+/// in the order of the units the constructor builds (`0..unit_count`, or the unit slice it
+/// receives), so the index is `unit_idx * horizon + period`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UcVarRef {
     pub family: UcVarFamily,
@@ -157,7 +153,8 @@ pub enum UcRowKind {
 
 /// A constraint row named by its kind, the unit and the period.
 ///
-/// `unit` is the index in the unit slice the constructor received and `period` is 0-based.
+/// `unit` is the 0-based position of the unit in the order the constructor builds them
+/// (`0..unit_count`, or the unit slice it receives) and `period` is 0-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UcRowRef {
     pub kind: UcRowKind,
@@ -194,7 +191,6 @@ impl UcRowRef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UcConstraint {
     pub row: UcRowRef,
-    pub name: String,
     pub terms: Vec<UcTerm>,
     pub sense: ConstraintSense,
     pub rhs: f64,
@@ -202,16 +198,9 @@ pub struct UcConstraint {
 
 impl UcConstraint {
     #[must_use]
-    pub fn new(
-        row: UcRowRef,
-        name: impl Into<String>,
-        terms: Vec<UcTerm>,
-        sense: ConstraintSense,
-        rhs: f64,
-    ) -> Self {
+    pub fn new(row: UcRowRef, terms: Vec<UcTerm>, sense: ConstraintSense, rhs: f64) -> Self {
         Self {
             row,
-            name: name.into(),
             terms,
             sense,
             rhs,
@@ -220,20 +209,20 @@ impl UcConstraint {
 
     /// Create an equality constraint.
     #[must_use]
-    pub fn equal(row: UcRowRef, name: impl Into<String>, terms: Vec<UcTerm>, rhs: f64) -> Self {
-        Self::new(row, name, terms, ConstraintSense::Equal, rhs)
+    pub fn equal(row: UcRowRef, terms: Vec<UcTerm>, rhs: f64) -> Self {
+        Self::new(row, terms, ConstraintSense::Equal, rhs)
     }
 
     /// Create a less-or-equal constraint.
     #[must_use]
-    pub fn leq(row: UcRowRef, name: impl Into<String>, terms: Vec<UcTerm>, rhs: f64) -> Self {
-        Self::new(row, name, terms, ConstraintSense::LessOrEqual, rhs)
+    pub fn leq(row: UcRowRef, terms: Vec<UcTerm>, rhs: f64) -> Self {
+        Self::new(row, terms, ConstraintSense::LessOrEqual, rhs)
     }
 
     /// Create a greater-or-equal constraint.
     #[must_use]
-    pub fn geq(row: UcRowRef, name: impl Into<String>, terms: Vec<UcTerm>, rhs: f64) -> Self {
-        Self::new(row, name, terms, ConstraintSense::GreaterOrEqual, rhs)
+    pub fn geq(row: UcRowRef, terms: Vec<UcTerm>, rhs: f64) -> Self {
+        Self::new(row, terms, ConstraintSense::GreaterOrEqual, rhs)
     }
 }
 
@@ -258,8 +247,7 @@ mod tests {
 
     #[test]
     fn uc_variable_binary() {
-        let var = UcVariable::binary("test".into());
-        assert_eq!(var.name, "test");
+        let var = UcVariable::binary();
         assert_eq!(var.lower_bound, 0.0);
         assert_eq!(var.upper_bound, 1.0);
         assert_eq!(var.domain, CommitmentDomain::Binary);
@@ -267,8 +255,18 @@ mod tests {
 
     #[test]
     fn uc_variable_fixed() {
-        let var = UcVariable::fixed("test".into(), 1);
+        let var = UcVariable::fixed(1);
+        assert_eq!(var.lower_bound, 0.0);
+        assert_eq!(var.upper_bound, 1.0);
         assert_eq!(var.domain, CommitmentDomain::Fixed(1));
+    }
+
+    #[test]
+    fn uc_variable_unit_interval() {
+        let var = UcVariable::unit_interval();
+        assert_eq!(var.lower_bound, 0.0);
+        assert_eq!(var.upper_bound, 1.0);
+        assert_eq!(var.domain, CommitmentDomain::Binary);
     }
 
     #[test]
@@ -279,17 +277,23 @@ mod tests {
             UcTerm::new(UcVarRef::new(UcVarFamily::ThermalStartup, 6), -1.0),
         ];
 
-        let eq = UcConstraint::equal(row, "eq", terms.clone(), 0.0);
+        let eq = UcConstraint::equal(row, terms.clone(), 0.0);
         assert_eq!(eq.sense, ConstraintSense::Equal);
         assert_eq!(eq.row, row);
+        assert_eq!(eq.terms, terms);
+        assert_eq!(eq.rhs, 0.0);
 
-        let leq = UcConstraint::leq(row, "leq", terms.clone(), 1.0);
+        let leq = UcConstraint::leq(row, terms.clone(), 1.0);
         assert_eq!(leq.sense, ConstraintSense::LessOrEqual);
         assert_eq!(leq.row, row);
+        assert_eq!(leq.terms, terms);
+        assert_eq!(leq.rhs, 1.0);
 
-        let geq = UcConstraint::geq(row, "geq", terms, -1.0);
+        let geq = UcConstraint::geq(row, terms.clone(), -1.0);
         assert_eq!(geq.sense, ConstraintSense::GreaterOrEqual);
         assert_eq!(geq.row, row);
+        assert_eq!(geq.terms, terms);
+        assert_eq!(geq.rhs, -1.0);
     }
 
     #[test]

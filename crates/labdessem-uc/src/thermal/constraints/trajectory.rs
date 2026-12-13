@@ -3,8 +3,6 @@
 use crate::types::{UcConstraint, UcRowKind, UcRowRef, UcTerm, UcVarFamily, UcVarRef};
 
 pub struct ThermalUnitTrajectoryInfo<'a> {
-    pub plant_name: &'a str,
-    pub unit_name: &'a str,
     pub min_generation_mw: f64,
     pub max_generation_mw: f64,
     pub startup_trajectory_mw: &'a [f64],
@@ -62,12 +60,6 @@ pub fn build_trajectory_bounds_constraints(
 
             constraints.push(UcConstraint::geq(
                 UcRowRef::new(UcRowKind::ThermalRampLower, unit_idx, period),
-                format!(
-                    "thermal_ramp_lower[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 lower_terms,
                 lower_rhs,
             ));
@@ -97,12 +89,6 @@ pub fn build_trajectory_bounds_constraints(
 
             constraints.push(UcConstraint::leq(
                 UcRowRef::new(UcRowKind::ThermalRampUpper, unit_idx, period),
-                format!(
-                    "thermal_ramp_upper[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 upper_terms,
                 upper_rhs,
             ));
@@ -190,8 +176,6 @@ mod tests {
 
     fn sample_unit() -> ThermalUnitTrajectoryInfo<'static> {
         ThermalUnitTrajectoryInfo {
-            plant_name: "UTE1",
-            unit_name: "UTE1-1",
             min_generation_mw: 50.0,
             max_generation_mw: 200.0,
             startup_trajectory_mw: &[50.0, 100.0],
@@ -204,8 +188,6 @@ mod tests {
     fn two_units() -> [ThermalUnitTrajectoryInfo<'static>; 2] {
         [
             ThermalUnitTrajectoryInfo {
-                plant_name: "UTE1",
-                unit_name: "UTE1-1",
                 min_generation_mw: 10.0,
                 max_generation_mw: 40.0,
                 startup_trajectory_mw: &[5.0, 15.0],
@@ -214,8 +196,6 @@ mod tests {
                 initial_shutdown_remaining: None,
             },
             ThermalUnitTrajectoryInfo {
-                plant_name: "UTE2",
-                unit_name: "UTE2-1",
                 min_generation_mw: 50.0,
                 max_generation_mw: 200.0,
                 startup_trajectory_mw: &[30.0, 70.0],
@@ -259,8 +239,17 @@ mod tests {
     fn lower_and_upper_constraints_alternate() {
         let constraints = build_trajectory_bounds_constraints(&[sample_unit()], 2);
 
-        assert!(constraints[0].name.contains("thermal_ramp_lower"));
-        assert!(constraints[1].name.contains("thermal_ramp_upper"));
+        let expected = [
+            UcRowRef::new(UcRowKind::ThermalRampLower, 0, 0),
+            UcRowRef::new(UcRowKind::ThermalRampUpper, 0, 0),
+            UcRowRef::new(UcRowKind::ThermalRampLower, 0, 1),
+            UcRowRef::new(UcRowKind::ThermalRampUpper, 0, 1),
+        ];
+        let rows: Vec<UcRowRef> = constraints
+            .iter()
+            .map(|constraint| constraint.row)
+            .collect();
+        assert_eq!(rows, expected);
     }
 
     #[test]

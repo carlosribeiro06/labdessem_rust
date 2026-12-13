@@ -2,15 +2,13 @@
 
 use crate::types::{UcConstraint, UcRowKind, UcRowRef, UcTerm, UcVarFamily, UcVarRef};
 
-pub struct ThermalUnitTransitionInfo<'a> {
-    pub plant_name: &'a str,
-    pub unit_name: &'a str,
+pub struct ThermalUnitTransitionInfo {
     pub initial_is_on: bool,
 }
 
 #[must_use]
 pub fn build_thermal_transition_constraints(
-    units: &[ThermalUnitTransitionInfo<'_>],
+    units: &[ThermalUnitTransitionInfo],
     horizon: usize,
 ) -> Vec<UcConstraint> {
     let mut constraints = Vec::with_capacity(units.len() * horizon);
@@ -39,12 +37,6 @@ pub fn build_thermal_transition_constraints(
 
             constraints.push(UcConstraint::equal(
                 UcRowRef::new(UcRowKind::ThermalTransition, unit_idx, period),
-                format!(
-                    "thermal_transition[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 terms,
                 rhs,
             ));
@@ -58,12 +50,8 @@ pub fn build_thermal_transition_constraints(
 mod tests {
     use super::*;
 
-    fn unit(initial_is_on: bool) -> ThermalUnitTransitionInfo<'static> {
-        ThermalUnitTransitionInfo {
-            plant_name: "UTE1",
-            unit_name: "UTE1-1",
-            initial_is_on,
-        }
+    fn unit(initial_is_on: bool) -> ThermalUnitTransitionInfo {
+        ThermalUnitTransitionInfo { initial_is_on }
     }
 
     fn column(family: UcVarFamily, idx: usize, coefficient: f64) -> UcTerm {

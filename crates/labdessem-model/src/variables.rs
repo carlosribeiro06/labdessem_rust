@@ -6,9 +6,9 @@ use crate::{
 use labdessem_core::system::System;
 use labdessem_uc::types::CommitmentDomain;
 use labdessem_uc::{
-    hydro::{HydroUnitInfo, build_hydro_commitment_variables},
+    hydro::build_hydro_commitment_variables,
     thermal::{
-        ThermalUnitInfo, build_thermal_commitment_variables, build_thermal_shutdown_variables,
+        build_thermal_commitment_variables, build_thermal_shutdown_variables,
         build_thermal_startup_variables,
     },
 };
@@ -291,19 +291,7 @@ fn build_thermal_commitment(
     if !domain.is_active() {
         return Vec::new();
     }
-    let units: Vec<_> = indexing
-        .thermal_unit_entries
-        .iter()
-        .map(|entry| {
-            let plant = &system.thermal_plants[entry.plant_idx];
-            let unit = &plant.units[entry.unit_idx];
-            ThermalUnitInfo {
-                plant_name: &plant.name,
-                unit_name: &unit.name,
-            }
-        })
-        .collect();
-    build_thermal_commitment_variables(&units, horizon, domain)
+    build_thermal_commitment_variables(indexing.thermal_unit_entries.len(), horizon, domain)
         .iter()
         .map(uc_variable_to_variable)
         .collect()
@@ -322,19 +310,7 @@ fn build_thermal_startup(
     if !domain.is_active() {
         return Vec::new();
     }
-    let units: Vec<_> = indexing
-        .thermal_unit_entries
-        .iter()
-        .map(|entry| {
-            let plant = &system.thermal_plants[entry.plant_idx];
-            let unit = &plant.units[entry.unit_idx];
-            ThermalUnitInfo {
-                plant_name: &plant.name,
-                unit_name: &unit.name,
-            }
-        })
-        .collect();
-    build_thermal_startup_variables(&units, horizon, domain)
+    build_thermal_startup_variables(indexing.thermal_unit_entries.len(), horizon, domain)
         .iter()
         .map(uc_variable_to_variable)
         .collect()
@@ -353,19 +329,7 @@ fn build_thermal_shutdown(
     if !domain.is_active() {
         return Vec::new();
     }
-    let units: Vec<_> = indexing
-        .thermal_unit_entries
-        .iter()
-        .map(|entry| {
-            let plant = &system.thermal_plants[entry.plant_idx];
-            let unit = &plant.units[entry.unit_idx];
-            ThermalUnitInfo {
-                plant_name: &plant.name,
-                unit_name: &unit.name,
-            }
-        })
-        .collect();
-    build_thermal_shutdown_variables(&units, horizon, domain)
+    build_thermal_shutdown_variables(indexing.thermal_unit_entries.len(), horizon, domain)
         .iter()
         .map(uc_variable_to_variable)
         .collect()
@@ -384,21 +348,7 @@ fn build_hydro_commitment(
     if !domain.is_active() {
         return Vec::new();
     }
-    let units: Vec<_> = indexing
-        .hydro_unit_entries
-        .iter()
-        .map(|entry| {
-            let plant = &system.hydro_plants[entry.plant_idx];
-            let group = &plant.groups[entry.group_idx];
-            let unit = &group.units[entry.unit_idx];
-            HydroUnitInfo {
-                plant_name: &plant.name,
-                group_name: &group.name,
-                unit_name: &unit.name,
-            }
-        })
-        .collect();
-    build_hydro_commitment_variables(&units, horizon, domain)
+    build_hydro_commitment_variables(indexing.hydro_unit_entries.len(), horizon, domain)
         .iter()
         .map(uc_variable_to_variable)
         .collect()

@@ -2,9 +2,7 @@
 
 use crate::types::{UcConstraint, UcRowKind, UcRowRef, UcTerm, UcVarFamily, UcVarRef};
 
-pub struct ThermalUnitMinUpDownInfo<'a> {
-    pub plant_name: &'a str,
-    pub unit_name: &'a str,
+pub struct ThermalUnitMinUpDownInfo {
     pub min_up_time: usize,
     pub min_down_time: usize,
     pub initial_is_on: bool,
@@ -13,7 +11,7 @@ pub struct ThermalUnitMinUpDownInfo<'a> {
 
 #[must_use]
 pub fn build_initial_state_fixing_constraints(
-    units: &[ThermalUnitMinUpDownInfo<'_>],
+    units: &[ThermalUnitMinUpDownInfo],
     horizon: usize,
 ) -> Vec<UcConstraint> {
     let mut constraints = Vec::new();
@@ -35,12 +33,6 @@ pub fn build_initial_state_fixing_constraints(
             let var_idx = unit_idx * horizon + period;
             constraints.push(UcConstraint::equal(
                 UcRowRef::new(UcRowKind::ThermalInitialOnFix, unit_idx, period),
-                format!(
-                    "thermal_initial_on_fix[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 vec![UcTerm::new(
                     UcVarRef::new(UcVarFamily::ThermalCommitment, var_idx),
                     1.0,
@@ -53,12 +45,6 @@ pub fn build_initial_state_fixing_constraints(
             let var_idx = unit_idx * horizon + period;
             constraints.push(UcConstraint::equal(
                 UcRowRef::new(UcRowKind::ThermalInitialOffFix, unit_idx, period),
-                format!(
-                    "thermal_initial_off_fix[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 vec![UcTerm::new(
                     UcVarRef::new(UcVarFamily::ThermalCommitment, var_idx),
                     1.0,
@@ -73,7 +59,7 @@ pub fn build_initial_state_fixing_constraints(
 
 #[must_use]
 pub fn build_min_up_time_constraints(
-    units: &[ThermalUnitMinUpDownInfo<'_>],
+    units: &[ThermalUnitMinUpDownInfo],
     horizon: usize,
 ) -> Vec<UcConstraint> {
     let mut constraints = Vec::new();
@@ -110,12 +96,6 @@ pub fn build_min_up_time_constraints(
 
             constraints.push(UcConstraint::geq(
                 UcRowRef::new(UcRowKind::ThermalMinUp, unit_idx, period),
-                format!(
-                    "thermal_min_up[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 terms,
                 rhs,
             ));
@@ -127,7 +107,7 @@ pub fn build_min_up_time_constraints(
 
 #[must_use]
 pub fn build_min_down_time_constraints(
-    units: &[ThermalUnitMinUpDownInfo<'_>],
+    units: &[ThermalUnitMinUpDownInfo],
     horizon: usize,
 ) -> Vec<UcConstraint> {
     let mut constraints = Vec::new();
@@ -164,12 +144,6 @@ pub fn build_min_down_time_constraints(
 
             constraints.push(UcConstraint::leq(
                 UcRowRef::new(UcRowKind::ThermalMinDown, unit_idx, period),
-                format!(
-                    "thermal_min_down[p={},u={},t={}]",
-                    unit.plant_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 terms,
                 rhs,
             ));
@@ -183,10 +157,8 @@ pub fn build_min_down_time_constraints(
 mod tests {
     use super::*;
 
-    fn sample_unit(is_on: bool, time_in_state: usize) -> ThermalUnitMinUpDownInfo<'static> {
+    fn sample_unit(is_on: bool, time_in_state: usize) -> ThermalUnitMinUpDownInfo {
         ThermalUnitMinUpDownInfo {
-            plant_name: "UTE1",
-            unit_name: "UTE1-1",
             min_up_time: 3,
             min_down_time: 2,
             initial_is_on: is_on,

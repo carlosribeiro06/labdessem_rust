@@ -7,11 +7,10 @@
 
 use labdessem_core::system::System;
 use labdessem_uc::thermal::{
-    ThermalUnitExclusiveInfo, ThermalUnitMinUpDownInfo, ThermalUnitTrajectoryInfo,
-    ThermalUnitTransitionInfo, build_initial_state_fixing_constraints,
-    build_min_down_time_constraints, build_min_up_time_constraints,
-    build_startup_shutdown_exclusive_constraints, build_thermal_transition_constraints,
-    build_trajectory_bounds_constraints,
+    ThermalUnitMinUpDownInfo, ThermalUnitTrajectoryInfo, ThermalUnitTransitionInfo,
+    build_initial_state_fixing_constraints, build_min_down_time_constraints,
+    build_min_up_time_constraints, build_startup_shutdown_exclusive_constraints,
+    build_thermal_transition_constraints, build_trajectory_bounds_constraints,
 };
 
 use crate::indexing::Indexing;
@@ -39,8 +38,10 @@ pub fn build_thermal_ramp_constraints(
 
     // Build exclusive constraints
     if !variables.thermal_startup.is_empty() && !variables.thermal_shutdown.is_empty() {
-        let exclusive_infos = build_exclusive_infos(system, indexing);
-        let uc_exclusive = build_startup_shutdown_exclusive_constraints(&exclusive_infos, horizon);
+        let uc_exclusive = build_startup_shutdown_exclusive_constraints(
+            indexing.thermal_unit_entries.len(),
+            horizon,
+        );
         constraints.extend(uc_exclusive.into_iter().map(uc_constraint_to_linear));
     }
 
@@ -84,10 +85,7 @@ pub fn build_thermal_min_up_down_constraints(
     constraints
 }
 
-fn build_transition_infos<'a>(
-    system: &'a System,
-    indexing: &Indexing,
-) -> Vec<ThermalUnitTransitionInfo<'a>> {
+fn build_transition_infos(system: &System, indexing: &Indexing) -> Vec<ThermalUnitTransitionInfo> {
     indexing
         .thermal_unit_entries
         .iter()
@@ -95,27 +93,7 @@ fn build_transition_infos<'a>(
             let plant = &system.thermal_plants[entry.plant_idx];
             let unit = &plant.units[entry.unit_idx];
             ThermalUnitTransitionInfo {
-                plant_name: &plant.name,
-                unit_name: &unit.name,
                 initial_is_on: unit.initial_condition.is_on,
-            }
-        })
-        .collect()
-}
-
-fn build_exclusive_infos<'a>(
-    system: &'a System,
-    indexing: &Indexing,
-) -> Vec<ThermalUnitExclusiveInfo<'a>> {
-    indexing
-        .thermal_unit_entries
-        .iter()
-        .map(|entry| {
-            let plant = &system.thermal_plants[entry.plant_idx];
-            let unit = &plant.units[entry.unit_idx];
-            ThermalUnitExclusiveInfo {
-                plant_name: &plant.name,
-                unit_name: &unit.name,
             }
         })
         .collect()
@@ -174,8 +152,6 @@ fn build_trajectory_infos<'a>(
             let data = &trajectory_data[i];
 
             ThermalUnitTrajectoryInfo {
-                plant_name: &plant.name,
-                unit_name: &unit.name,
                 min_generation_mw: unit.min_generation_mw,
                 max_generation_mw: unit.max_generation_mw,
                 startup_trajectory_mw: &unit.startup_trajectory_mw,
@@ -187,10 +163,7 @@ fn build_trajectory_infos<'a>(
         .collect()
 }
 
-fn build_min_up_down_infos<'a>(
-    system: &'a System,
-    indexing: &Indexing,
-) -> Vec<ThermalUnitMinUpDownInfo<'a>> {
+fn build_min_up_down_infos(system: &System, indexing: &Indexing) -> Vec<ThermalUnitMinUpDownInfo> {
     indexing
         .thermal_unit_entries
         .iter()
@@ -199,8 +172,6 @@ fn build_min_up_down_infos<'a>(
             let unit = &plant.units[entry.unit_idx];
 
             ThermalUnitMinUpDownInfo {
-                plant_name: &plant.name,
-                unit_name: &unit.name,
                 min_up_time: unit.min_up_time,
                 min_down_time: unit.min_down_time,
                 initial_is_on: unit.initial_condition.is_on,

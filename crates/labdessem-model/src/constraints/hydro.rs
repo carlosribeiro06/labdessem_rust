@@ -394,9 +394,6 @@ pub fn build_hydro_commitment_channeling_constraints(
             let group = &plant.groups[entry.group_idx];
             let unit = &group.units[entry.unit_idx];
             labdessem_uc::hydro::HydroUnitChannelingInfo {
-                plant_name: &plant.name,
-                group_name: &group.name,
-                unit_name: &unit.name,
                 min_generation_mw: unit.min_generation_mw,
                 max_generation_mw: unit.max_generation_mw,
             }

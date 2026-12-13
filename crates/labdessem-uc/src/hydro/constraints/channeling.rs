@@ -2,17 +2,14 @@
 
 use crate::types::{UcConstraint, UcRowKind, UcRowRef, UcTerm, UcVarFamily, UcVarRef};
 
-pub struct HydroUnitChannelingInfo<'a> {
-    pub plant_name: &'a str,
-    pub group_name: &'a str,
-    pub unit_name: &'a str,
+pub struct HydroUnitChannelingInfo {
     pub min_generation_mw: f64,
     pub max_generation_mw: f64,
 }
 
 #[must_use]
 pub fn build_hydro_channeling_constraints(
-    units: &[HydroUnitChannelingInfo<'_>],
+    units: &[HydroUnitChannelingInfo],
     horizon: usize,
 ) -> Vec<UcConstraint> {
     let mut constraints = Vec::with_capacity(units.len() * horizon * 2);
@@ -25,13 +22,6 @@ pub fn build_hydro_channeling_constraints(
 
             constraints.push(UcConstraint::leq(
                 UcRowRef::new(UcRowKind::HydroChannelingUpper, unit_idx, period),
-                format!(
-                    "channeling_hydro_upper[p={},g={},u={},t={}]",
-                    unit.plant_name,
-                    unit.group_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 vec![
                     UcTerm::new(gen_var, 1.0),
                     UcTerm::new(on_var, -unit.max_generation_mw),
@@ -41,13 +31,6 @@ pub fn build_hydro_channeling_constraints(
 
             constraints.push(UcConstraint::geq(
                 UcRowRef::new(UcRowKind::HydroChannelingLower, unit_idx, period),
-                format!(
-                    "channeling_hydro_lower[p={},g={},u={},t={}]",
-                    unit.plant_name,
-                    unit.group_name,
-                    unit.unit_name,
-                    period + 1
-                ),
                 vec![
                     UcTerm::new(gen_var, 1.0),
                     UcTerm::new(on_var, -unit.min_generation_mw),
@@ -64,11 +47,8 @@ pub fn build_hydro_channeling_constraints(
 mod tests {
     use super::*;
 
-    fn sample_unit() -> HydroUnitChannelingInfo<'static> {
+    fn sample_unit() -> HydroUnitChannelingInfo {
         HydroUnitChannelingInfo {
-            plant_name: "UHE1",
-            group_name: "CJ1",
-            unit_name: "UG1",
             min_generation_mw: 50.0,
             max_generation_mw: 200.0,
         }
@@ -83,10 +63,19 @@ mod tests {
 
     #[test]
     fn upper_and_lower_constraints_alternate() {
-        let constraints = build_hydro_channeling_constraints(&[sample_unit()], 1);
+        let constraints = build_hydro_channeling_constraints(&[sample_unit()], 2);
 
-        assert!(constraints[0].name.contains("channeling_hydro_upper"));
-        assert!(constraints[1].name.contains("channeling_hydro_lower"));
+        let expected = [
+            UcRowRef::new(UcRowKind::HydroChannelingUpper, 0, 0),
+            UcRowRef::new(UcRowKind::HydroChannelingLower, 0, 0),
+            UcRowRef::new(UcRowKind::HydroChannelingUpper, 0, 1),
+            UcRowRef::new(UcRowKind::HydroChannelingLower, 0, 1),
+        ];
+        let rows: Vec<UcRowRef> = constraints
+            .iter()
+            .map(|constraint| constraint.row)
+            .collect();
+        assert_eq!(rows, expected);
     }
 
     #[test]
@@ -110,9 +99,6 @@ mod tests {
         let units = [
             sample_unit(),
             HydroUnitChannelingInfo {
-                plant_name: "UHE2",
-                group_name: "CJ2",
-                unit_name: "UG2",
                 min_generation_mw: 7.0,
                 max_generation_mw: 90.0,
             },
