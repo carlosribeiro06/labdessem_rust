@@ -88,10 +88,6 @@ pub(crate) fn flow_terms_for_cut(
         .collect()
 }
 
-pub(crate) fn flow_slack_name(prefix: &str, branch_name: &str, period: usize) -> String {
-    format!("{prefix}[branch={branch_name},t={}]", period + 1)
-}
-
 pub(crate) fn add_network_flow_slack_variable(model: &mut Model, name: &str) -> VarRef {
     let var = VarRef::new(
         VarFamily::NetworkFlowSlack,
@@ -150,9 +146,9 @@ pub(crate) fn add_flow_cuts(
 
         if use_slack_variables {
             let upper_slack_name =
-                flow_slack_name("flow_slack_upper", branch.name.as_str(), cut_key.period);
+                names::network_flow_slack_name(&branch.name, cut_key.period, BoundSide::Upper);
             let lower_slack_name =
-                flow_slack_name("flow_slack_lower", branch.name.as_str(), cut_key.period);
+                names::network_flow_slack_name(&branch.name, cut_key.period, BoundSide::Lower);
             let upper_slack = add_network_flow_slack_variable(model, &upper_slack_name);
             let lower_slack = add_network_flow_slack_variable(model, &lower_slack_name);
 
@@ -172,11 +168,7 @@ pub(crate) fn add_flow_cuts(
                 period: cut_key.period as u32,
                 side: BoundSide::Upper,
             },
-            name: format!(
-                "flow_cut_upper[branch={},t={}]",
-                branch.name,
-                cut_key.period + 1
-            ),
+            name: names::flow_cut_name(&branch.name, cut_key.period, BoundSide::Upper),
             terms: upper_terms,
             sense: ConstraintSense::LessOrEqual,
             rhs: branch.thermal_limit_mw + rhs_shift,
@@ -188,11 +180,7 @@ pub(crate) fn add_flow_cuts(
                 period: cut_key.period as u32,
                 side: BoundSide::Lower,
             },
-            name: format!(
-                "flow_cut_lower[branch={},t={}]",
-                branch.name,
-                cut_key.period + 1
-            ),
+            name: names::flow_cut_name(&branch.name, cut_key.period, BoundSide::Lower),
             terms: lower_terms,
             sense: ConstraintSense::GreaterOrEqual,
             rhs: -branch.thermal_limit_mw + rhs_shift,
@@ -573,6 +561,7 @@ mod tests {
     use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
     use labdessem_io::read_study_from_path;
     use labdessem_model::constraints::ConstraintSet;
+    use labdessem_model::lazy_names::stored_name_mismatches;
     use labdessem_model::{
         BoundSide, ColumnLayout, Model, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, VarRef,
         names,
@@ -1360,6 +1349,78 @@ mod tests {
             .iter()
             .map(|row| row.row);
         assert_eq!(actual.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn simulation_rows_and_slacks_have_lazy_names() {
+        let mut system = case_24_barras();
+        let thermal = (
+            system.thermal_plants[0].id,
+            system.thermal_plants[0].name.clone(),
+        );
+        let hydro = (
+            system.hydro_plants[0].id,
+            system.hydro_plants[0].name.clone(),
+        );
+        let generation = OperationalLimitVariable::Generation;
+        system.operational_limits = vec![
+            limit(
+                OperationalLimitTarget::ThermalPlant(thermal.0),
+                &thermal.1,
+                generation,
+                (1, 2),
+                (Some(1.0), Some(500.0)),
+            ),
+            limit(
+                OperationalLimitTarget::HydroPlant(hydro.0),
+                &hydro.1,
+                OperationalLimitVariable::Volume,
+                (2, 3),
+                (None, Some(1.0e6)),
+            ),
+            limit(
+                OperationalLimitTarget::HydroPlant(hydro.0),
+                &hydro.1,
+                generation,
+                (3, 3),
+                (Some(1.0), None),
+            ),
+        ];
+        let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let cut_keys = BTreeSet::from([key(1, 2), key(0, 0), key(0, 3)]);
+        let mut bounds =
+            MaxSwallowingBounds::new(system.hydro_plants.len() * system.horizon.periods);
+        for plant_idx in 0..system.hydro_plants.len() {
+            for period in 0..system.horizon.periods {
+                bounds.set(plant_idx, period, 100.0);
+            }
+        }
+        model
+            .constraints
+            .extend_with_max_swallowing(&system, &model.indexing, &bounds)
+            .expect("every plant and period has a bound");
+
+        add_flow_cuts(&mut model, &system, &cut_keys, &dc_network, true);
+        add_operational_limit_slacks(&mut model, &system);
+
+        assert_eq!(model.variables.family(VarFamily::NetworkFlowSlack).len(), 6);
+        assert_eq!(
+            model
+                .variables
+                .family(VarFamily::OperationalLimitSlack)
+                .len(),
+            7
+        );
+        let layout = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
+            .expect("the rows follow the layout");
+        assert_eq!(layout.range(RowFamily::FlowCut).len(), 6);
+        assert!(!layout.range(RowFamily::MaxSwallowing).is_empty());
+        assert_eq!(
+            stored_name_mismatches(&model, &system),
+            Vec::<String>::new()
+        );
     }
 
     /// The pre-ticket path: terms keyed by the variable name, with the name built from the plant,

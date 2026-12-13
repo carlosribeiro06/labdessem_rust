@@ -11,6 +11,8 @@ pub mod indexing;
 #[forbid(unsafe_code)]
 pub mod layout;
 #[forbid(unsafe_code)]
+pub mod lazy_names;
+#[forbid(unsafe_code)]
 mod model;
 #[forbid(unsafe_code)]
 pub mod names;

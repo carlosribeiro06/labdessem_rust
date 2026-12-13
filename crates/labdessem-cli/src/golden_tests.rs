@@ -14,7 +14,7 @@ use labdessem_core::test_support::{
     },
 };
 
-use labdessem_model::{Model, SolveMode, indexing::Indexing};
+use labdessem_model::{Model, SolveMode, indexing::Indexing, lazy_names::stored_name_mismatches};
 use labdessem_simulation::{IterationStage, SimulationError};
 use labdessem_solver::model_to_lp_template;
 
@@ -639,10 +639,8 @@ fn solve_mode(stage: IterationStage) -> SolveMode {
     }
 }
 
-/// ADR-011 (Q8): the LP conversion must accept the base model of every mode the variant ran, with
-/// the max swallowing rows it used. Runs inside each `Expect::Run` golden test. The flow cut rows
-/// and slack columns the run adds are converted by the run itself, which fails on the same errors.
-fn golden_models_convert_without_error(id: &str, outcome: &RunOutcome) {
+/// The base model of every mode the variant ran, with the max swallowing rows it used.
+fn golden_base_models(id: &str, outcome: &RunOutcome) -> Vec<Model> {
     let mut modes: Vec<SolveMode> = Vec::new();
     for step in &outcome.result.steps {
         let mode = solve_mode(step.stage);
@@ -651,18 +649,30 @@ fn golden_models_convert_without_error(id: &str, outcome: &RunOutcome) {
         }
     }
     let swallowing = outcome.result.max_swallowing.as_ref();
-    for mode in modes {
-        let mut model = Model::from_system(&outcome.system, mode);
-        if let Some(swallowing) = swallowing {
+    modes
+        .into_iter()
+        .map(|mode| {
+            let mut model = Model::from_system(&outcome.system, mode);
+            if let Some(swallowing) = swallowing {
+                model
+                    .constraints
+                    .extend_with_max_swallowing(
+                        &outcome.system,
+                        &Indexing::from_system(&outcome.system),
+                        &swallowing.used,
+                    )
+                    .unwrap_or_else(|error| panic!("conversion: {id}: {error}"));
+            }
             model
-                .constraints
-                .extend_with_max_swallowing(
-                    &outcome.system,
-                    &Indexing::from_system(&outcome.system),
-                    &swallowing.used,
-                )
-                .unwrap_or_else(|error| panic!("conversion: {id}: {error}"));
-        }
+        })
+        .collect()
+}
+
+/// ADR-011 (Q8): the LP conversion must accept the base model of every mode the variant ran, with
+/// the max swallowing rows it used. Runs inside each `Expect::Run` golden test. The flow cut rows
+/// and slack columns the run adds are converted by the run itself, which fails on the same errors.
+fn golden_models_convert_without_error(id: &str, outcome: &RunOutcome) {
+    for model in golden_base_models(id, outcome) {
         if let Err(error) = model_to_lp_template(&model) {
             panic!("conversion: {id}: {error}");
         }
@@ -812,6 +822,35 @@ fn golden_g6_erro_engolimento() {
 )]
 fn golden_g8_familias() {
     check_variant("g8_familias");
+}
+
+/// ADR-010: every column and row of the base model of each variant has the name its builder
+/// stored, when generated from its typed id.
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_variant_models_have_lazy_names() {
+    for spec in VARIANTS {
+        if matches!(spec.expect, Expect::Error(_)) {
+            continue;
+        }
+        let case =
+            DerivedCase::from_example("24Barras").expect("derived case from examples/24Barras");
+        (spec.edits)(&case).unwrap_or_else(|error| panic!("edits: {}: {error}", spec.id));
+        let outcome = run_case(case.path(), threads())
+            .unwrap_or_else(|error| panic!("run_case: {}: {}", spec.id, error_chain(&*error)));
+        for model in golden_base_models(spec.id, &outcome) {
+            assert_eq!(
+                stored_name_mismatches(&model, &outcome.system),
+                Vec::<String>::new(),
+                "{}: {:?}",
+                spec.id,
+                model.solve_mode
+            );
+        }
+    }
 }
 
 #[test]
