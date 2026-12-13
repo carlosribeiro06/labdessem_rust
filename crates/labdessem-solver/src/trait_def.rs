@@ -9,6 +9,9 @@ use crate::{Basis, LpTemplate, RowBatch, SolutionView, SolverError, SolverStatis
 ///
 /// Requires `Send` but not `Sync`: C solver handles maintain mutable
 /// internal state that is not thread-safe.
+///
+/// A backend that does not keep the model resident documents that on its type and does not
+/// claim warm start or patch semantics.
 pub trait SolverInterface: Send {
     /// Backend-specific profile type for solver configuration.
     type Profile: Copy + PartialEq + Default + Send;
@@ -67,8 +70,9 @@ pub trait SolverInterface: Send {
     /// # Arguments
     ///
     /// * `basis` - Optional warm-start basis. If provided and compatible,
-    ///   the solver uses it as a starting point. Incompatible bases are
-    ///   silently ignored (statistics track rejection count).
+    ///   the solver uses it as a starting point. A backend may ignore the
+    ///   basis; one that does says so in its type documentation (for example
+    ///   [`HighsSolver`](crate::HighsSolver)).
     ///
     /// # Errors
     ///

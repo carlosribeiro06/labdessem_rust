@@ -53,6 +53,25 @@ fn classify_row(row: usize, lower: f64, upper: f64) -> Result<RowSense, SolverEr
 /// `HiGHS` solver implementation via `good_lp`.
 ///
 /// Maintains internal buffers for zero-copy solution access through `SolutionView`.
+///
+/// # Cost model
+///
+/// This backend keeps no resident `HiGHS` model: `good_lp` consumes the problem when it solves,
+/// so the problem is rebuilt on every solve from a copy of the LP that the backend owns. It makes
+/// no warm-start claim and its patch methods are not patches of a resident model.
+///
+/// - `load_model` writes the LP into the backend's copy (bounds, objective, column domains and a
+///   row-wise copy of the matrix) and `add_rows` appends rows to it.
+/// - `set_row_bounds`, `set_col_bounds` and `add_rows` change that copy and take effect in the
+///   next `solve`; they do not patch a resident model.
+/// - A basis passed to `solve` is not used: the basis is ignored. `get_basis` returns a
+///   placeholder (every column `Lower`, every row `Basic`), not the basis of the last solve.
+/// - Duals follow the `SolverInterface` convention (ADR-002, see `SolutionView::dual`): `solve`
+///   negates the `HiGHS` dual of every `>=` row, which `good_lp` stores as `-expr <= -rhs`. A
+///   model with a binary column is solved as a MILP and publishes zero duals.
+/// - A range row (two finite, different bounds) or a free row (no finite bound) is rejected with
+///   [`SolverError::UnsupportedRow`] by `load_model` and `add_rows`, and by `solve` when
+///   `set_row_bounds` turned a row into one.
 pub struct HighsSolver {
     /// `good_lp` variables (rebuilt on `load_model`)
     variables: Vec<Variable>,
@@ -393,6 +412,10 @@ impl SolverInterface for HighsSolver {
         }
     }
 
+    /// Rebuilds the `good_lp` problem from the backend's copy of the LP and solves it.
+    ///
+    /// `basis` is not used: the basis is ignored. A `Some` still counts in
+    /// [`SolverStatistics::basis_offered`].
     fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
         self.statistics.solve_count += 1;
 
