@@ -10,8 +10,9 @@ use labdessem_model::constraints::ConstraintSet;
 use labdessem_model::indexing::Indexing;
 use labdessem_model::{ColumnLayout, Model, RowLayout, RowRef, SolveMode, VarFamily, names};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, detect_flow_violations};
+use labdessem_solver::conversion::rows_to_row_batch;
 use labdessem_solver::{
-    HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
+    HighsSolver, LpSolution, RowBatch, SolverError, SolverInterface, model_to_lp_template,
 };
 
 use crate::error::SimulationError;
@@ -38,6 +39,37 @@ pub(crate) struct StageSolution {
     pub(crate) used_slacks: bool,
     pub(crate) rows: RowLayout,
     pub(crate) constraints: ConstraintSet,
+}
+
+/// A `StageSolution` that keeps the whole model that produced the solution, which the LP cut loop
+/// appends the rows of the next cuts to.
+struct SolvedStage {
+    solution: LpSolution,
+    violations: Vec<FlowViolation>,
+    used_slacks: bool,
+    rows: RowLayout,
+    model: Model,
+}
+
+impl From<SolvedStage> for StageSolution {
+    fn from(stage: SolvedStage) -> Self {
+        Self {
+            solution: stage.solution,
+            violations: stage.violations,
+            used_slacks: stage.used_slacks,
+            rows: stage.rows,
+            constraints: stage.model.constraints,
+        }
+    }
+}
+
+/// What the LP cut loop passes to a solve that appends the rows of new cuts instead of loading
+/// the model again: the non-relaxed model the solver holds, which has none of the rows of
+/// `new_keys`, and the batch buffer the rows are converted into.
+struct Warm<'a> {
+    model: Model,
+    new_keys: &'a [FlowCutKey],
+    batch: &'a mut RowBatch,
 }
 
 /// Commitment of a MILP solution, to be fixed in the LP-FIXED models solved after it: the columns
@@ -124,6 +156,46 @@ pub(crate) fn solve_model_direct(
     if let Some(fixes) = fixes {
         fixes.apply(solver);
     }
+    let solved = solver.solve(None);
+    times.solver += started_at.elapsed();
+
+    let started_at = Instant::now();
+    let solution = solved.map(|view| view.to_owned());
+    times.extraction += started_at.elapsed();
+    solution
+}
+
+fn empty_row_batch() -> RowBatch {
+    RowBatch {
+        num_rows: 0,
+        row_starts: Vec::new(),
+        col_indices: Vec::new(),
+        values: Vec::new(),
+        row_lower: Vec::new(),
+        row_upper: Vec::new(),
+    }
+}
+
+/// Appends the rows `first_row..` of `model` to the model `solver` holds, which has the rows
+/// before them, and solves from the basis the solver kept. Adds the wall time of the row
+/// conversion, the solver calls and the solution extraction to `times`.
+fn solve_appended(
+    solver: &mut HighsSolver,
+    model: &Model,
+    first_row: usize,
+    batch: &mut RowBatch,
+    times: &mut PhaseTimes,
+) -> Result<LpSolution, SolverError> {
+    let started_at = Instant::now();
+    rows_to_row_batch(
+        model,
+        first_row..model.constraints.linear_constraints.len(),
+        batch,
+    )?;
+    times.template += started_at.elapsed();
+
+    let started_at = Instant::now();
+    solver.add_rows(batch)?;
     let solved = solver.solve(None);
     times.solver += started_at.elapsed();
 
@@ -220,6 +292,11 @@ fn diagnose_max_swallowing_infeasibility(
 }
 
 /// Run LP cut loop until no violations or stalled.
+///
+/// With max swallowing off, each iteration after the first appends the rows of the cuts the
+/// previous one found to the model the solver holds and solves from the basis it kept. The first
+/// iteration, every iteration with max swallowing on and every iteration after a solve that used
+/// slacks load the model again and solve cold.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_lp_cut_loop(
     system: &System,
@@ -233,12 +310,21 @@ pub(crate) fn run_lp_cut_loop(
     solver: &mut HighsSolver,
 ) -> Result<(), SimulationError> {
     let mut iteration = 1usize;
+    let mut resident: Option<Model> = None;
+    let mut new_keys = Vec::new();
+    let mut batch = empty_row_batch();
     loop {
-        let StageSolution {
+        let warm = resident.take().map(|model| Warm {
+            model,
+            new_keys: &new_keys,
+            batch: &mut batch,
+        });
+        let SolvedStage {
             violations,
             used_slacks,
+            model,
             ..
-        } = solve_stage(
+        } = solve_stage_in(
             system,
             dc_network,
             SolveMode::LinearProgramming,
@@ -252,13 +338,15 @@ pub(crate) fn run_lp_cut_loop(
             operational_limit_infeasibilities,
             flow_buffers,
             solver,
+            warm,
         )?;
+        resident = (!used_slacks && max_swallowing.is_none()).then_some(model);
 
         if violations.is_empty() {
             return Ok(());
         }
 
-        let new_cuts = extend_cut_set(accumulated_cuts, &violations);
+        let new_cuts = extend_cut_set(accumulated_cuts, &violations, &mut new_keys);
         if new_cuts == 0 {
             if used_slacks {
                 return Ok(());
@@ -291,6 +379,51 @@ pub(crate) fn solve_stage(
     flow_buffers: &mut FlowBuffers,
     solver: &mut HighsSolver,
 ) -> Result<StageSolution, SimulationError> {
+    solve_stage_in(
+        system,
+        dc_network,
+        solve_mode,
+        accumulated_cuts,
+        fixes,
+        max_swallowing,
+        stage,
+        iteration,
+        steps,
+        network_infeasibilities,
+        operational_limit_infeasibilities,
+        flow_buffers,
+        solver,
+        None,
+    )
+    .map(StageSolution::from)
+}
+
+/// `solve_stage`, which loads the model it builds and solves it cold, or, given `warm`, appends the
+/// rows of `warm.new_keys` to `warm.model` and solves from the basis the solver kept. `warm` is
+/// for a stage without `fixes` and without max swallowing, whose `accumulated_cuts` are the cuts
+/// of `warm.model` and `warm.new_keys`. A warm solve that is infeasible or unbounded goes on to the
+/// relaxed model, loaded and solved cold, as a cold one does.
+#[allow(clippy::too_many_arguments)]
+fn solve_stage_in(
+    system: &System,
+    dc_network: &DcNetworkModel,
+    solve_mode: SolveMode,
+    accumulated_cuts: &BTreeSet<FlowCutKey>,
+    fixes: Option<&CommitmentFixes>,
+    max_swallowing: Option<&mut MaxSwallowingState>,
+    stage: IterationStage,
+    iteration: usize,
+    steps: &mut Vec<IterationReport>,
+    network_infeasibilities: &mut Vec<NetworkInfeasibilityRecord>,
+    operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
+    flow_buffers: &mut FlowBuffers,
+    solver: &mut HighsSolver,
+    warm: Option<Warm<'_>>,
+) -> Result<SolvedStage, SimulationError> {
+    debug_assert!(
+        warm.is_none() || (fixes.is_none() && max_swallowing.is_none()),
+        "a warm solve has neither commitment fixes nor max swallowing"
+    );
     let stage_started_at = Instant::now();
     let mut times = PhaseTimes::default();
     println!("Resolvendo {} #{:02}...", stage.label(), iteration);
@@ -309,21 +442,39 @@ pub(crate) fn solve_stage(
             Ok(model)
         };
     let build_started_at = Instant::now();
-    let model = build_model(
-        max_swallowing.as_deref().map(MaxSwallowingState::bounds),
-        false,
-    )?;
+    let (model, appended) = match warm {
+        Some(Warm {
+            mut model,
+            new_keys,
+            batch,
+        }) => {
+            let first_row = model.constraints.linear_constraints.len();
+            add_flow_cuts(&mut model, system, new_keys, dc_network, false);
+            (model, Some((first_row, batch)))
+        }
+        None => (
+            build_model(
+                max_swallowing.as_deref().map(MaxSwallowingState::bounds),
+                false,
+            )?,
+            None,
+        ),
+    };
     times.model_build += build_started_at.elapsed();
     let (variable_count, constraint_count) = model_dimensions(&model);
 
     let horizon = system.horizon.periods;
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let (summary, rows, constraints) = match solve_model_direct(solver, &model, fixes, &mut times) {
+    let first_solve = match appended {
+        Some((first_row, batch)) => solve_appended(solver, &model, first_row, batch, &mut times),
+        None => solve_model_direct(solver, &model, fixes, &mut times),
+    };
+    let (summary, rows, model) = match first_solve {
         Ok(summary) => (
             summary,
             RowLayout::from_constraints(&model.constraints, horizon)?,
-            model.constraints,
+            model,
         ),
         Err(SolverError::Infeasible | SolverError::Unbounded)
             if !accumulated_cuts.is_empty() || !system.operational_limits.is_empty() =>
@@ -379,7 +530,7 @@ pub(crate) fn solve_stage(
             (
                 relaxed_summary,
                 RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
-                relaxed_model.constraints,
+                relaxed_model,
             )
         }
         Err(SolverError::Infeasible) if max_swallowing.is_some() => {
@@ -437,12 +588,12 @@ pub(crate) fn solve_stage(
         phase_times: times,
     });
 
-    Ok(StageSolution {
+    Ok(SolvedStage {
         solution: summary,
         violations,
         used_slacks,
         rows,
-        constraints,
+        model,
     })
 }
 
@@ -603,12 +754,13 @@ pub(crate) fn solve_stage_without_network(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{
-        CommitmentFixes, StageSolution, add_flow_cuts, add_operational_limit_slacks,
-        diagnose_max_swallowing_infeasibility, solve_model_direct, solve_stage,
-        solve_stage_without_network, stage_model,
+        CommitmentFixes, StageSolution, Warm, add_flow_cuts, add_operational_limit_slacks,
+        diagnose_max_swallowing_infeasibility, empty_row_batch, extend_cut_set, run_lp_cut_loop,
+        solve_model_direct, solve_stage, solve_stage_in, solve_stage_without_network, stage_model,
     };
     use crate::error::SimulationError;
-    use crate::results::{OperationalLimitInfeasibilityRecord, PhaseTimes};
+    use crate::results::{IterationReport, OperationalLimitInfeasibilityRecord, PhaseTimes};
+    use crate::stages::synthetic_smoke_tests::{SMOKE_DIMS, SMOKE_SEED};
     use crate::workflow::IterationStage;
     use labdessem_core::entities::{MaxSwallowingBounds, Reservoir};
     use labdessem_core::ids::{BranchId, BusId, ThermalPlantId};
@@ -616,12 +768,15 @@ mod tests {
         Branch, FutureCostCut, OperationalLimit, OperationalLimitTarget, OperationalLimitVariable,
         System,
     };
+    use labdessem_core::test_support::synthetic::synthetic_system;
     use labdessem_core::test_support::{minimal_bus, minimal_hydro, minimal_system_with_hydro};
     use labdessem_model::constraints::{ConstraintSense, LinearConstraint, LinearTerm};
     use labdessem_model::indexing::Indexing;
-    use labdessem_model::{ColumnLayout, Model, ModelError, RowRef, SolveMode, VarFamily, VarRef};
+    use labdessem_model::{
+        ColumnLayout, Model, ModelError, RowFamily, RowRef, SolveMode, VarFamily, VarRef,
+    };
     use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
-    use labdessem_solver::{HighsSolver, LpSolution, SolverError};
+    use labdessem_solver::{HighsProfile, HighsSolver, LpSolution, SolverError, SolverInterface};
     use std::collections::BTreeSet;
 
     /// Max swallowing row `terms <= rhs` of `plant` in `period` (0-based).
@@ -1434,6 +1589,225 @@ mod tests {
                 (solution.primal[column] - value).abs() <= 1e-9,
                 "column {column} is {}, fixed at {value}",
                 solution.primal[column]
+            );
+        }
+    }
+
+    fn threads_1_solver() -> HighsSolver {
+        let mut solver = HighsSolver::new().expect("HiGHS instance");
+        solver.apply_profile(&HighsProfile {
+            threads: 1,
+            ..HighsProfile::default()
+        });
+        solver
+    }
+
+    /// The LP cut loop of `system` on a fresh solver: the report of each iteration and the cuts.
+    fn run_cut_loop(system: &System) -> (Vec<IterationReport>, BTreeSet<FlowCutKey>) {
+        let dc_network = DcNetworkModel::from_system(system).expect("fixture network builds");
+        let mut flow_buffers = FlowBuffers::new(system, &dc_network);
+        let mut cuts = BTreeSet::new();
+        let mut steps = Vec::new();
+        run_lp_cut_loop(
+            system,
+            &dc_network,
+            &mut cuts,
+            None,
+            &mut steps,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut flow_buffers,
+            &mut threads_1_solver(),
+        )
+        .expect("the LP cut loop solves");
+        (steps, cuts)
+    }
+
+    /// Objective of the LP stage over `cuts`, loaded and solved cold on a fresh solver.
+    fn cold_objective(system: &System, cuts: &BTreeSet<FlowCutKey>) -> f64 {
+        let dc_network = DcNetworkModel::from_system(system).expect("fixture network builds");
+        let mut flow_buffers = FlowBuffers::new(system, &dc_network);
+        solve_stage(
+            system,
+            &dc_network,
+            SolveMode::LinearProgramming,
+            cuts,
+            None,
+            None,
+            IterationStage::LinearProgramming,
+            1,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut flow_buffers,
+            &mut threads_1_solver(),
+        )
+        .expect("the cold solve is feasible")
+        .solution
+        .objective
+    }
+
+    #[test]
+    fn incremental_cut_loop_matches_cold_objective() {
+        let system = synthetic_system(SMOKE_SEED, &SMOKE_DIMS);
+
+        let (steps, cuts) = run_cut_loop(&system);
+
+        assert!(
+            steps.len() > 1,
+            "the loop must append rows at least once, it ran {} iteration",
+            steps.len()
+        );
+        let incremental = steps.last().expect("the loop ran").objective_value;
+        let cold = cold_objective(&system, &cuts);
+        assert!(
+            (incremental - cold).abs() <= 1e-9 * cold.abs(),
+            "incremental objective {incremental} vs cold {cold}"
+        );
+    }
+
+    #[test]
+    fn incremental_cut_loop_is_reproducible() {
+        let system = synthetic_system(SMOKE_SEED, &SMOKE_DIMS);
+
+        let (first_steps, first_cuts) = run_cut_loop(&system);
+        let (second_steps, second_cuts) = run_cut_loop(&system);
+
+        let objective_bits = |steps: &[IterationReport]| -> Vec<u64> {
+            steps
+                .iter()
+                .map(|step| step.objective_value.to_bits())
+                .collect()
+        };
+        assert_eq!(objective_bits(&first_steps), objective_bits(&second_steps));
+        assert_eq!(first_cuts, second_cuts);
+    }
+
+    #[test]
+    fn warm_stage_appends_only_the_rows_of_the_new_cuts() {
+        let system = synthetic_system(SMOKE_SEED, &SMOKE_DIMS);
+        let dc_network = DcNetworkModel::from_system(&system).expect("fixture network builds");
+        let mut flow_buffers = FlowBuffers::new(&system, &dc_network);
+        let mut solver = threads_1_solver();
+        let mut cuts = BTreeSet::new();
+        let mut new_keys = Vec::new();
+        let mut batch = empty_row_batch();
+        let mut steps = Vec::new();
+        let mut stage = |cuts: &BTreeSet<FlowCutKey>, iteration, warm| {
+            solve_stage_in(
+                &system,
+                &dc_network,
+                SolveMode::LinearProgramming,
+                cuts,
+                None,
+                None,
+                IterationStage::LinearProgramming,
+                iteration,
+                &mut steps,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut flow_buffers,
+                &mut solver,
+                warm,
+            )
+            .expect("the stage solves")
+        };
+        let first = stage(&cuts, 1, None);
+        let new_cuts = extend_cut_set(&mut cuts, &first.violations, &mut new_keys);
+        assert!(new_cuts > 0, "the first solve must violate a flow limit");
+        let rows_before = first.model.constraints.linear_constraints.len();
+
+        let second = stage(
+            &cuts,
+            2,
+            Some(Warm {
+                model: first.model,
+                new_keys: &new_keys,
+                batch: &mut batch,
+            }),
+        );
+
+        assert!(!second.used_slacks);
+        assert_eq!(batch.num_rows, 2 * new_cuts);
+        assert_eq!(
+            second.model.constraints.linear_constraints.len(),
+            rows_before + 2 * new_cuts
+        );
+        assert_eq!(second.rows.range(RowFamily::FlowCut).len(), 2 * cuts.len());
+        let cold = cold_objective(&system, &cuts);
+        assert!(
+            (second.solution.objective - cold).abs() <= 1e-9 * cold.abs(),
+            "appended objective {} vs cold {cold}",
+            second.solution.objective
+        );
+        assert_eq!(
+            steps[1].constraint_count,
+            steps[0].constraint_count + 2 * new_cuts
+        );
+    }
+
+    #[test]
+    fn warm_stage_goes_on_to_the_relaxed_solve_when_the_appended_rows_are_infeasible() {
+        let system = with_forced_line_overload(uc_system());
+        let dc_network = DcNetworkModel::from_system(&system).expect("BUS-2 is the reference");
+        let mut flow_buffers = FlowBuffers::new(&system, &dc_network);
+        let mut solver = threads_1_solver();
+        let mut steps = Vec::new();
+        let mut network_records = Vec::new();
+        let first = solve_stage_in(
+            &system,
+            &dc_network,
+            SolveMode::LinearProgramming,
+            &BTreeSet::new(),
+            None,
+            None,
+            IterationStage::LinearProgramming,
+            1,
+            &mut steps,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut flow_buffers,
+            &mut solver,
+            None,
+        )
+        .expect("without cuts the line limit is not enforced");
+        let cuts = line_cuts();
+        let new_keys: Vec<FlowCutKey> = cuts.iter().copied().collect();
+
+        let second = solve_stage_in(
+            &system,
+            &dc_network,
+            SolveMode::LinearProgramming,
+            &cuts,
+            None,
+            None,
+            IterationStage::LinearProgramming,
+            2,
+            &mut steps,
+            &mut network_records,
+            &mut Vec::new(),
+            &mut flow_buffers,
+            &mut solver,
+            Some(Warm {
+                model: first.model,
+                new_keys: &new_keys,
+                batch: &mut empty_row_batch(),
+            }),
+        )
+        .expect("the slack re-solve makes the stage feasible");
+
+        assert!(second.used_slacks);
+        assert_eq!(steps[1].solution_status, "OPTIMAL_WITH_SLACK");
+        assert!(
+            !second.model.variables.network_flow_slack.is_empty(),
+            "the relaxed model carries the flow slacks"
+        );
+        let periods: Vec<usize> = network_records.iter().map(|record| record.period).collect();
+        assert_eq!(periods, [1, 2], "records: {network_records:?}");
+        for record in &network_records {
+            assert!(
+                (record.violation_mw - 90.0).abs() <= 1e-6,
+                "records: {network_records:?}"
             );
         }
     }

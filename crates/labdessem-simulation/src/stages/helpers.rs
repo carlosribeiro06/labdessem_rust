@@ -105,29 +105,31 @@ pub(crate) fn add_network_flow_slack_variable(model: &mut Model) -> VarRef {
     var
 }
 
-/// Extend the cut set with new cuts from violations.
+/// Extend the cut set with new cuts from violations. `new_keys` is cleared and receives the keys
+/// that were not in the set, in the order they were inserted. Returns how many there are.
 pub(crate) fn extend_cut_set(
     accumulated_cuts: &mut BTreeSet<FlowCutKey>,
     violations: &[FlowViolation],
+    new_keys: &mut Vec<FlowCutKey>,
 ) -> usize {
-    let mut new_cuts = 0;
+    new_keys.clear();
     for violation in violations {
         let cut_key = FlowCutKey {
             branch_idx: violation.branch_idx,
             period: violation.period - 1,
         };
         if accumulated_cuts.insert(cut_key) {
-            new_cuts += 1;
+            new_keys.push(cut_key);
         }
     }
-    new_cuts
+    new_keys.len()
 }
 
-/// Add flow cuts to the model.
-pub(crate) fn add_flow_cuts(
+/// Add flow cuts to the model: an upper and then a lower row per key, in the order of `cut_keys`.
+pub(crate) fn add_flow_cuts<'a>(
     model: &mut Model,
     system: &System,
-    cut_keys: &BTreeSet<FlowCutKey>,
+    cut_keys: impl IntoIterator<Item = &'a FlowCutKey>,
     dc_network: &DcNetworkModel,
     use_slack_variables: bool,
 ) {
@@ -780,9 +782,12 @@ mod tests {
             violation(2, 3),
         ];
 
-        let new_cuts = extend_cut_set(&mut cuts, &violations);
+        let mut new_keys = vec![key(9, 9)];
+
+        let new_cuts = extend_cut_set(&mut cuts, &violations, &mut new_keys);
 
         assert_eq!(new_cuts, 3);
+        assert_eq!(new_keys, vec![key(1, 2), key(2, 0), key(2, 2)]);
         assert_eq!(
             cuts.into_iter().collect::<Vec<_>>(),
             vec![key(1, 0), key(1, 2), key(2, 0), key(2, 2)]

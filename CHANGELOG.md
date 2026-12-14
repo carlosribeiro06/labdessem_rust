@@ -139,6 +139,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - No run changes: every result file and objective is bit-identical (golden comparison without recapture), because the problem reaches HiGHS in the same form (column and row order, signed zeros, `>=` rows stored as `-expr <= -rhs`, status mapping and objective summation order)
   - A `threads` count above `i32::MAX` in a `HighsProfile` makes `HighsSolver::solve` return `SolverError::InternalError` instead of panicking inside the `highs` crate
   - On the allocation-ceiling run, the heap blocks drop from 86956 to 29023
+- The LP flow-cut loop of `labdessem-simulation` appends the cuts it finds to the resident HiGHS model and re-solves from the basis HiGHS kept, instead of rebuilding the model, the `LpTemplate` and the HiGHS problem on every iteration
+  - Before: each iteration of the loop built the stage model with every accumulated cut, converted all of it to an `LpTemplate` and loaded it cold
+  - Now: from the second iteration on, with the network on and max swallowing (EngMax) off, the loop keeps the stage model, converts only the rows of the cuts found by the previous iteration (`labdessem_solver::conversion::rows_to_row_batch`), makes one `add_rows` call and solves with the basis in place. The first iteration, any run with EngMax on and the solve that follows a relaxed (slack) solve stay cold, and a warm solve that comes back infeasible or unbounded goes on to the relaxed solve as before. LP-CALC-CMO, the MILP and LP-FIXED stay cold, so every dual that feeds a price is still taken from a cold solve
+  - No run changes: every result file and objective is bit-identical (golden comparison without recapture, 15 variants). A warm solve may stop at a different optimal vertex than a cold one, so the loop's own duals can differ from a cold run's; the objective of the last iteration matches a cold solve with the same cuts to 1e-9 relative, and two runs on fresh solvers give the same bits
+  - On the allocation-ceiling run, the heap blocks drop from 13731 to 10740. The wall time of the synthetic case and of `examples/24Barras` did not change beyond run-to-run noise (five runs each, ranges overlap)
+  - `labdessem_solver::conversion::rows_to_row_batch(model, rows, out)` is new and fills a `RowBatch` from a range of the rows of a `Model`; the rows keep the encoding of `model_to_lp_template` and their terms are sorted by column
 
 ## [0.13.0] - 2026-11-27
 
