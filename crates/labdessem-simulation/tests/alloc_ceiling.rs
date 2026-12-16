@@ -11,10 +11,15 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 10740, measured by ticket-053
-/// (13731 by ticket-052, 13720 by ticket-051d, 28993 by ticket-051c, 29023 by ticket-051b, 86956 by
-/// ticket-049a, 97906 by ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by
-/// ticket-041, 166753 by ticket-038).
+/// Heap blocks the whole run allocates, exactly, with no slack: 11553, measured by ticket-058
+/// (10740 by ticket-053, 13731 by ticket-052, 13720 by ticket-051d, 28993 by ticket-051c, 29023 by
+/// ticket-051b, 86956 by ticket-049a, 97906 by ticket-047, 103166 by ticket-045, 103177 by
+/// ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Ticket-058 logs the estimated resident memory at the start of the run. Of the 813-block rise,
+/// 781 are `Sizing::from_system`, which builds the base `Model` and its `RowLayout` once more
+/// (measured on its own on this case, with the network on and max swallowing off), and 32 are
+/// `Sizing::estimate_line`, the `String` of each of the 14 terms with its growth, the join and the
+/// final line; the `eprintln!` allocates nothing.
 /// Ticket-053 appends the rows of the new cuts to the model the solver holds in each iteration of
 /// the LP cut loop after the first, instead of rebuilding the `Model`, converting it to a template
 /// and loading it; the 2991-block drop is the measured total of that change, not split between its
@@ -87,7 +92,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 ///
 /// Review trigger: when the buffers of the cut loop are preallocated by the `Sizing`, ticket-059
 /// reviews which allocations per iteration remain.
-const ALLOC_BLOCK_CEILING: u64 = 10_740;
+const ALLOC_BLOCK_CEILING: u64 = 11_553;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

@@ -16,6 +16,7 @@ use crate::results::IterativeSimulationResult;
 use crate::workflow::{ExecutionOption, IterationStage};
 
 use super::helpers::{compute_cmb_cmo_data, extend_cut_set, summarize_added_flow_cut_lines};
+use super::sizing::Sizing;
 use super::solve::{
     CommitmentFixes, StageSolution, run_lp_cut_loop, solve_stage, solve_stage_without_network,
 };
@@ -57,6 +58,9 @@ pub(super) fn run_simulation_with_state(
     mut max_swallowing: Option<&mut MaxSwallowingState>,
     threads: Option<NonZeroU32>,
 ) -> Result<IterativeSimulationResult, SimulationError> {
+    let sizing = Sizing::from_system(system, network_enabled, max_swallowing.is_some())?;
+    eprintln!("{}", sizing.estimate_line());
+
     let mut solver = HighsSolver::new()
         .map_err(|e| SimulationError::IterativeProcess(format!("Failed to create solver: {e}")))?;
     if let Some(threads) = threads {

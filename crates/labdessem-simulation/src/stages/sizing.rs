@@ -1,9 +1,34 @@
 //! Dimensions of every per-run buffer, derived once from the `System` (`memory.md` §1 and §2).
 
 use labdessem_core::system::System;
+use labdessem_model::constraints::{LinearConstraint, LinearTerm};
+use labdessem_model::objective::ObjectiveTerm;
+use labdessem_model::variables::Variable;
 use labdessem_model::{ColumnLayout, Model, RowFamily, RowLayout, SolveMode};
+use labdessem_network::{FlowCutKey, LineFlowResult};
+use labdessem_solver::VariableDomain;
 
 use crate::error::SimulationError;
+
+fn dim(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+fn bytes_of<T>(count: u64) -> u64 {
+    count.saturating_mul(dim(size_of::<T>()))
+}
+
+fn sum(parts: &[u64]) -> u64 {
+    parts
+        .iter()
+        .fold(0, |total, &part| total.saturating_add(part))
+}
+
+// Rationale: an estimate printed with one decimal does not need the 53 bits `f64` loses above 2^53
+#[allow(clippy::cast_precision_loss)]
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / 1_048_576.0
+}
 
 /// Dimensions of the models one simulation run builds, and the upper bounds of what the cut loop
 /// appends to them.
@@ -156,6 +181,184 @@ impl Sizing {
         self.base_objective_terms
             .saturating_add(self.flow_cut_rows_max())
             .saturating_add(self.operational_limit_rows)
+    }
+
+    /// Bytes of each resident or transient structure of a run, by log label (`memory.md` section
+    /// 3). The terms are upper bounds built from the maxima of this `Sizing`, with the size of the
+    /// real element types.
+    ///
+    /// With `rows`, `cols` and `nnz` the `rows_max`, `cols_max` and `nnz_max`, `cut_rows`,
+    /// `cut_nnz` and `keys` the `flow_cut_rows_max`, `flow_cut_nnz_max` and `flow_cut_keys_max`,
+    /// `n` the non-slack buses, `branches` and `periods` as in the fields:
+    ///
+    /// 1. `PTDF`: the `branches` x `n` matrix, `labdessem-network` `topology/ptdf.rs`.
+    /// 2. `susceptance B`: the `n` x `n` reduced susceptance matrix, the same file.
+    /// 3. `B inverse`: the `n` x `n` inverse of B, `linalg/invert.rs`.
+    /// 4. `inversion workspace`: the `n` x 2`n` augmented matrix `[B | I]` of `invert_matrix`, the
+    ///    same file.
+    /// 5. `scaled incidence`: the `branches` x `n` incidence matrix scaled by the branch
+    ///    susceptances, in `ptdf.rs`.
+    /// 6. `flow buffers`: `FlowBuffers` of `labdessem-network` `types.rs`, `periods` x (`buses` +
+    ///    `branches`) `f64`.
+    /// 7. `stage models`: two `Model`s of the base rows, columns and terms alive together, the
+    ///    first solve and the relaxed one (`solve_stage_in` of `solve.rs`), without the cut rows and
+    ///    slacks of term 8.
+    /// 8. `LP-CALC-CMO flow cuts`: the rows, terms, slack columns and slack objective terms of the
+    ///    `2 * branches * periods` cuts, in each of those two models.
+    /// 9. `LP template`: the `LpTemplate` of `labdessem-solver` `types.rs` (CSC arrays, the three
+    ///    column vectors, `col_domains` and the two row vectors).
+    /// 10. `solver buffers`: the `Vec` fields of `HighsSolver` (`backends/highs.rs`), `RowStorage`
+    ///     (`backends/row_storage.rs`) and `Staging`, each with the length the backend gives it:
+    ///     - `bool`: `row_dual_negated` `rows`;
+    ///     - `usize`: `objective_order` `cols`, `RowStorage` `row_starts` `rows` + 1, `row_cols`
+    ///       `nnz` and `cursor` `rows`, `Staging.cursor` `cols` + 1, and `RowStorage.order` at most
+    ///       one flow cut row of `injections_per_period` + 1 terms;
+    ///     - `f64`: `declared_row_lower` and `declared_row_upper` `rows` each, the cached
+    ///       `objective` `cols`, `RowStorage.row_vals` `nnz`, `Staging` `row_lower` and `row_upper`
+    ///       `rows` each and `values` `nnz`, `primal_buffer` `cols`, `dual_buffer` `rows` and
+    ///       `reduced_cost_buffer` `cols`;
+    ///     - `HighsInt` (`i32`): `Staging` `starts` `cols` + 1, `indices` `nnz` and `integrality`
+    ///       `cols`, and `Staging.set`, the distinct rows or columns of one patch, at most
+    ///       max(`rows`, `cols`).
+    /// 11. `HiGHS model copy`: the LP in the format `HiGHS` keeps (CSC matrix, costs and bounds)
+    ///     after `pass_lp`.
+    /// 12. `cut loop buffers`: the accumulated and the new `FlowCutKey` sets, and the `RowBatch` of
+    ///     the cuts of one iteration (`row_starts` only when there is a cut).
+    /// 13. `solutions`: three `LpSolution`s alive together, the LP, the MILP and the LP-CALC-CMO
+    ///     one, each with two vectors per column and one per row.
+    /// 14. `line flows`: one `LineFlowResult` per (branch, period).
+    ///
+    /// The terms 2 to 5 and the term 8 are the dense ones. The sum is conservative: the transients
+    /// of the network build (terms 2 to 5) are added to the resident terms, though the matrices
+    /// are dropped before the solves.
+    ///
+    /// Left out: the loaded `System`, the heap of the `String`s of a `LineFlowResult`, the nodes of
+    /// the `BTreeSet` beyond its keys, and the C++ work area of `HiGHS` (simplex and
+    /// factorization), which ticket-061 calibrates against the measured peak.
+    pub fn resident_terms(&self) -> [(&'static str, u64); 14] {
+        let (branches, periods) = (dim(self.branches), dim(self.periods));
+        let n = dim(self.non_slack_buses);
+        let (rows, cols, nnz) = (
+            dim(self.rows_max()),
+            dim(self.cols_max()),
+            dim(self.nnz_max()),
+        );
+        let (cut_rows, cut_nnz, keys) = (
+            dim(self.flow_cut_rows_max()),
+            dim(self.flow_cut_nnz_max()),
+            dim(self.flow_cut_keys_max()),
+        );
+        let objective_terms = dim(self.objective_terms_max());
+        let (branch_by_bus, bus_by_bus) = (branches.saturating_mul(n), n.saturating_mul(n));
+        let f64s = bytes_of::<f64>;
+        let i32s = bytes_of::<i32>;
+        let col_starts = cols.saturating_add(1);
+
+        let csc = sum(&[
+            i32s(col_starts),
+            i32s(nnz),
+            f64s(nnz),
+            f64s(cols.saturating_mul(3)),
+            f64s(rows.saturating_mul(2)),
+        ]);
+        let solver_buffers = sum(&[
+            bytes_of::<bool>(rows),
+            bytes_of::<usize>(sum(&[
+                cols,
+                rows.saturating_add(1),
+                nnz,
+                rows,
+                col_starts,
+                dim(self.injections_per_period).saturating_add(1),
+            ])),
+            f64s(sum(&[
+                rows.saturating_mul(5),
+                cols.saturating_mul(3),
+                nnz.saturating_mul(2),
+            ])),
+            i32s(sum(&[col_starts, nnz, cols, rows.max(cols)])),
+        ]);
+        let batch_starts = if cut_rows == 0 {
+            0
+        } else {
+            cut_rows.saturating_add(1)
+        };
+
+        [
+            ("PTDF", f64s(branch_by_bus)),
+            ("susceptance B", f64s(bus_by_bus)),
+            ("B inverse", f64s(bus_by_bus)),
+            ("inversion workspace", f64s(bus_by_bus.saturating_mul(2))),
+            ("scaled incidence", f64s(branch_by_bus)),
+            (
+                "flow buffers",
+                f64s(periods.saturating_mul(dim(self.buses).saturating_add(branches))),
+            ),
+            (
+                "stage models",
+                sum(&[
+                    bytes_of::<LinearConstraint>(rows.saturating_sub(cut_rows)),
+                    bytes_of::<LinearTerm>(nnz.saturating_sub(cut_nnz)),
+                    bytes_of::<Variable>(cols.saturating_sub(cut_rows)),
+                    bytes_of::<ObjectiveTerm>(objective_terms.saturating_sub(cut_rows)),
+                ])
+                .saturating_mul(2),
+            ),
+            (
+                "LP-CALC-CMO flow cuts",
+                sum(&[
+                    bytes_of::<LinearConstraint>(cut_rows),
+                    bytes_of::<LinearTerm>(cut_nnz),
+                    bytes_of::<Variable>(cut_rows),
+                    bytes_of::<ObjectiveTerm>(cut_rows),
+                ])
+                .saturating_mul(2),
+            ),
+            (
+                "LP template",
+                csc.saturating_add(bytes_of::<VariableDomain>(cols)),
+            ),
+            ("solver buffers", solver_buffers),
+            ("HiGHS model copy", csc),
+            (
+                "cut loop buffers",
+                sum(&[
+                    bytes_of::<FlowCutKey>(keys.saturating_mul(2)),
+                    i32s(batch_starts),
+                    i32s(cut_nnz),
+                    f64s(cut_nnz),
+                    f64s(cut_rows.saturating_mul(2)),
+                ]),
+            ),
+            (
+                "solutions",
+                f64s(
+                    cols.saturating_mul(2)
+                        .saturating_add(rows)
+                        .saturating_mul(3),
+                ),
+            ),
+            ("line flows", bytes_of::<LineFlowResult>(keys)),
+        ]
+    }
+
+    /// Estimated resident bytes of a run: the saturated sum of [`Self::resident_terms`]. The one
+    /// place of the estimate (`memory.md` section 3).
+    pub fn estimate_resident_bytes(&self) -> u64 {
+        sum(&self.resident_terms().map(|(_, bytes)| bytes))
+    }
+
+    /// The line logged at the start of a run: the total in MiB, then each term of
+    /// [`Self::resident_terms`] in order.
+    pub(crate) fn estimate_line(&self) -> String {
+        let terms = self
+            .resident_terms()
+            .map(|(name, bytes)| format!("{name} {:.1} MiB", mib(bytes)))
+            .join(", ");
+        format!(
+            "Estimated resident memory: {:.1} MiB ({terms})",
+            mib(self.estimate_resident_bytes())
+        )
     }
 }
 
@@ -396,5 +599,119 @@ mod tests {
         assert_eq!(sizing.non_slack_buses, DIMS.buses - 1);
         assert_eq!(sizing.branches, DIMS.branches);
         assert_eq!(sizing.flow_cut_keys_max(), DIMS.branches * DIMS.periods);
+    }
+
+    fn by_hand(non_slack_buses: usize) -> Sizing {
+        Sizing {
+            periods: 24,
+            buses: 31,
+            non_slack_buses,
+            branches: 45,
+            injections_per_period: 14,
+            base_rows: 2000,
+            base_cols: 1500,
+            base_nnz: 9000,
+            base_objective_terms: 800,
+            operational_limit_rows: 10,
+            max_swallowing_rows: 20,
+            max_swallowing_nnz: 60,
+        }
+    }
+
+    fn term(sizing: &Sizing, name: &str) -> u64 {
+        sizing
+            .resident_terms()
+            .into_iter()
+            .find(|&(label, _)| label == name)
+            .expect("the estimate has the term")
+            .1
+    }
+
+    #[test]
+    fn resident_terms_sum_to_the_estimate() {
+        let sizing =
+            Sizing::from_system(&synthetic(), true, true).expect("the base model has a row layout");
+        let terms = sizing.resident_terms();
+
+        assert!(terms.iter().all(|&(_, bytes)| bytes > 0), "{terms:?}");
+        assert_eq!(
+            sizing.estimate_resident_bytes(),
+            terms.iter().map(|&(_, bytes)| bytes).sum::<u64>()
+        );
+    }
+
+    #[test]
+    fn estimate_saturates_instead_of_overflowing() {
+        let sizing = Sizing {
+            periods: usize::MAX,
+            ..by_hand(30)
+        };
+
+        assert_eq!(sizing.estimate_resident_bytes(), u64::MAX);
+    }
+
+    #[test]
+    fn network_terms_vanish_without_network() {
+        let sizing = Sizing::from_system(&synthetic(), false, true)
+            .expect("the base model has a row layout");
+
+        for name in [
+            "PTDF",
+            "susceptance B",
+            "B inverse",
+            "inversion workspace",
+            "scaled incidence",
+            "flow buffers",
+            "LP-CALC-CMO flow cuts",
+            "cut loop buffers",
+            "line flows",
+        ] {
+            assert_eq!(term(&sizing, name), 0, "{name}");
+        }
+        for name in [
+            "stage models",
+            "LP template",
+            "solver buffers",
+            "HiGHS model copy",
+            "solutions",
+        ] {
+            assert!(term(&sizing, name) > 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn dense_terms_scale_with_buses() {
+        let (small, large) = (by_hand(30), by_hand(60));
+
+        let (branches, n, f) = (45, 30, size_of::<f64>() as u64);
+        assert_eq!(term(&small, "PTDF"), branches * n * f);
+        assert_eq!(term(&small, "scaled incidence"), branches * n * f);
+        assert_eq!(term(&small, "susceptance B"), n * n * f);
+        assert_eq!(term(&small, "B inverse"), n * n * f);
+        assert_eq!(term(&small, "inversion workspace"), 2 * n * n * f);
+        for name in ["susceptance B", "B inverse", "inversion workspace"] {
+            assert!(term(&small, name) > 0, "{name}");
+            assert_eq!(term(&large, name), 4 * term(&small, name), "{name}");
+        }
+        for name in ["PTDF", "scaled incidence"] {
+            assert!(term(&small, name) > 0, "{name}");
+            assert_eq!(term(&large, name), 2 * term(&small, name), "{name}");
+        }
+    }
+
+    #[test]
+    fn estimate_line_names_every_term() {
+        let sizing = by_hand(30);
+        let line = sizing.estimate_line();
+
+        let mut rest = line
+            .strip_prefix("Estimated resident memory: ")
+            .expect("the line starts with the label");
+        for (name, _) in sizing.resident_terms() {
+            let at = rest.find(&format!("{name} ")).expect(name);
+            rest = &rest[at + name.len()..];
+        }
+        assert_eq!(line.matches(" MiB").count(), 15);
+        assert!(line.ends_with(')'));
     }
 }
