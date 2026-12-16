@@ -3,6 +3,7 @@
 mod common;
 mod helpers;
 mod orchestration;
+mod sizing;
 mod solve;
 
 #[cfg(test)]
@@ -26,3 +27,4 @@ mod price_contract_tests;
 mod synthetic_smoke_tests;
 
 pub use orchestration::{run_simulation, run_simulation_with_max_swallowing};
+pub use sizing::Sizing;

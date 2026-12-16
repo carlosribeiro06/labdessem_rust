@@ -26,6 +26,7 @@ pub use results::{
     LineFlowResult, MaxSwallowingDiagnostic, MaxSwallowingOutcome, NetworkInfeasibilityRecord,
     OperationalLimitInfeasibilityRecord, PhaseTimes,
 };
+pub use stages::Sizing;
 pub use workflow::{ExecutionOption, IterationStage};
 
 use std::num::NonZeroU32;
