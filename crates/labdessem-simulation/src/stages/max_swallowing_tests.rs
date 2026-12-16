@@ -15,17 +15,24 @@ use labdessem_core::system::{
     Branch, Bus, OperationalLimit, OperationalLimitTarget, OperationalLimitVariable, StudyHorizon,
     Submarket, System,
 };
-use labdessem_model::SolveMode;
+use labdessem_model::indexing::Indexing;
+use labdessem_model::{Model, ModelError, RowLayout, SolveMode};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
-use labdessem_solver::{HighsSolver, SolverError, SolverInterface};
+use labdessem_solver::{
+    HighsProfile, HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
+};
 
 use crate::error::SimulationError;
 use crate::max_swallowing::{MaxSwallowingState, MaxSwallowingTraceEntry};
 use crate::results::IterationReport;
 use crate::workflow::{ExecutionOption, IterationStage};
 
+use super::helpers::add_flow_cuts;
 use super::orchestration::run_simulation_with_state;
-use super::solve::{StageSolution, solve_stage, solve_stage_without_network};
+use super::solve::{
+    RowPatchBuffers, StageSolution, patch_max_swallowing_rows, run_lp_cut_loop, solve_stage,
+    solve_stage_without_network,
+};
 
 /// Thermal limit of the single line of [`max_swallowing_network_fixture`].
 #[derive(Debug, Clone, Copy)]
@@ -814,4 +821,245 @@ fn disabled_max_swallowing_infeasibility_is_unchanged() {
             zero.result
         );
     }
+}
+
+fn threads_1_solver() -> HighsSolver {
+    let mut solver = HighsSolver::new().expect("HiGHS instance");
+    solver.apply_profile(&HighsProfile {
+        threads: 1,
+        ..HighsProfile::default()
+    });
+    solver
+}
+
+/// The LP model of `system` with a max swallowing row per (plant, period) built from `bounds`.
+fn max_swallowing_model(system: &System, bounds: &MaxSwallowingBounds) -> Model {
+    let mut model = Model::from_system(system, SolveMode::LinearProgramming);
+    model
+        .constraints
+        .extend_with_max_swallowing(system, &Indexing::from_system(system), bounds)
+        .expect("the bounds cover every max swallowing row");
+    model
+}
+
+fn load(model: &Model, solver: &mut HighsSolver) {
+    let template = model_to_lp_template(model).expect("the model converts");
+    solver.load_model(template).expect("the model loads");
+}
+
+fn solve_loaded(solver: &mut HighsSolver) -> LpSolution {
+    solver
+        .solve(None)
+        .expect("the model is feasible")
+        .to_owned()
+}
+
+fn max_swallowing_rhs_bits(model: &Model) -> Vec<u64> {
+    model
+        .constraints
+        .max_swallowing()
+        .iter()
+        .map(|row| row.rhs.to_bits())
+        .collect()
+}
+
+#[test]
+fn max_swallowing_patch_matches_rebuilt_model() {
+    let system = max_swallowing_network_fixture(LineLimit::NonBinding);
+    let bounds_a = MaxSwallowingState::new(&system)
+        .expect("fixture has full Hef.m")
+        .bounds()
+        .clone();
+    let mut bounds_b = MaxSwallowingBounds::default();
+    for plant in 0..system.hydro_plants.len() {
+        for period in 0..system.horizon.periods {
+            let bound = bounds_a
+                .get(plant, period)
+                .expect("the state holds every bound");
+            bounds_b.set(plant, period, 0.25 * bound);
+        }
+    }
+
+    let mut patched = max_swallowing_model(&system, &bounds_a);
+    let rows = RowLayout::from_constraints(&patched.constraints, system.horizon.periods)
+        .expect("the model has a valid row layout");
+    let mut patched_solver = threads_1_solver();
+    load(&patched, &mut patched_solver);
+    let rhs_a = max_swallowing_rhs_bits(&patched);
+    patch_max_swallowing_rows(
+        &system,
+        &mut patched,
+        &rows,
+        &bounds_b,
+        &mut patched_solver,
+        &mut RowPatchBuffers::default(),
+    )
+    .expect("every bound is present");
+    let patched_solution = solve_loaded(&mut patched_solver);
+
+    let rebuilt = max_swallowing_model(&system, &bounds_b);
+    let mut rebuilt_solver = threads_1_solver();
+    load(&rebuilt, &mut rebuilt_solver);
+    let rebuilt_solution = solve_loaded(&mut rebuilt_solver);
+
+    let original = max_swallowing_model(&system, &bounds_a);
+    let mut original_solver = threads_1_solver();
+    load(&original, &mut original_solver);
+    let original_solution = solve_loaded(&mut original_solver);
+
+    let rhs_b = max_swallowing_rhs_bits(&rebuilt);
+    assert_ne!(
+        rhs_a, rhs_b,
+        "fixture became vacuous: the bounds did not change"
+    );
+    assert!(
+        original_solution.objective.to_bits() != rebuilt_solution.objective.to_bits(),
+        "fixture became vacuous: the new bounds do not move the objective"
+    );
+    assert_eq!(max_swallowing_rhs_bits(&patched), rhs_b);
+    let bits = |values: &[f64]| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        patched_solution.objective.to_bits(),
+        rebuilt_solution.objective.to_bits()
+    );
+    assert_eq!(
+        bits(&patched_solution.primal),
+        bits(&rebuilt_solution.primal)
+    );
+    assert_eq!(bits(&patched_solution.dual), bits(&rebuilt_solution.dual));
+}
+
+#[test]
+fn max_swallowing_patch_reports_missing_bound() {
+    let system = max_swallowing_network_fixture(LineLimit::NonBinding);
+    let bounds = MaxSwallowingState::new(&system)
+        .expect("fixture has full Hef.m")
+        .bounds()
+        .clone();
+    let mut model = max_swallowing_model(&system, &bounds);
+    let rows = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
+        .expect("the model has a valid row layout");
+    let mut solver = threads_1_solver();
+    load(&model, &mut solver);
+    let mut incomplete = MaxSwallowingBounds::default();
+    incomplete.set(0, 0, 1.0);
+
+    let error = patch_max_swallowing_rows(
+        &system,
+        &mut model,
+        &rows,
+        &incomplete,
+        &mut solver,
+        &mut RowPatchBuffers::default(),
+    )
+    .expect_err("the bound of period 1 is missing");
+
+    assert!(
+        matches!(
+            &error,
+            SimulationError::Model(ModelError::MissingMaxSwallowingBound { plant, period: 1 })
+                if plant == "UHE-ENG"
+        ),
+        "unexpected error {error:?}"
+    );
+}
+
+/// The LP cut loop of `system` with max swallowing on, on a fresh solver and a fresh state: the
+/// report of each iteration, the cuts and the state, whose trace holds the bounds of each solve.
+fn run_cut_loop_with_max_swallowing(
+    system: &System,
+) -> (
+    Vec<IterationReport>,
+    BTreeSet<FlowCutKey>,
+    MaxSwallowingState,
+) {
+    let dc_network = DcNetworkModel::from_system(system).expect("fixture network is valid");
+    let mut flow_buffers = FlowBuffers::new(system, &dc_network);
+    let mut state = MaxSwallowingState::new(system).expect("fixture has full Hef.m");
+    let mut cuts = BTreeSet::new();
+    let mut steps = Vec::new();
+    run_lp_cut_loop(
+        system,
+        &dc_network,
+        &mut cuts,
+        Some(&mut state),
+        &mut steps,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut flow_buffers,
+        &mut threads_1_solver(),
+    )
+    .expect("the LP cut loop solves");
+    (steps, cuts, state)
+}
+
+/// Objective of the LP stage over `cuts` with max swallowing rows built from `bounds`, loaded and
+/// solved cold on a fresh solver.
+fn cold_objective_with_max_swallowing(
+    system: &System,
+    cuts: &BTreeSet<FlowCutKey>,
+    bounds: &MaxSwallowingBounds,
+) -> f64 {
+    let dc_network = DcNetworkModel::from_system(system).expect("fixture network is valid");
+    let mut model = max_swallowing_model(system, bounds);
+    add_flow_cuts(&mut model, system, cuts, &dc_network, false);
+    let mut solver = threads_1_solver();
+    load(&model, &mut solver);
+    solve_loaded(&mut solver).objective
+}
+
+#[test]
+fn incremental_cut_loop_with_max_swallowing_is_reproducible() {
+    let system = max_swallowing_network_fixture(LineLimit::Binding);
+
+    let (first_steps, first_cuts, _) = run_cut_loop_with_max_swallowing(&system);
+    let (second_steps, second_cuts, _) = run_cut_loop_with_max_swallowing(&system);
+
+    assert!(
+        first_steps.len() > 1,
+        "fixture became vacuous: the loop ran {} iteration, so nothing was patched",
+        first_steps.len()
+    );
+    let objective_bits = |steps: &[IterationReport]| -> Vec<u64> {
+        steps
+            .iter()
+            .map(|step| step.objective_value.to_bits())
+            .collect()
+    };
+    assert_eq!(objective_bits(&first_steps), objective_bits(&second_steps));
+    assert_eq!(first_cuts, second_cuts);
+}
+
+#[test]
+fn incremental_cut_loop_with_max_swallowing_matches_cold_objective() {
+    let mut system = max_swallowing_network_fixture(LineLimit::Binding);
+    // Between the max swallowing of the first LP (74.4 hm3) and that of the second (below 73.5):
+    // the first LP breaks the line limit, and in the second the bound is what limits the hydro.
+    system.branches[0].thermal_limit_mw = 73.9;
+
+    let (steps, cuts, state) = run_cut_loop_with_max_swallowing(&system);
+
+    let trace = state.trace();
+    assert!(
+        steps.len() > 1,
+        "fixture became vacuous: the loop ran {} iteration, so nothing was patched",
+        steps.len()
+    );
+    let (first, last) = (&trace[0], &trace[trace.len() - 1]);
+    let cold = cold_objective_with_max_swallowing(&system, &cuts, &last.used);
+    let stale = cold_objective_with_max_swallowing(&system, &cuts, &first.used);
+    assert!(
+        (stale - cold).abs() > 1e-6 * cold.abs(),
+        "fixture became vacuous: the last LP does not depend on its bounds ({stale} vs {cold})"
+    );
+    let incremental = steps[steps.len() - 1].objective_value;
+    assert!(
+        (incremental - cold).abs() <= 1e-9 * cold.abs(),
+        "incremental objective {incremental} vs cold {cold}"
+    );
 }

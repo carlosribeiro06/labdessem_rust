@@ -8,7 +8,9 @@ use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::system::System;
 use labdessem_model::constraints::ConstraintSet;
 use labdessem_model::indexing::Indexing;
-use labdessem_model::{ColumnLayout, Model, RowLayout, RowRef, SolveMode, VarFamily, names};
+use labdessem_model::{
+    ColumnLayout, Model, ModelError, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, names,
+};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, detect_flow_violations};
 use labdessem_solver::conversion::rows_to_row_batch;
 use labdessem_solver::{
@@ -64,12 +66,15 @@ impl From<SolvedStage> for StageSolution {
 }
 
 /// What the LP cut loop passes to a solve that appends the rows of new cuts instead of loading
-/// the model again: the non-relaxed model the solver holds, which has none of the rows of
-/// `new_keys`, and the batch buffer the rows are converted into.
+/// the model again: the non-relaxed model the solver holds with its row layout, which has none of
+/// the rows of `new_keys`, the batch buffer the rows are converted into and the buffers of the
+/// max swallowing patch.
 struct Warm<'a> {
     model: Model,
+    rows: RowLayout,
     new_keys: &'a [FlowCutKey],
     batch: &'a mut RowBatch,
+    patch: &'a mut RowPatchBuffers,
 }
 
 /// Commitment of a MILP solution, to be fixed in the LP-FIXED models solved after it: the columns
@@ -163,6 +168,61 @@ pub(crate) fn solve_model_direct(
     let solution = solved.map(|view| view.to_owned());
     times.extraction += started_at.elapsed();
     solution
+}
+
+/// Indices and bounds of one row patch. The vectors only grow and are reused by `clear()`.
+#[derive(Default)]
+pub(super) struct RowPatchBuffers {
+    indices: Vec<usize>,
+    lower: Vec<f64>,
+    upper: Vec<f64>,
+}
+
+/// Sets the right-hand side of every max swallowing row of `model`, and of the model `solver`
+/// holds, to the bound in `bounds`. The one writer of those right-hand sides once the model is
+/// built (R40): the rows are `<=` rows, so the solver gets `(-inf, rhs)`. `rows` is the layout of
+/// `model`.
+///
+/// # Errors
+///
+/// `ModelError::MissingMaxSwallowingBound` when `bounds` has no value for a row.
+pub(super) fn patch_max_swallowing_rows(
+    system: &System,
+    model: &mut Model,
+    rows: &RowLayout,
+    bounds: &MaxSwallowingBounds,
+    solver: &mut HighsSolver,
+    buffers: &mut RowPatchBuffers,
+) -> Result<(), SimulationError> {
+    buffers.indices.clear();
+    buffers.lower.clear();
+    buffers.upper.clear();
+    let range = rows.range(RowFamily::MaxSwallowing);
+    let first_row = range.start;
+    for (offset, constraint) in model.constraints.linear_constraints[range]
+        .iter_mut()
+        .enumerate()
+    {
+        let RowRef::MaxSwallowing { plant, period } = constraint.row else {
+            return Err(SimulationError::IterativeProcess(format!(
+                "row {} is in the max swallowing range of the row layout and is not a max swallowing row",
+                first_row + offset
+            )));
+        };
+        let Some(rhs) = bounds.get(plant as usize, period as usize) else {
+            return Err(ModelError::MissingMaxSwallowingBound {
+                plant: system.hydro_plants[plant as usize].name.clone(),
+                period: period as usize,
+            }
+            .into());
+        };
+        constraint.rhs = rhs;
+        buffers.indices.push(first_row + offset);
+        buffers.lower.push(f64::NEG_INFINITY);
+        buffers.upper.push(rhs);
+    }
+    solver.set_row_bounds(&buffers.indices, &buffers.lower, &buffers.upper);
+    Ok(())
 }
 
 fn empty_row_batch() -> RowBatch {
@@ -293,10 +353,10 @@ fn diagnose_max_swallowing_infeasibility(
 
 /// Run LP cut loop until no violations or stalled.
 ///
-/// With max swallowing off, each iteration after the first appends the rows of the cuts the
-/// previous one found to the model the solver holds and solves from the basis it kept. The first
-/// iteration, every iteration with max swallowing on and every iteration after a solve that used
-/// slacks load the model again and solve cold.
+/// Each iteration after the first appends the rows of the cuts the previous one found to the model
+/// the solver holds and solves from the basis it kept; with max swallowing on, it first patches
+/// the max swallowing rows to the bounds the previous solve left in the state. The first iteration
+/// and every iteration after a solve that used slacks load the model again and solve cold.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_lp_cut_loop(
     system: &System,
@@ -310,18 +370,22 @@ pub(crate) fn run_lp_cut_loop(
     solver: &mut HighsSolver,
 ) -> Result<(), SimulationError> {
     let mut iteration = 1usize;
-    let mut resident: Option<Model> = None;
+    let mut resident: Option<(Model, RowLayout)> = None;
     let mut new_keys = Vec::new();
     let mut batch = empty_row_batch();
+    let mut patch = RowPatchBuffers::default();
     loop {
-        let warm = resident.take().map(|model| Warm {
+        let warm = resident.take().map(|(model, rows)| Warm {
             model,
+            rows,
             new_keys: &new_keys,
             batch: &mut batch,
+            patch: &mut patch,
         });
         let SolvedStage {
             violations,
             used_slacks,
+            rows,
             model,
             ..
         } = solve_stage_in(
@@ -340,7 +404,7 @@ pub(crate) fn run_lp_cut_loop(
             solver,
             warm,
         )?;
-        resident = (!used_slacks && max_swallowing.is_none()).then_some(model);
+        resident = (!used_slacks).then_some((model, rows));
 
         if violations.is_empty() {
             return Ok(());
@@ -400,9 +464,10 @@ pub(crate) fn solve_stage(
 
 /// `solve_stage`, which loads the model it builds and solves it cold, or, given `warm`, appends the
 /// rows of `warm.new_keys` to `warm.model` and solves from the basis the solver kept. `warm` is
-/// for a stage without `fixes` and without max swallowing, whose `accumulated_cuts` are the cuts
-/// of `warm.model` and `warm.new_keys`. A warm solve that is infeasible or unbounded goes on to the
-/// relaxed model, loaded and solved cold, as a cold one does.
+/// for a stage without `fixes`, whose `accumulated_cuts` are the cuts of `warm.model` and
+/// `warm.new_keys`. With max swallowing, the max swallowing rows of `warm.model` are patched to
+/// its current bounds first. A warm solve that is infeasible or unbounded goes on to the relaxed
+/// model, loaded and solved cold, as a cold one does.
 #[allow(clippy::too_many_arguments)]
 fn solve_stage_in(
     system: &System,
@@ -421,8 +486,8 @@ fn solve_stage_in(
     warm: Option<Warm<'_>>,
 ) -> Result<SolvedStage, SimulationError> {
     debug_assert!(
-        warm.is_none() || (fixes.is_none() && max_swallowing.is_none()),
-        "a warm solve has neither commitment fixes nor max swallowing"
+        warm.is_none() || fixes.is_none(),
+        "a warm solve has no commitment fixes"
     );
     let stage_started_at = Instant::now();
     let mut times = PhaseTimes::default();
@@ -445,9 +510,21 @@ fn solve_stage_in(
     let (model, appended) = match warm {
         Some(Warm {
             mut model,
+            rows,
             new_keys,
             batch,
+            patch,
         }) => {
+            if let Some(state) = max_swallowing.as_deref() {
+                patch_max_swallowing_rows(
+                    system,
+                    &mut model,
+                    &rows,
+                    state.bounds(),
+                    solver,
+                    patch,
+                )?;
+            }
             let first_row = model.constraints.linear_constraints.len();
             add_flow_cuts(&mut model, system, new_keys, dc_network, false);
             (model, Some((first_row, batch)))
@@ -754,9 +831,10 @@ pub(crate) fn solve_stage_without_network(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{
-        CommitmentFixes, StageSolution, Warm, add_flow_cuts, add_operational_limit_slacks,
-        diagnose_max_swallowing_infeasibility, empty_row_batch, extend_cut_set, run_lp_cut_loop,
-        solve_model_direct, solve_stage, solve_stage_in, solve_stage_without_network, stage_model,
+        CommitmentFixes, RowPatchBuffers, StageSolution, Warm, add_flow_cuts,
+        add_operational_limit_slacks, diagnose_max_swallowing_infeasibility, empty_row_batch,
+        extend_cut_set, run_lp_cut_loop, solve_model_direct, solve_stage, solve_stage_in,
+        solve_stage_without_network, stage_model,
     };
     use crate::error::SimulationError;
     use crate::results::{IterationReport, OperationalLimitInfeasibilityRecord, PhaseTimes};
@@ -1722,8 +1800,10 @@ mod tests {
             2,
             Some(Warm {
                 model: first.model,
+                rows: first.rows,
                 new_keys: &new_keys,
                 batch: &mut batch,
+                patch: &mut RowPatchBuffers::default(),
             }),
         );
 
@@ -1790,8 +1870,10 @@ mod tests {
             &mut solver,
             Some(Warm {
                 model: first.model,
+                rows: first.rows,
                 new_keys: &new_keys,
                 batch: &mut empty_row_batch(),
+                patch: &mut RowPatchBuffers::default(),
             }),
         )
         .expect("the slack re-solve makes the stage feasible");

@@ -1642,10 +1642,10 @@ step/00/LP#01/cols	text	2453
 step/00/LP#01/objective	f64	0x413e33e4f5cb3620	1979364.9601320103
 step/00/LP#01/rows	text	2613
 step/01/LP#02/cols	text	2453
-step/01/LP#02/objective	f64	0x415746757b1060f5	6101461.922874679
+step/01/LP#02/objective	f64	0x415746757b1060f1	6101461.922874675
 step/01/LP#02/rows	text	3235
 step/02/LP#03/cols	text	2453
-step/02/LP#03/objective	f64	0x4157b1885712a82d	6211105.360513729
+step/02/LP#03/objective	f64	0x4157b1885712a829	6211105.360513725
 step/02/LP#03/rows	text	3263
 step/03/MILP#01/cols	text	2885
 step/03/MILP#01/objective	f64	0x41c670746055efae	752937152.671377
