@@ -1,12 +1,13 @@
-//! Allocation pins for `HighsSolver::load_model` and `add_rows` (ADR-007, `testing.md` section 3).
+//! Allocation pins for the resident `HighsSolver` (ADR-007, `testing.md` section 3).
 //!
 //! After one warm-up load, loading a template of the same size must not allocate: the template is
 //! consumed by value and the row-wise copy reuses its grow-only buffers. A `clone`, a `collect` or a
 //! fresh `Vec` inside `load_model` makes this binary exit non-zero with the block count.
 //!
-//! The first `add_rows` after each later load must not allocate either: the declared row bounds
-//! live in grow-only buffers of the solver, not in the exact-capacity `Vec`s of the consumed
-//! template (ticket-055a).
+//! The binary pins to zero, after warm-up, the whole solve loop of the resident backend: load,
+//! column and row patches, `add_rows`, solve and the read of the solution. A failure names the step.
+//! Allocations made by `HiGHS` in C++ are outside the count: `dhat` only sees the Rust global
+//! allocator.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -18,6 +19,8 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 const NUM_ROWS: usize = 200;
 const NUM_COLS: usize = 150;
 const BATCH_ROWS: usize = 20;
+const COL_PATCH: [usize; 3] = [0, 1, 2];
+const ROW_PATCH: [usize; 3] = [0, 1, 2];
 
 fn index(value: usize) -> i32 {
     i32::try_from(value).expect("fixture index fits i32")
@@ -110,25 +113,51 @@ fn load_model_no_alloc() {
     println!("load_model_no_alloc: {total} blocks over 2 loads");
 }
 
-fn add_rows_after_load_no_alloc() {
+fn solve_and_read(solver: &mut HighsSolver) {
+    let view = solver.solve(None).expect("fixture solve");
+    std::hint::black_box(view.objective);
+    std::hint::black_box(view.primal);
+    std::hint::black_box(view.dual);
+}
+
+/// One round of the solve loop; returns the blocks each step allocated.
+fn solve_round(
+    solver: &mut HighsSolver,
+    template: LpTemplate,
+    batch: &RowBatch,
+) -> [(&'static str, u64); 6] {
+    let load = blocks_during(|| solver.load_model(template).expect("fixture load"));
+    let col_bounds = blocks_during(|| solver.set_col_bounds(&COL_PATCH, &[0.0; 3], &[1.0; 3]));
+    let row_bounds = blocks_during(|| {
+        solver.set_row_bounds(&ROW_PATCH, &[f64::NEG_INFINITY; 3], &[60.0; 3]);
+    });
+    let first_solve = blocks_during(|| solve_and_read(solver));
+    let add_rows = blocks_during(|| solver.add_rows(batch).expect("fixture add_rows"));
+    let second_solve = blocks_during(|| solve_and_read(solver));
+    [
+        ("load_model", load),
+        ("set_col_bounds", col_bounds),
+        ("set_row_bounds", row_bounds),
+        ("solve", first_solve),
+        ("add_rows", add_rows),
+        ("solve after add_rows", second_solve),
+    ]
+}
+
+fn solve_loop_no_alloc() {
     let mut solver = HighsSolver::new().expect("solver creation");
     let [warm_up, second, third] = [0, 1, 2].map(template);
     let batch = row_batch();
 
-    solver.load_model(warm_up).expect("warm-up load");
-    solver.add_rows(&batch).expect("warm-up add_rows");
+    solve_round(&mut solver, warm_up, &batch);
     let mut total = 0;
     for template in [second, third] {
-        solver.load_model(template).expect("load before add_rows");
-        let blocks = blocks_during(|| solver.add_rows(&batch).expect("measured add_rows"));
-        dhat::assert_eq!(
-            blocks,
-            0,
-            "add_rows after load_model allocated {blocks} blocks after warm-up"
-        );
-        total += blocks;
+        for (step, blocks) in solve_round(&mut solver, template, &batch) {
+            dhat::assert_eq!(blocks, 0, "{step} allocated {blocks} blocks after warm-up");
+            total += blocks;
+        }
     }
-    println!("add_rows_after_load_no_alloc: {total} blocks over 2 loads");
+    println!("solve_loop_no_alloc: {total} blocks over 2 rounds");
 }
 
 fn main() {
@@ -141,5 +170,5 @@ fn main() {
         .build();
     canary_counts_one_allocation();
     load_model_no_alloc();
-    add_rows_after_load_no_alloc();
+    solve_loop_no_alloc();
 }

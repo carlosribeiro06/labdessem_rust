@@ -51,10 +51,30 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `compute_cmb_cmo_data` no longer builds an `Indexing`: the 11-block drop is that call, which
 /// allocates 11 blocks on this case (measured on its own).
 ///
-/// The ceiling is not zero because the simulation builds a `Model` and a template per stage and per
-/// iteration of the cuts loop, and the model builders and the network flow code allocate while doing
-/// so (ADR-007). The labdessem kernels are pinned to zero elsewhere (ticket-025, ticket-037); this
-/// ceiling catches a regression anywhere else in the run.
+/// The ceiling is not zero because the simulation builds a `Model`, an `LpTemplate` and a `RowLayout`
+/// per stage, and the cut loop builds the violation vectors and the row batch of each iteration
+/// (ADR-007). The dhat profile of this run, read by ticket-056, puts 7632 of the 10740 blocks on five
+/// sites (a block counts the allocation and the reallocations of a grown `Vec`):
+/// - 2790: the `Vec<NetworkTerm>` that `build_flow_cut_terms` grows by `push` for each cut
+///   (`flow_cut.rs:44`);
+/// - 2160: the `String` of the from and to bus names of each branch and period in
+///   `compute_line_flows` (`computation.rs:29`);
+/// - 1080: the `branch.name.clone()` of each branch and period in `compute_line_flows`
+///   (`computation.rs:38`);
+/// - 1026: the `terms.clone()` of the upper row of each cut in `add_flow_cuts` (`helpers.rs:144`);
+/// - 576: the `Vec<LinearTerm>` that `build_hydro_balance_constraints` grows by `push` for each plant
+///   and period (`hydro.rs:38`).
+///
+/// The solve loop of the backend (`load_model`, the patches, `add_rows`, `solve` and the read of the
+/// solution) is pinned to zero by `solve_loop_no_alloc` in `labdessem-solver/tests/no_alloc.rs`, so
+/// none of these sites is in the backend. One finding of ticket-055a stays inside the 10740: the only
+/// `load_model` of this case that is followed by `add_rows` is the one of LP #01, on a fresh solver
+/// that adopts the `Vec` of declared row bounds of the template, so its first `add_rows` still
+/// allocates 2 blocks; the later loads no longer reallocate. Those 2 blocks go away with the `Sizing`
+/// of tickets 057 and 059.
+///
+/// The labdessem kernels are pinned to zero elsewhere (ticket-025, ticket-037); this ceiling catches
+/// a regression anywhere else in the run.
 ///
 /// Ratchet: a ticket that changes the count updates this constant in the same commit, to the value
 /// the failing check prints (`lower ALLOC_BLOCK_CEILING to <n>` when the count drops, the count and
@@ -65,7 +85,8 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `threads = 1`, and the test profile (`cargo test`, with `debug_assertions`): the ratchet is off
 /// in other profiles, and the constant must not be set from one.
 ///
-/// Review trigger: ticket-056 replaces this ceiling with zero once the backend keeps a resident model.
+/// Review trigger: when the buffers of the cut loop are preallocated by the `Sizing`, ticket-059
+/// reviews which allocations per iteration remain.
 const ALLOC_BLOCK_CEILING: u64 = 10_740;
 
 const SEED: u64 = 19;
