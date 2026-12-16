@@ -58,13 +58,35 @@ pub struct FlowCutInput<K> {
 impl<K> FlowCutInput<K> {
     #[must_use]
     pub fn new(flow_conversion: f64) -> Self {
+        Self::with_capacity(flow_conversion, 0, 0, 0, 0)
+    }
+
+    /// An input whose four entry vectors hold `thermal`, `hydro`, `renewable` and `pumping`
+    /// entries without growing.
+    #[must_use]
+    pub fn with_capacity(
+        flow_conversion: f64,
+        thermal: usize,
+        hydro: usize,
+        renewable: usize,
+        pumping: usize,
+    ) -> Self {
         Self {
-            thermal_entries: Vec::new(),
-            hydro_entries: Vec::new(),
-            renewable_entries: Vec::new(),
-            pumping_entries: Vec::new(),
+            thermal_entries: Vec::with_capacity(thermal),
+            hydro_entries: Vec::with_capacity(hydro),
+            renewable_entries: Vec::with_capacity(renewable),
+            pumping_entries: Vec::with_capacity(pumping),
             flow_conversion,
         }
+    }
+
+    /// The number of entries of the four kinds, the most terms a cut over this input can have.
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.thermal_entries.len()
+            + self.hydro_entries.len()
+            + self.renewable_entries.len()
+            + self.pumping_entries.len()
     }
 
     pub fn add_thermal(&mut self, entry: GeneratorEntry<K>) {
@@ -116,5 +138,26 @@ mod tests {
         assert_eq!(input.renewable_entries.len(), 1);
         assert_eq!(input.pumping_entries.len(), 1);
         assert!((input.flow_conversion - 0.0036).abs() < 1e-9);
+    }
+
+    #[test]
+    fn with_capacity_reserves_each_vector_and_entry_count_sums_the_lengths() {
+        let mut input = FlowCutInput::with_capacity(0.0036, 2, 3, 5, 7);
+
+        assert_eq!(input.entry_count(), 0);
+        assert_eq!(input.thermal_entries.capacity(), 2);
+        assert_eq!(input.hydro_entries.capacity(), 3);
+        assert_eq!(input.renewable_entries.capacity(), 5);
+        assert_eq!(input.pumping_entries.capacity(), 7);
+
+        input.add_thermal(GeneratorEntry::new(BusId(1), "th_1"));
+        input.add_hydro(GeneratorEntry::new(BusId(2), "hy_1"));
+        input.add_hydro(GeneratorEntry::new(BusId(2), "hy_2"));
+        input.add_pumping(PumpingEntry::new(BusId(4), "pump_1", 1.0));
+        assert_eq!(input.entry_count(), 4);
+        assert_eq!(input.thermal_entries.capacity(), 2);
+        assert_eq!(input.hydro_entries.capacity(), 3);
+        assert_eq!(input.renewable_entries.capacity(), 5);
+        assert_eq!(input.pumping_entries.capacity(), 7);
     }
 }

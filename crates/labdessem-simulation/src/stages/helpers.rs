@@ -39,7 +39,13 @@ fn flow_cut_input(model: &Model, system: &System, period: usize) -> FlowCutInput
     let horizon = system.horizon.periods;
     let flow_conversion = system.horizon.period_duration_hours * 0.0036;
 
-    let mut input = FlowCutInput::new(flow_conversion);
+    let mut input = FlowCutInput::with_capacity(
+        flow_conversion,
+        model.indexing.thermal_unit_entries.len(),
+        model.indexing.hydro_unit_entries.len(),
+        model.indexing.renewable_plant_entries.len(),
+        model.indexing.pumping_plant_entries.len(),
+    );
 
     for (entry_idx, entry) in model.indexing.thermal_unit_entries.iter().enumerate() {
         let plant = &system.thermal_plants[entry.plant_idx];
@@ -70,21 +76,6 @@ fn flow_cut_input(model: &Model, system: &System, period: usize) -> FlowCutInput
     }
 
     input
-}
-
-/// Build flow cut terms of `branch_idx` over the `input` of the cut's period.
-pub(crate) fn flow_terms_for_cut(
-    dc_network: &DcNetworkModel,
-    branch_idx: usize,
-    input: &FlowCutInput<VarRef>,
-) -> Vec<LinearTerm> {
-    build_flow_cut_terms(dc_network, branch_idx, input)
-        .into_iter()
-        .map(|term| LinearTerm {
-            var: term.key,
-            coefficient: term.coefficient,
-        })
-        .collect()
 }
 
 pub(crate) fn add_network_flow_slack_variable(model: &mut Model) -> VarRef {
@@ -134,15 +125,33 @@ pub(crate) fn add_flow_cuts<'a>(
     use_slack_variables: bool,
 ) {
     let mut period_inputs: Vec<Option<FlowCutInput<VarRef>>> = vec![None; system.horizon.periods];
+    let mut scratch = Vec::new();
 
     for cut_key in cut_keys {
         let branch = &system.branches[cut_key.branch_idx];
         let rhs_shift = constant_load_shift(system, dc_network, cut_key.branch_idx, cut_key.period);
         let input = period_inputs[cut_key.period]
             .get_or_insert_with(|| flow_cut_input(model, system, cut_key.period));
-        let terms = flow_terms_for_cut(dc_network, cut_key.branch_idx, input);
-        let mut upper_terms = terms.clone();
-        let mut lower_terms = terms;
+        if scratch.capacity() == 0 {
+            scratch.reserve_exact(input.entry_count());
+        }
+        debug_assert!(
+            input.entry_count() <= scratch.capacity(),
+            "every period has the same number of flow cut entries"
+        );
+        build_flow_cut_terms(dc_network, cut_key.branch_idx, input, &mut scratch);
+
+        let row_len = scratch.len() + usize::from(use_slack_variables);
+        let mut upper_terms = Vec::with_capacity(row_len);
+        let mut lower_terms = Vec::with_capacity(row_len);
+        for term in &scratch {
+            let injection = LinearTerm {
+                var: term.key,
+                coefficient: term.coefficient,
+            };
+            upper_terms.push(injection);
+            lower_terms.push(injection);
+        }
 
         if use_slack_variables {
             let upper_slack = add_network_flow_slack_variable(model);
@@ -563,7 +572,7 @@ mod tests {
     use super::{
         NETWORK_FLOW_SLACK_PENALTY_PER_MW, add_flow_cuts, add_network_flow_slack_variable,
         add_operational_limit_slacks, collect_operational_limit_infeasibilities,
-        compute_cmb_cmo_data, extend_cut_set, flow_cut_input, flow_cut_mapping, flow_terms_for_cut,
+        compute_cmb_cmo_data, extend_cut_set, flow_cut_input, flow_cut_mapping,
         summarize_added_flow_cut_lines,
     };
     use crate::error::SimulationError;
@@ -582,7 +591,7 @@ mod tests {
     use labdessem_core::test_support::minimal_system_with_hydro;
     use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
     use labdessem_io::read_study_from_path;
-    use labdessem_model::constraints::ConstraintSet;
+    use labdessem_model::constraints::{ConstraintSet, LinearTerm};
     use labdessem_model::lazy_names::{column_name, row_name};
     use labdessem_model::{
         BoundSide, ColumnLayout, Model, RowFamily, RowLayout, RowRef, SolveMode, VarFamily, VarRef,
@@ -596,6 +605,23 @@ mod tests {
         compute_cmb_per_bus, compute_cmo_from_cmb, extract_flow_duals,
     };
     use labdessem_solver::LpSolution;
+
+    /// The terms of the cut on `branch_idx` over `input`, as the rows of the model hold them.
+    fn flow_terms(
+        dc_network: &DcNetworkModel,
+        branch_idx: usize,
+        input: &FlowCutInput<VarRef>,
+    ) -> Vec<LinearTerm> {
+        let mut terms = Vec::new();
+        build_flow_cut_terms(dc_network, branch_idx, input, &mut terms);
+        terms
+            .iter()
+            .map(|term| LinearTerm {
+                var: term.key,
+                coefficient: term.coefficient,
+            })
+            .collect()
+    }
 
     fn case_24_barras() -> System {
         let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
@@ -1068,7 +1094,7 @@ mod tests {
             let branch = &system.branches[cut_key.branch_idx].name;
             let t = cut_key.period + 1;
             let input = flow_cut_input(&model, &system, cut_key.period);
-            let flow_terms = flow_terms_for_cut(&dc_network, cut_key.branch_idx, &input);
+            let flow_terms = flow_terms(&dc_network, cut_key.branch_idx, &input);
             for (row, kind, idx, coefficient) in [
                 (2 * cut_idx, "upper", 2 * cut_idx, -1.0_f64),
                 (2 * cut_idx + 1, "lower", 2 * cut_idx + 1, 1.0_f64),
@@ -1673,7 +1699,9 @@ mod tests {
                 plant.specific_consumption_mw_per_m3s,
             ));
         }
-        build_flow_cut_terms(dc_network, 0, &input)
+        let mut terms = Vec::new();
+        build_flow_cut_terms(dc_network, 0, &input, &mut terms);
+        terms
     }
 
     /// Checks the terms of the cut on branch 0 at each of `periods` against the by-name path and
@@ -1685,7 +1713,7 @@ mod tests {
         for &period in periods {
             let expected = flow_terms_by_name(&model, system, &dc_network, period);
             let input = flow_cut_input(&model, system, period);
-            let actual = flow_terms_for_cut(&dc_network, 0, &input);
+            let actual = flow_terms(&dc_network, 0, &input);
 
             assert_ne!(expected.len(), 0, "the cut must have generation terms");
             assert_eq!(actual.len(), expected.len());
@@ -1783,7 +1811,7 @@ mod tests {
 
         for (cut_idx, cut_key) in cut_keys.iter().enumerate() {
             let fresh = flow_cut_input(&model, &system, cut_key.period);
-            let expected = flow_terms_for_cut(&dc_network, cut_key.branch_idx, &fresh);
+            let expected = flow_terms(&dc_network, cut_key.branch_idx, &fresh);
             assert_ne!(expected.len(), 0, "the cut must have generation terms");
             for row in [2 * cut_idx, 2 * cut_idx + 1] {
                 let actual = &model.constraints.linear_constraints[start_row + row].terms;
@@ -1791,6 +1819,60 @@ mod tests {
                 for (got, want) in actual.iter().zip(&expected) {
                     assert_eq!(got.var, want.var);
                     assert_eq!(got.coefficient.to_bits(), want.coefficient.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flow_cut_rows_have_exact_capacity() {
+        let system = case_24_barras_with_renewable_and_pumping();
+        let dc_network = DcNetworkModel::from_system(&system).expect("24Barras network is valid");
+        let key = |branch_idx, period| FlowCutKey { branch_idx, period };
+        let cut_keys = BTreeSet::from([key(0, 2), key(0, 5), key(1, 0), key(1, 2), key(2, 5)]);
+
+        for use_slack_variables in [false, true] {
+            let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
+            let start_row = model.constraints.linear_constraints.len();
+
+            add_flow_cuts(
+                &mut model,
+                &system,
+                &cut_keys,
+                &dc_network,
+                use_slack_variables,
+            );
+
+            let cut_rows = &model.constraints.linear_constraints[start_row..];
+            assert_eq!(cut_rows.len(), 2 * cut_keys.len());
+            for (cut_idx, cut_key) in cut_keys.iter().enumerate() {
+                let input = flow_cut_input(&model, &system, cut_key.period);
+                let injection = flow_terms(&dc_network, cut_key.branch_idx, &input);
+                assert_ne!(injection.len(), 0, "the cut must have generation terms");
+                let sides = [(BoundSide::Upper, -1.0), (BoundSide::Lower, 1.0)];
+                for (side_idx, (side, slack_coefficient)) in sides.into_iter().enumerate() {
+                    let row = &cut_rows[2 * cut_idx + side_idx];
+                    assert_eq!(
+                        row.row,
+                        RowRef::FlowCut {
+                            branch: cut_key.branch_idx as u32,
+                            period: cut_key.period as u32,
+                            side,
+                        }
+                    );
+                    let mut expected = injection.clone();
+                    if use_slack_variables {
+                        expected.push(LinearTerm {
+                            var: VarRef::new(VarFamily::NetworkFlowSlack, 2 * cut_idx + side_idx),
+                            coefficient: slack_coefficient,
+                        });
+                    }
+                    assert_eq!(row.terms.capacity(), row.terms.len());
+                    assert_eq!(row.terms.len(), expected.len());
+                    for (got, want) in row.terms.iter().zip(&expected) {
+                        assert_eq!(got.var, want.var);
+                        assert_eq!(got.coefficient.to_bits(), want.coefficient.to_bits());
+                    }
                 }
             }
         }

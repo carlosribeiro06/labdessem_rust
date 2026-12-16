@@ -11,10 +11,21 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 11553, measured by ticket-058
-/// (10740 by ticket-053, 13731 by ticket-052, 13720 by ticket-051d, 28993 by ticket-051c, 29023 by
-/// ticket-051b, 86956 by ticket-049a, 97906 by ticket-047, 103166 by ticket-045, 103177 by
-/// ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Heap blocks the whole run allocates, exactly, with no slack: 9546, measured by ticket-059a
+/// (11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by ticket-051d, 28993 by
+/// ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by ticket-047, 103166 by
+/// ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Ticket-059a builds the terms of each flow cut into one scratch `Vec` per `add_flow_cuts` call and
+/// gives each of the two rows of a cut a `Vec<LinearTerm>` of its exact length, instead of growing a
+/// `Vec<NetworkTerm>` by `push` and cloning it, and it sizes the `FlowCutInput` of each period from
+/// the `Indexing`. Blocks of the three sites, before and after (dhat charges the growth of a `Vec` to
+/// the line that first allocated it, and the `Vec` that became the lower row came from the growing
+/// `Vec<NetworkTerm>`, so only the sum of the three compares): `build_flow_cut_terms` 2964 and 0;
+/// `add_flow_cuts` 1116 (the `terms.clone()` of the upper row) and 2237 (two rows for each of the
+/// 1116 cut keys the run builds, plus 5 scratch `Vec`, one per call with a cut);
+/// `FlowCutInput::add_*` 328 and 164 (the thermal and hydro vectors of the 82 period inputs). The
+/// sum goes from 4408 to 2401, the 2007-block drop of the run. The 6 blocks of the `period_inputs`
+/// vector of each call are untouched.
 /// Ticket-058 logs the estimated resident memory at the start of the run. Of the 813-block rise,
 /// 781 are `Sizing::from_system`, which builds the base `Model` and its `RowLayout` once more
 /// (measured on its own on this case, with the network on and max swallowing off), and 32 are
@@ -92,7 +103,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 ///
 /// Review trigger: when the buffers of the cut loop are preallocated by the `Sizing`, ticket-059
 /// reviews which allocations per iteration remain.
-const ALLOC_BLOCK_CEILING: u64 = 11_553;
+const ALLOC_BLOCK_CEILING: u64 = 9_546;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {
