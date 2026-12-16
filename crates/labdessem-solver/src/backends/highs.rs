@@ -641,10 +641,7 @@ impl SolverInterface for HighsSolver {
     fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
         rows.validate(self.num_cols)
             .map_err(SolverError::InvalidRowBatch)?;
-        if self.template_cache.is_none() {
-            return Err(no_model());
-        }
-        if self.model.is_none() {
+        if self.template_cache.is_none() || self.model.is_none() {
             return Err(no_model());
         }
         for (i, (bounds, (&lower, &upper))) in rows

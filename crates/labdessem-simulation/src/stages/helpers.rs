@@ -546,9 +546,7 @@ pub(crate) fn compute_cmb_cmo_data(
 
     let flow_duals = extract_flow_duals(&cmo_solution.dual, &mapping, base_constraint_count);
     let cmb_records = compute_cmb_per_bus(system, dc_network, &demand_duals, &flow_duals, &periods);
-    let cmo_values = compute_cmo_from_cmb(&cmb_records, system);
-
-    let cmo_values: HashMap<(SubmarketId, usize), f64> = cmo_values
+    let cmo_values: HashMap<(SubmarketId, usize), f64> = compute_cmo_from_cmb(&cmb_records, system)
         .into_iter()
         .map(|(key, val)| (key, val / system.horizon.period_duration_hours))
         .collect();
