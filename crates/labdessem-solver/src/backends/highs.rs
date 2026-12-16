@@ -130,6 +130,17 @@ fn no_model() -> SolverError {
     }
 }
 
+/// Puts `incoming` in `buffer` without shrinking it, and without allocating: copies when `buffer`
+/// already holds `incoming.len()`, else adopts `incoming`, whose capacity is larger
+fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
+    if buffer.capacity() >= incoming.len() {
+        buffer.clear();
+        buffer.extend_from_slice(&incoming);
+    } else {
+        *buffer = incoming;
+    }
+}
+
 /// `HiGHS` solver implementation via the `highs` crate.
 ///
 /// Maintains internal buffers for zero-copy solution access through `SolutionView`.
@@ -188,6 +199,11 @@ pub struct HighsSolver {
     /// outside the cache so its capacity survives loads)
     rows: RowStorage,
 
+    /// Declared row bounds of the loaded and appended rows, as the callers set them. Read only
+    /// while `template_cache` is `Some`; kept outside the cache so their capacity survives loads
+    declared_row_lower: Vec<f64>,
+    declared_row_upper: Vec<f64>,
+
     /// Buffers of the arrays handed to `HiGHS`
     staging: Staging,
 
@@ -216,12 +232,8 @@ pub struct HighsSolver {
     profile: HighsProfile,
 }
 
-/// What `solve`, `set_row_bounds` and `add_rows` need of the loaded model besides the instance.
+/// What `solve` needs of the loaded model besides the instance; `Some` marks a loaded model.
 struct LpTemplateCache {
-    /// Declared row bounds, as the callers set them
-    row_lower: Vec<f64>,
-    row_upper: Vec<f64>,
-
     /// `0.0 + c` of every column, the form `HiGHS` gets
     objective: Vec<f64>,
 
@@ -260,6 +272,8 @@ impl HighsSolver {
             num_rows: 0,
             template_cache: None,
             rows: RowStorage::default(),
+            declared_row_lower: Vec::new(),
+            declared_row_upper: Vec::new(),
             staging: Staging::default(),
             primal_buffer: Vec::new(),
             dual_buffer: Vec::new(),
@@ -372,9 +386,9 @@ impl HighsSolver {
 
         self.num_cols = num_cols;
         self.num_rows = num_rows;
+        refill_grow_only(&mut self.declared_row_lower, row_lower);
+        refill_grow_only(&mut self.declared_row_upper, row_upper);
         self.template_cache = Some(LpTemplateCache {
-            row_lower,
-            row_upper,
             objective,
             has_binary,
         });
@@ -428,7 +442,7 @@ impl HighsSolver {
         lower: &[f64],
         upper: &[f64],
     ) -> Result<(), SolverError> {
-        let (Some(model), Some(cache)) = (self.model.as_mut(), self.template_cache.as_mut()) else {
+        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
             return Ok(());
         };
         let staging = &mut self.staging;
@@ -446,8 +460,8 @@ impl HighsSolver {
         model.change_rows_bounds(&staging.set, &staging.row_lower, &staging.row_upper)?;
 
         for (i, &idx) in indices.iter().enumerate() {
-            cache.row_lower[idx] = lower[i];
-            cache.row_upper[idx] = upper[i];
+            self.declared_row_lower[idx] = lower[i];
+            self.declared_row_upper[idx] = upper[i];
         }
         self.bounds_dirty = true;
         Ok(())
@@ -491,7 +505,11 @@ impl HighsSolver {
                 error_code: None,
             })?;
         if self.bounds_dirty {
-            for (row, (&lower, &upper)) in cache.row_lower.iter().zip(&cache.row_upper).enumerate()
+            for (row, (&lower, &upper)) in self
+                .declared_row_lower
+                .iter()
+                .zip(&self.declared_row_upper)
+                .enumerate()
             {
                 classify_row(row, lower, upper)?;
             }
@@ -623,9 +641,9 @@ impl SolverInterface for HighsSolver {
     fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
         rows.validate(self.num_cols)
             .map_err(SolverError::InvalidRowBatch)?;
-        let Some(cache) = self.template_cache.as_ref() else {
+        if self.template_cache.is_none() {
             return Err(no_model());
-        };
+        }
         if self.model.is_none() {
             return Err(no_model());
         }
@@ -636,17 +654,15 @@ impl SolverInterface for HighsSolver {
             .enumerate()
         {
             term_range(bounds)?;
-            classify_row(cache.row_lower.len() + i, lower, upper)?;
+            classify_row(self.declared_row_lower.len() + i, lower, upper)?;
         }
 
         if let Err(error) = self.append_batch(rows) {
             self.template_cache = None;
             return Err(error);
         }
-        if let Some(cache) = self.template_cache.as_mut() {
-            cache.row_lower.extend_from_slice(&rows.row_lower);
-            cache.row_upper.extend_from_slice(&rows.row_upper);
-        }
+        self.declared_row_lower.extend_from_slice(&rows.row_lower);
+        self.declared_row_upper.extend_from_slice(&rows.row_upper);
         self.num_rows += rows.num_rows;
         self.dual_buffer.resize(self.num_rows, 0.0);
         Ok(())
@@ -1450,6 +1466,29 @@ mod tests {
             .load_model(base_lp())
             .expect("a valid template loads again");
         solver.solve(None).expect("and solves");
+    }
+
+    #[test]
+    fn declared_row_bounds_keep_capacity_across_loads() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        solver.add_rows(&base_batch()).expect("valid batch");
+        let kept = (
+            solver.declared_row_lower.capacity(),
+            solver.declared_row_upper.capacity(),
+        );
+
+        let mut broken = base_lp();
+        broken.col_lower[0] = f64::INFINITY;
+        solver
+            .load_model(broken)
+            .expect_err("HiGHS rejects a column whose lower bound is +inf");
+        solver.load_model(base_lp()).expect("valid template again");
+
+        assert!(solver.declared_row_lower.capacity() >= kept.0);
+        assert!(solver.declared_row_upper.capacity() >= kept.1);
+        assert_eq!(solver.declared_row_lower, [3.0, -INF, 3.0]);
+        assert_eq!(solver.declared_row_upper, [INF, 4.0, 3.0]);
     }
 
     #[test]
