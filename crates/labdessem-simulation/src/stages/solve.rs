@@ -30,6 +30,7 @@ use super::helpers::{
     add_flow_cuts, add_operational_limit_slacks, collect_network_infeasibilities,
     collect_operational_limit_infeasibilities, extend_cut_set,
 };
+use super::sizing::Sizing;
 
 /// What `solve_stage` and `solve_stage_without_network` return: the solution of the model they
 /// solved, the flow violations found on it (none without the network), whether the relaxed (slack)
@@ -170,12 +171,22 @@ pub(crate) fn solve_model_direct(
     solution
 }
 
-/// Indices and bounds of one row patch. The vectors only grow and are reused by `clear()`.
-#[derive(Default)]
+/// Indices and bounds of one row patch. The vectors are reserved by `with_capacity` and reused by
+/// `clear()`.
 pub(super) struct RowPatchBuffers {
     indices: Vec<usize>,
     lower: Vec<f64>,
     upper: Vec<f64>,
+}
+
+impl RowPatchBuffers {
+    pub(super) fn with_capacity(rows: usize) -> Self {
+        Self {
+            indices: Vec::with_capacity(rows),
+            lower: Vec::with_capacity(rows),
+            upper: Vec::with_capacity(rows),
+        }
+    }
 }
 
 /// Sets the right-hand side of every max swallowing row of `model`, and of the model `solver`
@@ -225,15 +236,29 @@ pub(super) fn patch_max_swallowing_rows(
     Ok(())
 }
 
-fn empty_row_batch() -> RowBatch {
+fn row_batch_with_capacity(rows: usize, nnz: usize) -> RowBatch {
     RowBatch {
         num_rows: 0,
-        row_starts: Vec::new(),
-        col_indices: Vec::new(),
-        values: Vec::new(),
-        row_lower: Vec::new(),
-        row_upper: Vec::new(),
+        row_starts: Vec::with_capacity(rows + 1),
+        col_indices: Vec::with_capacity(nnz),
+        values: Vec::with_capacity(nnz),
+        row_lower: Vec::with_capacity(rows),
+        row_upper: Vec::with_capacity(rows),
     }
+}
+
+/// Capacity of each vector of `batch` and `patch`, by name, for the checks of the cut loop.
+fn reused_capacities(batch: &RowBatch, patch: &RowPatchBuffers) -> [(&'static str, usize); 8] {
+    [
+        ("batch.row_starts", batch.row_starts.capacity()),
+        ("batch.col_indices", batch.col_indices.capacity()),
+        ("batch.values", batch.values.capacity()),
+        ("batch.row_lower", batch.row_lower.capacity()),
+        ("batch.row_upper", batch.row_upper.capacity()),
+        ("patch.indices", patch.indices.capacity()),
+        ("patch.lower", patch.lower.capacity()),
+        ("patch.upper", patch.upper.capacity()),
+    ]
 }
 
 /// Appends the rows `first_row..` of `model` to the model `solver` holds, which has the rows
@@ -357,6 +382,9 @@ fn diagnose_max_swallowing_infeasibility(
 /// the solver holds and solves from the basis it kept; with max swallowing on, it first patches
 /// the max swallowing rows to the bounds the previous solve left in the state. The first iteration
 /// and every iteration after a solve that used slacks load the model again and solve cold.
+///
+/// The key, row batch and patch buffers are reserved from `sizing` and never grow: a debug build
+/// panics when one does, which is a `Sizing` bug.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_lp_cut_loop(
     system: &System,
@@ -368,12 +396,15 @@ pub(crate) fn run_lp_cut_loop(
     operational_limit_infeasibilities: &mut Vec<OperationalLimitInfeasibilityRecord>,
     flow_buffers: &mut FlowBuffers,
     solver: &mut HighsSolver,
+    sizing: &Sizing,
 ) -> Result<(), SimulationError> {
     let mut iteration = 1usize;
     let mut resident: Option<(Model, RowLayout)> = None;
-    let mut new_keys = Vec::new();
-    let mut batch = empty_row_batch();
-    let mut patch = RowPatchBuffers::default();
+    let mut new_keys = Vec::with_capacity(sizing.flow_cut_keys_max());
+    let mut batch = row_batch_with_capacity(sizing.flow_cut_rows_max(), sizing.flow_cut_nnz_max());
+    let mut patch = RowPatchBuffers::with_capacity(sizing.max_swallowing_rows);
+    let new_keys_capacity = new_keys.capacity();
+    let reserved = reused_capacities(&batch, &patch);
     loop {
         let warm = resident.take().map(|(model, rows)| Warm {
             model,
@@ -404,6 +435,14 @@ pub(crate) fn run_lp_cut_loop(
             solver,
             warm,
         )?;
+        for ((name, capacity), (_, reserved_capacity)) in
+            reused_capacities(&batch, &patch).into_iter().zip(reserved)
+        {
+            debug_assert_eq!(
+                capacity, reserved_capacity,
+                "{name} grew in the cut loop: Sizing bug"
+            );
+        }
         resident = (!used_slacks).then_some((model, rows));
 
         if violations.is_empty() {
@@ -411,6 +450,11 @@ pub(crate) fn run_lp_cut_loop(
         }
 
         let new_cuts = extend_cut_set(accumulated_cuts, &violations, &mut new_keys);
+        debug_assert_eq!(
+            new_keys.capacity(),
+            new_keys_capacity,
+            "new_keys grew in the cut loop: Sizing bug"
+        );
         if new_cuts == 0 {
             if used_slacks {
                 return Ok(());
@@ -831,9 +875,9 @@ pub(crate) fn solve_stage_without_network(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{
-        CommitmentFixes, RowPatchBuffers, StageSolution, Warm, add_flow_cuts,
-        add_operational_limit_slacks, diagnose_max_swallowing_infeasibility, empty_row_batch,
-        extend_cut_set, run_lp_cut_loop, solve_model_direct, solve_stage, solve_stage_in,
+        CommitmentFixes, RowPatchBuffers, Sizing, StageSolution, Warm, add_flow_cuts,
+        add_operational_limit_slacks, diagnose_max_swallowing_infeasibility, extend_cut_set,
+        row_batch_with_capacity, run_lp_cut_loop, solve_model_direct, solve_stage, solve_stage_in,
         solve_stage_without_network, stage_model,
     };
     use crate::error::SimulationError;
@@ -1696,6 +1740,7 @@ mod tests {
             &mut Vec::new(),
             &mut flow_buffers,
             &mut threads_1_solver(),
+            &Sizing::from_system(system, true, false).expect("fixture sizes"),
         )
         .expect("the LP cut loop solves");
         (steps, cuts)
@@ -1769,7 +1814,7 @@ mod tests {
         let mut solver = threads_1_solver();
         let mut cuts = BTreeSet::new();
         let mut new_keys = Vec::new();
-        let mut batch = empty_row_batch();
+        let mut batch = row_batch_with_capacity(0, 0);
         let mut steps = Vec::new();
         let mut stage = |cuts: &BTreeSet<FlowCutKey>, iteration, warm| {
             solve_stage_in(
@@ -1803,7 +1848,7 @@ mod tests {
                 rows: first.rows,
                 new_keys: &new_keys,
                 batch: &mut batch,
-                patch: &mut RowPatchBuffers::default(),
+                patch: &mut RowPatchBuffers::with_capacity(0),
             }),
         );
 
@@ -1872,8 +1917,8 @@ mod tests {
                 model: first.model,
                 rows: first.rows,
                 new_keys: &new_keys,
-                batch: &mut empty_row_batch(),
-                patch: &mut RowPatchBuffers::default(),
+                batch: &mut row_batch_with_capacity(0, 0),
+                patch: &mut RowPatchBuffers::with_capacity(0),
             }),
         )
         .expect("the slack re-solve makes the stage feasible");

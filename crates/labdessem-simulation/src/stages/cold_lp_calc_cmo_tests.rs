@@ -14,6 +14,7 @@ use labdessem_solver::{HighsProfile, HighsSolver, LpSolution, SolverInterface};
 
 use crate::workflow::IterationStage;
 
+use super::sizing::Sizing;
 use super::solve::{CommitmentFixes, StageSolution, run_lp_cut_loop, solve_stage};
 use super::synthetic_smoke_tests::{SMOKE_DIMS, SMOKE_SEED};
 
@@ -74,6 +75,7 @@ fn run_history(system: &System, solver: &mut HighsSolver) -> (LpSolution, LpSolu
         &mut operational_limit_infeasibilities,
         &mut flow_buffers,
         solver,
+        &Sizing::from_system(system, true, false).expect("fixture sizes"),
     )
     .expect("LP cut loop solves");
 

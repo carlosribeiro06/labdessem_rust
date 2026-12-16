@@ -11,10 +11,24 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 9546, measured by ticket-059a
-/// (11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by ticket-051d, 28993 by
-/// ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by ticket-047, 103166 by
-/// ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by ticket-038).
+/// Heap blocks the whole run allocates, exactly, with no slack: 9457, measured by ticket-059
+/// (9546 by ticket-059a, 11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by
+/// ticket-051d, 28993 by ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by
+/// ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by
+/// ticket-038).
+/// Ticket-059 sizes the `HighsSolver` and the new-key, row batch and patch buffers of the LP cut loop
+/// from the `Sizing`, so none of them grows. Blocks of the sites it changes, before and after (dhat
+/// charges the growth of a `Vec` to the line that first allocated it): `rows_to_row_batch` 41 and 0
+/// (the five vectors of the batch grew by `push`); `new_keys` growth in `extend_cut_set` 6 and 0;
+/// the `HighsSolver` buffers 66 (`pass_template`, `load_from_csc`, `load_model`) and 20 (the 15
+/// `Vec::with_capacity` of `HighsSolver::with_capacity` and the 5 of `RowStorage::reserve`, one block
+/// each, no growth); `model_to_lp_template` 2 fewer (the row bound `Vec` the solver adopts no longer
+/// grows); the reserved buffers of the cut loop 0 and 6 (the five vectors of the batch and
+/// `new_keys`, one block each; the patch buffers hold 0, with max swallowing off). The sum goes from
+/// 115 to 26, the 89-block drop of the run. Measured on the first `add_rows` of the fresh solver of
+/// this run (`HeapStats` around the call): 6 blocks before (not the 2 ticket-055a counted) and 0
+/// after, so the blocks of the first `add_rows` of a new instance are gone; the later two calls
+/// allocated 0 in both.
 /// Ticket-059a builds the terms of each flow cut into one scratch `Vec` per `add_flow_cuts` call and
 /// gives each of the two rows of a cut a `Vec<LinearTerm>` of its exact length, instead of growing a
 /// `Vec<NetworkTerm>` by `push` and cloning it, and it sizes the `FlowCutInput` of each period from
@@ -68,26 +82,33 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// allocates 11 blocks on this case (measured on its own).
 ///
 /// The ceiling is not zero because the simulation builds a `Model`, an `LpTemplate` and a `RowLayout`
-/// per stage, and the cut loop builds the violation vectors and the row batch of each iteration
-/// (ADR-007). The dhat profile of this run, read by ticket-056, puts 7632 of the 10740 blocks on five
-/// sites (a block counts the allocation and the reallocations of a grown `Vec`):
-/// - 2790: the `Vec<NetworkTerm>` that `build_flow_cut_terms` grows by `push` for each cut
-///   (`flow_cut.rs:44`);
-/// - 2160: the `String` of the from and to bus names of each branch and period in
-///   `compute_line_flows` (`computation.rs:29`);
-/// - 1080: the `branch.name.clone()` of each branch and period in `compute_line_flows`
-///   (`computation.rs:38`);
-/// - 1026: the `terms.clone()` of the upper row of each cut in `add_flow_cuts` (`helpers.rs:144`);
-/// - 576: the `Vec<LinearTerm>` that `build_hydro_balance_constraints` grows by `push` for each plant
-///   and period (`hydro.rs:38`).
+/// per stage (ADR-007). The dhat profile of this run after ticket-059, read with full backtraces
+/// (`trim_backtraces(None)`), gives every one of the 9457 blocks a `labdessem` site; a block counts
+/// the allocation and the reallocations of a grown `Vec`:
+/// - 3242: `compute_line_flows`, of which 2160 are the `String` of the from and to bus names of each
+///   branch and period (`computation.rs:29`) and 1080 the `branch.name.clone()` of each branch and
+///   period (`computation.rs:38`);
+/// - 3217: the model builders, which run once per stage solve and once more in
+///   `Sizing::from_system`: 768 for the `Vec<LinearTerm>` of each plant and period of
+///   `build_hydro_balance_constraints` (`hydro.rs:38`), 576 for `demand_balance_terms`
+///   (`demand.rs:75`), 384 on each of four hydro sites (`hydro.rs:153`, `164`, `191` and `346`);
+/// - 2243: `add_flow_cuts`, whose largest sites are the two rows of each of the 1116 cut keys
+///   (`helpers.rs:145` and `146`, 2232 blocks together);
+/// - 755 on the rest: the duals and `all_flow_constraints` of the network crate 262
+///   (`compute_cmo_from_cmb` 144, `all_flow_constraints` 108), `FlowCutInput::with_capacity` 164,
+///   other network sites 118 (`detect_flow_violations` 90), the solver 108 (`HighsSolver` 25,
+///   `model_to_lp_template` 65, `SolutionView::to_owned` 18) and other simulation sites 103.
+///
+/// Ticket-056 listed five sites with 7632 of its 10740 blocks and left 3108 without a site, because
+/// its reader cut the backtraces before the first `labdessem` frame. Of the five, `build_flow_cut_terms`
+/// (2790 blocks) is gone since ticket-059a, `compute_line_flows` still holds 3240, the `terms.clone()`
+/// of the upper row is now inside `add_flow_cuts`, and the hydro balance site is the 768 above (576
+/// before ticket-058 added a `Model` build). What ticket-056 could not place is now 3204 blocks, all
+/// with a site: 2449 in the other model builders and the 755 listed last. The count moved from 3108
+/// because tickets 058, 059a and 059 changed the run since.
 ///
 /// The solve loop of the backend (`load_model`, the patches, `add_rows`, `solve` and the read of the
-/// solution) is pinned to zero by `solve_loop_no_alloc` in `labdessem-solver/tests/no_alloc.rs`, so
-/// none of these sites is in the backend. One finding of ticket-055a stays inside the 10740: the only
-/// `load_model` of this case that is followed by `add_rows` is the one of LP #01, on a fresh solver
-/// that adopts the `Vec` of declared row bounds of the template, so its first `add_rows` still
-/// allocates 2 blocks; the later loads no longer reallocate. Those 2 blocks go away with the `Sizing`
-/// of tickets 057 and 059.
+/// solution) is pinned to zero by `solve_loop_no_alloc` in `labdessem-solver/tests/no_alloc.rs`.
 ///
 /// The labdessem kernels are pinned to zero elsewhere (ticket-025, ticket-037); this ceiling catches
 /// a regression anywhere else in the run.
@@ -101,9 +122,9 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `threads = 1`, and the test profile (`cargo test`, with `debug_assertions`): the ratchet is off
 /// in other profiles, and the constant must not be set from one.
 ///
-/// Review trigger: when the buffers of the cut loop are preallocated by the `Sizing`, ticket-059
-/// reviews which allocations per iteration remain.
-const ALLOC_BLOCK_CEILING: u64 = 9_546;
+/// Review trigger: when ticket-060 removes the solution copies of the cut loop
+/// (`SolutionView::to_owned`, 18 blocks here), it reviews which allocations per iteration remain.
+const ALLOC_BLOCK_CEILING: u64 = 9_457;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

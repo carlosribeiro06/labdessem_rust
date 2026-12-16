@@ -61,8 +61,11 @@ pub(super) fn run_simulation_with_state(
     let sizing = Sizing::from_system(system, network_enabled, max_swallowing.is_some())?;
     eprintln!("{}", sizing.estimate_line());
 
-    let mut solver = HighsSolver::new()
-        .map_err(|e| SimulationError::IterativeProcess(format!("Failed to create solver: {e}")))?;
+    let mut solver =
+        HighsSolver::with_capacity(sizing.rows_max(), sizing.cols_max(), sizing.nnz_max())
+            .map_err(|e| {
+                SimulationError::IterativeProcess(format!("Failed to create solver: {e}"))
+            })?;
     if let Some(threads) = threads {
         solver.apply_profile(&HighsProfile {
             threads: threads.get(),
@@ -76,6 +79,7 @@ pub(super) fn run_simulation_with_state(
             network_enabled,
             max_swallowing.as_deref_mut(),
             &mut solver,
+            &sizing,
         ),
         ExecutionOption::SingleMilp => run_single_milp_simulation(
             system,
@@ -96,6 +100,7 @@ fn run_iterative_simulation_strategy(
     network_enabled: bool,
     mut max_swallowing: Option<&mut MaxSwallowingState>,
     solver: &mut HighsSolver,
+    sizing: &Sizing,
 ) -> Result<IterativeSimulationResult, SimulationError> {
     if !network_enabled {
         return run_simulation_without_network(system, max_swallowing, solver);
@@ -118,6 +123,7 @@ fn run_iterative_simulation_strategy(
         &mut operational_limit_infeasibilities,
         &mut flow_buffers,
         solver,
+        sizing,
     )?;
 
     let StageSolution {

@@ -29,6 +29,7 @@ use crate::workflow::{ExecutionOption, IterationStage};
 
 use super::helpers::add_flow_cuts;
 use super::orchestration::run_simulation_with_state;
+use super::sizing::Sizing;
 use super::solve::{
     RowPatchBuffers, StageSolution, patch_max_swallowing_rows, run_lp_cut_loop, solve_stage,
     solve_stage_without_network,
@@ -892,7 +893,7 @@ fn max_swallowing_patch_matches_rebuilt_model() {
         &rows,
         &bounds_b,
         &mut patched_solver,
-        &mut RowPatchBuffers::default(),
+        &mut RowPatchBuffers::with_capacity(0),
     )
     .expect("every bound is present");
     let patched_solution = solve_loaded(&mut patched_solver);
@@ -955,7 +956,7 @@ fn max_swallowing_patch_reports_missing_bound() {
         &rows,
         &incomplete,
         &mut solver,
-        &mut RowPatchBuffers::default(),
+        &mut RowPatchBuffers::with_capacity(0),
     )
     .expect_err("the bound of period 1 is missing");
 
@@ -993,6 +994,7 @@ fn run_cut_loop_with_max_swallowing(
         &mut Vec::new(),
         &mut flow_buffers,
         &mut threads_1_solver(),
+        &Sizing::from_system(system, true, true).expect("fixture sizes"),
     )
     .expect("the LP cut loop solves");
     (steps, cuts, state)
