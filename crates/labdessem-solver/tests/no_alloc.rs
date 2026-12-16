@@ -6,8 +6,9 @@
 //!
 //! The binary pins to zero, after warm-up, the whole solve loop of the resident backend: load,
 //! column and row patches, `add_rows`, solve and the read of the solution. A failure names the step.
-//! Allocations made by `HiGHS` in C++ are outside the count: `dhat` only sees the Rust global
-//! allocator.
+//! `first_add_rows_after_reserve_no_alloc` pins the first `add_rows` of a fresh solver built by
+//! `HighsSolver::with_capacity` to zero, with no warm-up. Allocations made by `HiGHS` in C++ are
+//! outside the count: `dhat` only sees the Rust global allocator.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -160,6 +161,23 @@ fn solve_loop_no_alloc() {
     println!("solve_loop_no_alloc: {total} blocks over 2 rounds");
 }
 
+fn first_add_rows_after_reserve_no_alloc() {
+    let first = template(0);
+    let batch = row_batch();
+    let nnz = first.num_nz + batch.values.len();
+    let mut solver =
+        HighsSolver::with_capacity(NUM_ROWS + BATCH_ROWS, NUM_COLS, nnz).expect("solver creation");
+
+    solver.load_model(first).expect("first load");
+    let blocks = blocks_during(|| solver.add_rows(&batch).expect("first add_rows"));
+    dhat::assert_eq!(
+        blocks,
+        0,
+        "add_rows allocated {blocks} blocks on a reserved fresh solver"
+    );
+    println!("first_add_rows_after_reserve_no_alloc: {blocks} blocks");
+}
+
 fn main() {
     let _profiler = dhat::Profiler::builder()
         .testing()
@@ -171,4 +189,5 @@ fn main() {
     canary_counts_one_allocation();
     load_model_no_alloc();
     solve_loop_no_alloc();
+    first_add_rows_after_reserve_no_alloc();
 }

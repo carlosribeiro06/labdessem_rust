@@ -24,6 +24,22 @@ pub(crate) struct RowStorage {
 }
 
 impl RowStorage {
+    /// Reserves what `load_from_csc` and `append_row` fill for a matrix of up to `rows` rows and
+    /// `nnz` non-zeros, so that neither reallocates within that size. `order` holds the terms of one
+    /// appended row, at most `nnz`.
+    pub(crate) fn reserve(&mut self, rows: usize, nnz: usize) {
+        self.row_starts.reserve(rows + 1);
+        self.row_cols.reserve(nnz);
+        self.row_vals.reserve(nnz);
+        self.cursor.reserve(rows);
+        self.order.reserve(nnz);
+    }
+
+    /// Non-zeros held: the loaded and the appended ones.
+    pub(crate) fn nnz(&self) -> usize {
+        self.row_cols.len()
+    }
+
     /// Transposes a validated CSC matrix with a stable counting sort.
     ///
     /// Within a row, entries are ordered by column ascending and, inside a column, by `k`
@@ -361,5 +377,39 @@ mod tests {
         let before = capacities(&storage);
         load(&mut storage, &formula_csc(40, 30, 11));
         assert_eq!(capacities(&storage), before);
+    }
+
+    #[test]
+    fn reserve_keeps_capacity_for_load_and_append() {
+        fn buffer<T>(buffer: &Vec<T>) -> (usize, usize) {
+            (buffer.as_ptr().addr(), buffer.capacity())
+        }
+        let buffers = |storage: &RowStorage| {
+            [
+                buffer(&storage.row_starts),
+                buffer(&storage.row_cols),
+                buffer(&storage.row_vals),
+                buffer(&storage.cursor),
+                buffer(&storage.order),
+            ]
+        };
+        let base = formula_csc(40, 30, 3);
+        let appended: [(&[i32], &[f64]); 2] =
+            [(&[3, 1, 3], &[1.0, 2.0, 3.0]), (&[0, 2], &[4.0, 5.0])];
+        let rows = base.num_rows + appended.len();
+        let nnz = base.values.len() + 5;
+
+        let mut storage = RowStorage::default();
+        storage.reserve(rows, nnz);
+        let reserved = buffers(&storage);
+        load(&mut storage, &base);
+        append_all(&mut storage, &appended);
+
+        assert_eq!(
+            storage.nnz(),
+            nnz,
+            "the fixture did not fill the reservation"
+        );
+        assert_eq!(buffers(&storage), reserved);
     }
 }

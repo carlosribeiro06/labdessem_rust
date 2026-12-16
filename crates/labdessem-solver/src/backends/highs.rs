@@ -230,6 +230,9 @@ pub struct HighsSolver {
 
     /// Current profile
     profile: HighsProfile,
+
+    /// The `(rows, cols, nnz)` given to `with_capacity`; `(0, 0, 0)` for `new`
+    reserved: (usize, usize, usize),
 }
 
 /// What `solve` needs of the loaded model besides the instance; `Some` marks a loaded model.
@@ -242,7 +245,6 @@ struct LpTemplateCache {
 
 /// Grow-only buffers for the arrays handed to `HiGHS` (`memory.md` section 2): each operation
 /// clears and refills the ones it uses.
-#[derive(Default)]
 struct Staging {
     row_lower: Vec<f64>,
     row_upper: Vec<f64>,
@@ -255,35 +257,89 @@ struct Staging {
 }
 
 impl HighsSolver {
-    /// Creates a new `HiGHS` solver with default profile.
+    /// Creates a new `HiGHS` solver with default profile, with no buffer reserved.
     ///
     /// # Errors
     ///
     /// Returns an error if solver initialization fails (unlikely).
     pub fn new() -> Result<Self, SolverError> {
+        Self::with_capacity(0, 0, 0)
+    }
+
+    /// Creates a new `HiGHS` solver with default profile that reserves the Rust buffers of a model
+    /// of up to `rows` rows (loaded plus appended), `cols` columns and `nnz` non-zeros (loaded plus
+    /// appended), in that order, so that `load_model`, `add_rows` and `solve` of a model that fits
+    /// do not grow them. `(0, 0, 0)` reserves nothing, as `new` does.
+    ///
+    /// Reserved, with the length each one is filled to:
+    /// - `rows`: the declared row bounds, the dual sign flags, the dual buffer and the lower and
+    ///   upper row bounds of the staging area;
+    /// - `cols`: the objective order, the primal and reduced cost buffers and the integrality flags
+    ///   of the staging area; the column counters of the staging area hold one entry more;
+    /// - `max(rows, cols)`: the index set of the staging area; its starts hold one entry more;
+    /// - `nnz`: the indices and values of the staging area;
+    /// - the row-wise copy of the matrix: `rows + 1` row starts, `rows` counters, and `nnz` columns,
+    ///   values and sort positions (an appended row can hold every non-zero).
+    ///
+    /// Not covered: the objective of the loaded model, which is the one of the template, adopted;
+    /// and the temporary key map that `load_model` builds when `num_cols` changes (it sets the
+    /// order of the published objective, which is part of the result contract). A model larger than
+    /// the reservation fails a `debug_assert!` in tests and grows the buffers in release.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if solver initialization fails (unlikely).
+    pub fn with_capacity(rows: usize, cols: usize, nnz: usize) -> Result<Self, SolverError> {
+        let reserved = (rows, cols, nnz);
+        let reserving = reserved != (0, 0, 0);
+        // The start arrays hold one entry more than the lines they index; `new` has none
+        let start_entry = usize::from(reserving);
+        let lines = rows.max(cols);
+        let mut row_storage = RowStorage::default();
+        if reserving {
+            row_storage.reserve(rows, nnz);
+        }
         Ok(Self {
             model: Some(ResidentModel::new()?),
             patch_error: None,
             applied_threads: 0,
             bounds_dirty: false,
-            row_dual_negated: Vec::new(),
-            objective_order: Vec::new(),
+            row_dual_negated: Vec::with_capacity(rows),
+            objective_order: Vec::with_capacity(cols),
             num_cols: 0,
             num_rows: 0,
             template_cache: None,
-            rows: RowStorage::default(),
-            declared_row_lower: Vec::new(),
-            declared_row_upper: Vec::new(),
-            staging: Staging::default(),
-            primal_buffer: Vec::new(),
-            dual_buffer: Vec::new(),
-            reduced_cost_buffer: Vec::new(),
+            rows: row_storage,
+            declared_row_lower: Vec::with_capacity(rows),
+            declared_row_upper: Vec::with_capacity(rows),
+            staging: Staging {
+                row_lower: Vec::with_capacity(rows),
+                row_upper: Vec::with_capacity(rows),
+                starts: Vec::with_capacity(lines + start_entry),
+                indices: Vec::with_capacity(nnz),
+                values: Vec::with_capacity(nnz),
+                cursor: Vec::with_capacity(cols + start_entry),
+                integrality: Vec::with_capacity(cols),
+                set: Vec::with_capacity(lines),
+            },
+            primal_buffer: Vec::with_capacity(cols),
+            dual_buffer: Vec::with_capacity(rows),
+            reduced_cost_buffer: Vec::with_capacity(cols),
             last_objective: 0.0,
             last_iterations: 0,
             last_solve_time: 0.0,
             statistics: SolverStatistics::default(),
             profile: HighsProfile::default(),
+            reserved,
         })
+    }
+
+    /// Whether a model of `rows` rows, `cols` columns and `nnz` non-zeros fits the reservation;
+    /// always true when nothing is reserved.
+    fn fits_reservation(&self, rows: usize, cols: usize, nnz: usize) -> bool {
+        let (reserved_rows, reserved_cols, reserved_nnz) = self.reserved;
+        self.reserved == (0, 0, 0)
+            || (rows <= reserved_rows && cols <= reserved_cols && nnz <= reserved_nnz)
     }
 
     /// Passes a validated template to the instance, in the form that produced the golden captures
@@ -293,6 +349,10 @@ impl HighsSolver {
     /// - a row is presented as [`RowSense::presented_bounds`] says;
     /// - the entries of a column are in row order.
     fn pass_template(&mut self, template: LpTemplate) -> Result<(), SolverError> {
+        debug_assert!(
+            self.fits_reservation(template.num_rows, template.num_cols, template.values.len()),
+            "model exceeds the HighsSolver::with_capacity reservation: sizing bug"
+        );
         let model = self.model.as_mut().ok_or_else(no_model)?;
         let LpTemplate {
             num_cols,
@@ -653,6 +713,14 @@ impl SolverInterface for HighsSolver {
             term_range(bounds)?;
             classify_row(self.declared_row_lower.len() + i, lower, upper)?;
         }
+        debug_assert!(
+            self.fits_reservation(
+                self.num_rows + rows.num_rows,
+                self.num_cols,
+                self.rows.nnz() + rows.values.len()
+            ),
+            "model exceeds the HighsSolver::with_capacity reservation: sizing bug"
+        );
 
         if let Err(error) = self.append_batch(rows) {
             self.template_cache = None;
