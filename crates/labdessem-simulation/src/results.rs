@@ -25,7 +25,7 @@ pub struct PhaseTimes {
     pub template: Duration,
     /// `load_model` + `solve`.
     pub solver: Duration,
-    /// `SolutionView::to_owned`.
+    /// `SolutionView::copy_into` into the caller's buffer.
     pub extraction: Duration,
     /// The `solve_stage` body, from entry to the `IterationReport` push.
     pub stage_total: Duration,

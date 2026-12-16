@@ -144,15 +144,16 @@ impl CommitmentFixes {
     }
 }
 
-/// Solve a model using the HiGHS solver, returning LpSolution directly. `fixes` is applied to the
+/// Solve a model using the HiGHS solver, copying the solution into `out`. `fixes` is applied to the
 /// loaded model before the solve. Adds the wall time of the template build, the solver call and
-/// the solution extraction to `times`.
+/// the solution extraction to `times`. `out` holds the solution only when the result is `Ok`.
 pub(crate) fn solve_model_direct(
     solver: &mut HighsSolver,
     model: &Model,
     fixes: Option<&CommitmentFixes>,
     times: &mut PhaseTimes,
-) -> Result<LpSolution, SolverError> {
+    out: &mut LpSolution,
+) -> Result<(), SolverError> {
     let started_at = Instant::now();
     let template = model_to_lp_template(model)?;
     times.template += started_at.elapsed();
@@ -166,9 +167,9 @@ pub(crate) fn solve_model_direct(
     times.solver += started_at.elapsed();
 
     let started_at = Instant::now();
-    let solution = solved.map(|view| view.to_owned());
+    let copied = solved.map(|view| view.copy_into(out));
     times.extraction += started_at.elapsed();
-    solution
+    copied
 }
 
 /// Indices and bounds of one row patch. The vectors are reserved by `with_capacity` and reused by
@@ -261,16 +262,28 @@ fn reused_capacities(batch: &RowBatch, patch: &RowPatchBuffers) -> [(&'static st
     ]
 }
 
+/// Capacity of the primal, dual and reduced cost vectors of `solution`, for the check of the cut
+/// loop.
+fn solution_capacities(solution: &LpSolution) -> [usize; 3] {
+    [
+        solution.primal.capacity(),
+        solution.dual.capacity(),
+        solution.reduced_costs.capacity(),
+    ]
+}
+
 /// Appends the rows `first_row..` of `model` to the model `solver` holds, which has the rows
-/// before them, and solves from the basis the solver kept. Adds the wall time of the row
-/// conversion, the solver calls and the solution extraction to `times`.
+/// before them, and solves from the basis the solver kept, copying the solution into `out`. Adds
+/// the wall time of the row conversion, the solver calls and the solution extraction to `times`.
+/// `out` holds the solution only when the result is `Ok`.
 fn solve_appended(
     solver: &mut HighsSolver,
     model: &Model,
     first_row: usize,
     batch: &mut RowBatch,
     times: &mut PhaseTimes,
-) -> Result<LpSolution, SolverError> {
+    out: &mut LpSolution,
+) -> Result<(), SolverError> {
     let started_at = Instant::now();
     rows_to_row_batch(
         model,
@@ -285,9 +298,9 @@ fn solve_appended(
     times.solver += started_at.elapsed();
 
     let started_at = Instant::now();
-    let solution = solved.map(|view| view.to_owned());
+    let copied = solved.map(|view| view.copy_into(out));
     times.extraction += started_at.elapsed();
-    solution
+    copied
 }
 
 fn stage_model(
@@ -316,7 +329,6 @@ const MAX_SWALLOWING_EXCEED_TOL_HM3: f64 = 1e-6;
 /// some row is exceeded, and `SimulationError::Solver(error)` (the original error,
 /// unchanged) otherwise. `fixes` is the commitment the failing solve fixed, applied to the
 /// max-swallowing-free model too.
-#[allow(clippy::too_many_arguments)]
 fn diagnose_max_swallowing_infeasibility(
     solver: &mut HighsSolver,
     system: &System,
@@ -328,14 +340,18 @@ fn diagnose_max_swallowing_infeasibility(
     error: SolverError,
 ) -> SimulationError {
     // The error path produces no report, so its phase times are discarded.
-    let Ok(solution) = solve_model_direct(
+    let mut solution = LpSolution::default();
+    if solve_model_direct(
         solver,
         max_swallowing_free_model,
         fixes,
         &mut PhaseTimes::default(),
-    ) else {
+        &mut solution,
+    )
+    .is_err()
+    {
         return SimulationError::Solver(error);
-    };
+    }
     let layout = ColumnLayout::from_variables(&max_swallowing_free_model.variables);
     let mut rows = Vec::new();
     for row in failing_model.constraints.max_swallowing() {
@@ -383,8 +399,9 @@ fn diagnose_max_swallowing_infeasibility(
 /// the max swallowing rows to the bounds the previous solve left in the state. The first iteration
 /// and every iteration after a solve that used slacks load the model again and solve cold.
 ///
-/// The key, row batch and patch buffers are reserved from `sizing` and never grow: a debug build
-/// panics when one does, which is a `Sizing` bug.
+/// The key, row batch, patch and solution buffers are reserved from `sizing` and never grow: a
+/// debug build panics when one does, which is a `Sizing` bug. Every LP solve of the loop copies its
+/// solution into the one solution buffer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_lp_cut_loop(
     system: &System,
@@ -403,8 +420,15 @@ pub(crate) fn run_lp_cut_loop(
     let mut new_keys = Vec::with_capacity(sizing.flow_cut_keys_max());
     let mut batch = row_batch_with_capacity(sizing.flow_cut_rows_max(), sizing.flow_cut_nnz_max());
     let mut patch = RowPatchBuffers::with_capacity(sizing.max_swallowing_rows);
+    let mut solution = LpSolution {
+        primal: Vec::with_capacity(sizing.cols_max()),
+        dual: Vec::with_capacity(sizing.rows_max()),
+        reduced_costs: Vec::with_capacity(sizing.cols_max()),
+        ..LpSolution::default()
+    };
     let new_keys_capacity = new_keys.capacity();
     let reserved = reused_capacities(&batch, &patch);
+    let reserved_solution = solution_capacities(&solution);
     loop {
         let warm = resident.take().map(|(model, rows)| Warm {
             model,
@@ -414,11 +438,11 @@ pub(crate) fn run_lp_cut_loop(
             patch: &mut patch,
         });
         let SolvedStage {
+            solution: returned,
             violations,
             used_slacks,
             rows,
             model,
-            ..
         } = solve_stage_in(
             system,
             dc_network,
@@ -434,7 +458,9 @@ pub(crate) fn run_lp_cut_loop(
             flow_buffers,
             solver,
             warm,
+            solution,
         )?;
+        solution = returned;
         for ((name, capacity), (_, reserved_capacity)) in
             reused_capacities(&batch, &patch).into_iter().zip(reserved)
         {
@@ -443,6 +469,11 @@ pub(crate) fn run_lp_cut_loop(
                 "{name} grew in the cut loop: Sizing bug"
             );
         }
+        debug_assert_eq!(
+            solution_capacities(&solution),
+            reserved_solution,
+            "solution buffer grew in the cut loop: Sizing bug"
+        );
         resident = (!used_slacks).then_some((model, rows));
 
         if violations.is_empty() {
@@ -502,6 +533,7 @@ pub(crate) fn solve_stage(
         flow_buffers,
         solver,
         None,
+        LpSolution::default(),
     )
     .map(StageSolution::from)
 }
@@ -511,7 +543,9 @@ pub(crate) fn solve_stage(
 /// for a stage without `fixes`, whose `accumulated_cuts` are the cuts of `warm.model` and
 /// `warm.new_keys`. With max swallowing, the max swallowing rows of `warm.model` are patched to
 /// its current bounds first. A warm solve that is infeasible or unbounded goes on to the relaxed
-/// model, loaded and solved cold, as a cold one does.
+/// model, loaded and solved cold, as a cold one does. `summary` is the buffer the solve that
+/// stands (the first or the relaxed one) copies its solution into, and it comes back in
+/// `SolvedStage::solution`.
 #[allow(clippy::too_many_arguments)]
 fn solve_stage_in(
     system: &System,
@@ -528,6 +562,7 @@ fn solve_stage_in(
     flow_buffers: &mut FlowBuffers,
     solver: &mut HighsSolver,
     warm: Option<Warm<'_>>,
+    mut summary: LpSolution,
 ) -> Result<SolvedStage, SimulationError> {
     debug_assert!(
         warm.is_none() || fixes.is_none(),
@@ -588,12 +623,13 @@ fn solve_stage_in(
     let started_at = Instant::now();
     let mut used_slacks = false;
     let first_solve = match appended {
-        Some((first_row, batch)) => solve_appended(solver, &model, first_row, batch, &mut times),
-        None => solve_model_direct(solver, &model, fixes, &mut times),
+        Some((first_row, batch)) => {
+            solve_appended(solver, &model, first_row, batch, &mut times, &mut summary)
+        }
+        None => solve_model_direct(solver, &model, fixes, &mut times, &mut summary),
     };
-    let (summary, rows, model) = match first_solve {
-        Ok(summary) => (
-            summary,
+    let (rows, model) = match first_solve {
+        Ok(()) => (
             RowLayout::from_constraints(&model.constraints, horizon)?,
             model,
         ),
@@ -616,40 +652,38 @@ fn solve_stage_in(
             )?;
             times.model_build += build_started_at.elapsed();
 
-            let relaxed_summary =
-                match solve_model_direct(solver, &relaxed_model, fixes, &mut times) {
-                    Ok(summary) => summary,
-                    Err(SolverError::Infeasible) if max_swallowing.is_some() => {
-                        return Err(diagnose_max_swallowing_infeasibility(
-                            solver,
-                            system,
-                            &relaxed_model,
-                            &build_model(None, true)?,
-                            fixes,
-                            stage,
-                            iteration,
-                            SolverError::Infeasible,
-                        ));
-                    }
-                    Err(error) => return Err(error.into()),
-                };
+            match solve_model_direct(solver, &relaxed_model, fixes, &mut times, &mut summary) {
+                Ok(()) => {}
+                Err(SolverError::Infeasible) if max_swallowing.is_some() => {
+                    return Err(diagnose_max_swallowing_infeasibility(
+                        solver,
+                        system,
+                        &relaxed_model,
+                        &build_model(None, true)?,
+                        fixes,
+                        stage,
+                        iteration,
+                        SolverError::Infeasible,
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            }
             network_infeasibilities.extend(collect_network_infeasibilities(
                 system,
                 accumulated_cuts,
                 &relaxed_model.variables,
-                &relaxed_summary,
+                &summary,
                 stage,
                 iteration,
             ));
             operational_limit_infeasibilities.extend(collect_operational_limit_infeasibilities(
                 system,
                 &relaxed_model,
-                &relaxed_summary,
+                &summary,
                 stage,
                 iteration,
             ));
             (
-                relaxed_summary,
                 RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
                 relaxed_model,
             )
@@ -758,9 +792,10 @@ pub(crate) fn solve_stage_without_network(
     let horizon = system.horizon.periods;
     let started_at = Instant::now();
     let mut used_slacks = false;
-    let (summary, rows, constraints) = match solve_model_direct(solver, &model, fixes, &mut times) {
-        Ok(summary) => (
-            summary,
+    let mut summary = LpSolution::default();
+    let first_solve = solve_model_direct(solver, &model, fixes, &mut times, &mut summary);
+    let (rows, constraints) = match first_solve {
+        Ok(()) => (
             RowLayout::from_constraints(&model.constraints, horizon)?,
             model.constraints,
         ),
@@ -783,32 +818,30 @@ pub(crate) fn solve_stage_without_network(
             )?;
             times.model_build += build_started_at.elapsed();
 
-            let relaxed_summary =
-                match solve_model_direct(solver, &relaxed_model, fixes, &mut times) {
-                    Ok(summary) => summary,
-                    Err(SolverError::Infeasible) if max_swallowing.is_some() => {
-                        return Err(diagnose_max_swallowing_infeasibility(
-                            solver,
-                            system,
-                            &relaxed_model,
-                            &build_model(None, true)?,
-                            fixes,
-                            stage,
-                            iteration,
-                            SolverError::Infeasible,
-                        ));
-                    }
-                    Err(error) => return Err(error.into()),
-                };
+            match solve_model_direct(solver, &relaxed_model, fixes, &mut times, &mut summary) {
+                Ok(()) => {}
+                Err(SolverError::Infeasible) if max_swallowing.is_some() => {
+                    return Err(diagnose_max_swallowing_infeasibility(
+                        solver,
+                        system,
+                        &relaxed_model,
+                        &build_model(None, true)?,
+                        fixes,
+                        stage,
+                        iteration,
+                        SolverError::Infeasible,
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            }
             operational_limit_infeasibilities.extend(collect_operational_limit_infeasibilities(
                 system,
                 &relaxed_model,
-                &relaxed_summary,
+                &summary,
                 stage,
                 iteration,
             ));
             (
-                relaxed_summary,
                 RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
                 relaxed_model.constraints,
             )
@@ -929,8 +962,15 @@ mod tests {
         let mut failing = Model::from_system(system, SolveMode::LinearProgramming);
         failing.constraints.linear_constraints.extend(rows);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
-        let solution = solve_model_direct(&mut solver, &free, None, &mut PhaseTimes::default())
-            .expect("the model without the rows is feasible");
+        let mut solution = LpSolution::default();
+        solve_model_direct(
+            &mut solver,
+            &free,
+            None,
+            &mut PhaseTimes::default(),
+            &mut solution,
+        )
+        .expect("the model without the rows is feasible");
 
         let error = diagnose_max_swallowing_infeasibility(
             &mut solver,
@@ -1075,8 +1115,15 @@ mod tests {
         system.submarkets[0].demand_mw = vec![100.0, 10.0];
         let free = Model::from_system(&system, SolveMode::LinearProgramming);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
-        let solution = solve_model_direct(&mut solver, &free, None, &mut PhaseTimes::default())
-            .expect("the model without the row is feasible");
+        let mut solution = LpSolution::default();
+        solve_model_direct(
+            &mut solver,
+            &free,
+            None,
+            &mut PhaseTimes::default(),
+            &mut solution,
+        )
+        .expect("the model without the row is feasible");
         let layout = ColumnLayout::from_variables(&free.variables);
         let column = |period| {
             layout
@@ -1683,11 +1730,13 @@ mod tests {
     fn fixes_reach_the_loaded_model_before_the_first_solve() {
         let system = uc_system();
         let mut solver = HighsSolver::new().expect("HiGHS instance");
-        let milp = solve_model_direct(
+        let mut milp = LpSolution::default();
+        solve_model_direct(
             &mut solver,
             &Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming),
             None,
             &mut PhaseTimes::default(),
+            &mut milp,
         )
         .expect("the MILP is feasible");
         let fixes = CommitmentFixes::from_solution(&system, &milp)
@@ -1698,11 +1747,13 @@ mod tests {
         );
         let fixed = Model::from_system(&system, SolveMode::LinearProgrammingWithFixedCommitment);
 
-        let solution = solve_model_direct(
+        let mut solution = LpSolution::default();
+        solve_model_direct(
             &mut solver,
             &fixed,
             Some(&fixes),
             &mut PhaseTimes::default(),
+            &mut solution,
         )
         .expect("the commitment of a feasible MILP is feasible");
 
@@ -1832,6 +1883,7 @@ mod tests {
                 &mut flow_buffers,
                 &mut solver,
                 warm,
+                LpSolution::default(),
             )
             .expect("the stage solves")
         };
@@ -1894,6 +1946,7 @@ mod tests {
             &mut flow_buffers,
             &mut solver,
             None,
+            LpSolution::default(),
         )
         .expect("without cuts the line limit is not enforced");
         let cuts = line_cuts();
@@ -1920,6 +1973,7 @@ mod tests {
                 batch: &mut row_batch_with_capacity(0, 0),
                 patch: &mut RowPatchBuffers::with_capacity(0),
             }),
+            LpSolution::default(),
         )
         .expect("the slack re-solve makes the stage feasible");
 

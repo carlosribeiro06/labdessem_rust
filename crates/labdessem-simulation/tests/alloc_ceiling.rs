@@ -11,11 +11,20 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 9457, measured by ticket-059
-/// (9546 by ticket-059a, 11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by
+/// Heap blocks the whole run allocates, exactly, with no slack: 9448, measured by ticket-060
+/// (9457 by ticket-059, 9546 by ticket-059a, 11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by
 /// ticket-051d, 28993 by ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by
 /// ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by
 /// ticket-038).
+/// Ticket-060 copies the solution of each LP solve of the cut loop into one `LpSolution` reserved
+/// from the `Sizing`, with `SolutionView::copy_into`, instead of `SolutionView::to_owned`, which
+/// built three `Vec` with `to_vec` in each solve. Blocks of the sites it changes, before and after:
+/// the `to_vec` of `SolutionView::to_owned` 18 (the primal, dual and reduced cost vectors of each of
+/// the 6 solves of the run: LP #01 to #04, the MILP and LP-CALC-CMO) and 0; the `extend_from_slice`
+/// of `SolutionView::copy_into` 0 and 6 (the MILP and the LP-CALC-CMO solutions, which outlive the
+/// next solve and keep a copy each, one block per vector); the solution buffer of the cut loop 0 and
+/// 3 (the `Vec::with_capacity` of its three vectors, which the four LP solves refill without
+/// growing). The sum goes from 18 to 9, the 9-block drop of the run.
 /// Ticket-059 sizes the `HighsSolver` and the new-key, row batch and patch buffers of the LP cut loop
 /// from the `Sizing`, so none of them grows. Blocks of the sites it changes, before and after (dhat
 /// charges the growth of a `Vec` to the line that first allocated it): `rows_to_row_batch` 41 and 0
@@ -82,8 +91,8 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// allocates 11 blocks on this case (measured on its own).
 ///
 /// The ceiling is not zero because the simulation builds a `Model`, an `LpTemplate` and a `RowLayout`
-/// per stage (ADR-007). The dhat profile of this run after ticket-059, read with full backtraces
-/// (`trim_backtraces(None)`), gives every one of the 9457 blocks a `labdessem` site; a block counts
+/// per stage (ADR-007). The dhat profile of this run after ticket-060, read with full backtraces
+/// (`trim_backtraces(None)`), gives every one of the 9448 blocks a `labdessem` site; a block counts
 /// the allocation and the reallocations of a grown `Vec`:
 /// - 3242: `compute_line_flows`, of which 2160 are the `String` of the from and to bus names of each
 ///   branch and period (`computation.rs:29`) and 1080 the `branch.name.clone()` of each branch and
@@ -94,18 +103,19 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 ///   (`demand.rs:75`), 384 on each of four hydro sites (`hydro.rs:153`, `164`, `191` and `346`);
 /// - 2243: `add_flow_cuts`, whose largest sites are the two rows of each of the 1116 cut keys
 ///   (`helpers.rs:145` and `146`, 2232 blocks together);
-/// - 755 on the rest: the duals and `all_flow_constraints` of the network crate 262
+/// - 746 on the rest: the duals and `all_flow_constraints` of the network crate 262
 ///   (`compute_cmo_from_cmb` 144, `all_flow_constraints` 108), `FlowCutInput::with_capacity` 164,
-///   other network sites 118 (`detect_flow_violations` 90), the solver 108 (`HighsSolver` 25,
-///   `model_to_lp_template` 65, `SolutionView::to_owned` 18) and other simulation sites 103.
+///   other network sites 118 (`detect_flow_violations` 90), the solver 96 (`HighsSolver` 25,
+///   `model_to_lp_template` 65, `SolutionView::copy_into` 6) and other simulation sites 106 (the
+///   solution buffer of the cut loop 3 among them).
 ///
 /// Ticket-056 listed five sites with 7632 of its 10740 blocks and left 3108 without a site, because
 /// its reader cut the backtraces before the first `labdessem` frame. Of the five, `build_flow_cut_terms`
 /// (2790 blocks) is gone since ticket-059a, `compute_line_flows` still holds 3240, the `terms.clone()`
 /// of the upper row is now inside `add_flow_cuts`, and the hydro balance site is the 768 above (576
-/// before ticket-058 added a `Model` build). What ticket-056 could not place is now 3204 blocks, all
-/// with a site: 2449 in the other model builders and the 755 listed last. The count moved from 3108
-/// because tickets 058, 059a and 059 changed the run since.
+/// before ticket-058 added a `Model` build). What ticket-056 could not place is now 3195 blocks, all
+/// with a site: 2449 in the other model builders and the 746 listed last. The count moved from 3108
+/// because tickets 058, 059a, 059 and 060 changed the run since.
 ///
 /// The solve loop of the backend (`load_model`, the patches, `add_rows`, `solve` and the read of the
 /// solution) is pinned to zero by `solve_loop_no_alloc` in `labdessem-solver/tests/no_alloc.rs`.
@@ -122,9 +132,13 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `threads = 1`, and the test profile (`cargo test`, with `debug_assertions`): the ratchet is off
 /// in other profiles, and the constant must not be set from one.
 ///
-/// Review trigger: when ticket-060 removes the solution copies of the cut loop
-/// (`SolutionView::to_owned`, 18 blocks here), it reviews which allocations per iteration remain.
-const ALLOC_BLOCK_CEILING: u64 = 9_457;
+/// Review trigger: the biggest site left is `compute_line_flows`, 3242 blocks here (2160 the `String`
+/// of the from and to bus names of each branch and period, `computation.rs:29`, and 1080 the
+/// `branch.name.clone()`, `computation.rs:38`). The follow-up that moves those names out of the run
+/// (PD-4 of the E4 refinement report: `LineFlowResult` carries ids, resolved to names in the CLI
+/// conversions) lowers this ceiling by about that many blocks and reviews the next site, the two rows
+/// of each cut key in `add_flow_cuts` (`helpers.rs:145` and `146`, 2232 blocks together).
+const ALLOC_BLOCK_CEILING: u64 = 9_448;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

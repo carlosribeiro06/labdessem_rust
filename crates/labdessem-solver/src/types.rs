@@ -310,9 +310,11 @@ impl RowBatch {
 /// Zero-copy view of an LP solution, borrowing solver-internal buffers.
 ///
 /// Valid until the next `&mut self` call on the solver. Use [`to_owned`]
-/// when the solution must outlive the borrow.
+/// when the solution must outlive the borrow, or [`copy_into`] to reuse the
+/// buffers of an existing [`LpSolution`].
 ///
 /// [`to_owned`]: SolutionView::to_owned
+/// [`copy_into`]: SolutionView::copy_into
 #[derive(Debug, Clone, Copy)]
 pub struct SolutionView<'a> {
     /// Optimal objective value (minimization sense).
@@ -338,22 +340,31 @@ pub struct SolutionView<'a> {
 }
 
 impl SolutionView<'_> {
-    /// Converts to an owned [`LpSolution`] by cloning the borrowed slices.
+    /// Converts to an owned [`LpSolution`] by copying the borrowed slices.
     #[must_use]
     pub fn to_owned(&self) -> LpSolution {
-        LpSolution {
-            objective: self.objective,
-            primal: self.primal.to_vec(),
-            dual: self.dual.to_vec(),
-            reduced_costs: self.reduced_costs.to_vec(),
-            iterations: self.iterations,
-            solve_time_seconds: self.solve_time_seconds,
-        }
+        let mut owned = LpSolution::default();
+        self.copy_into(&mut owned);
+        owned
+    }
+
+    /// Overwrites `out` with this solution: each vector is cleared and refilled, and the scalars are
+    /// copied. Allocates only when a vector of `out` has less capacity than the slice it receives.
+    pub fn copy_into(&self, out: &mut LpSolution) {
+        out.objective = self.objective;
+        out.primal.clear();
+        out.primal.extend_from_slice(self.primal);
+        out.dual.clear();
+        out.dual.extend_from_slice(self.dual);
+        out.reduced_costs.clear();
+        out.reduced_costs.extend_from_slice(self.reduced_costs);
+        out.iterations = self.iterations;
+        out.solve_time_seconds = self.solve_time_seconds;
     }
 }
 
 /// Owned LP solution for when data must outlive the solver borrow.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LpSolution {
     /// Optimal objective value (minimization sense).
     pub objective: f64,
@@ -607,6 +618,86 @@ mod tests {
         assert_eq!(owned.reduced_costs, reduced_costs);
         assert_eq!(owned.iterations, 100);
         assert!((owned.solve_time_seconds - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn copy_into_matches_to_owned_bits() {
+        let primal = [1.0, -0.0, f64::MIN_POSITIVE, 1.0 / 3.0];
+        let dual = [0.1 + 0.2, -7.5];
+        let reduced_costs = [f64::NEG_INFINITY, 0.0, 2.5e-300, -1.0];
+        let view = SolutionView {
+            objective: 42.0 / 7.0,
+            primal: &primal,
+            dual: &dual,
+            reduced_costs: &reduced_costs,
+            iterations: 100,
+            solve_time_seconds: 0.5,
+        };
+
+        let owned = view.to_owned();
+        let mut copied = LpSolution::default();
+        view.copy_into(&mut copied);
+
+        let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(copied.objective.to_bits(), owned.objective.to_bits());
+        assert_eq!(bits(&copied.primal), bits(&owned.primal));
+        assert_eq!(bits(&copied.dual), bits(&owned.dual));
+        assert_eq!(bits(&copied.reduced_costs), bits(&owned.reduced_costs));
+        assert_eq!(bits(&copied.primal), bits(&primal));
+        assert_eq!(copied.iterations, owned.iterations);
+        assert_eq!(
+            copied.solve_time_seconds.to_bits(),
+            owned.solve_time_seconds.to_bits()
+        );
+    }
+
+    #[test]
+    fn copy_into_reuses_the_buffer() {
+        let primal = [1.0, 2.0, 3.0];
+        let dual = [0.5, 0.25];
+        let reduced_costs = [0.0, 0.0, 0.0];
+        let view = SolutionView {
+            objective: 1.0,
+            primal: &primal,
+            dual: &dual,
+            reduced_costs: &reduced_costs,
+            iterations: 1,
+            solve_time_seconds: 0.0,
+        };
+        let mut out = LpSolution {
+            primal: Vec::with_capacity(8),
+            dual: Vec::with_capacity(8),
+            reduced_costs: Vec::with_capacity(8),
+            ..LpSolution::default()
+        };
+        out.primal.extend([9.0; 5]);
+        let pointers = (
+            out.primal.as_ptr(),
+            out.dual.as_ptr(),
+            out.reduced_costs.as_ptr(),
+        );
+
+        view.copy_into(&mut out);
+
+        assert_eq!(
+            (
+                out.primal.as_ptr(),
+                out.dual.as_ptr(),
+                out.reduced_costs.as_ptr()
+            ),
+            pointers
+        );
+        assert_eq!(
+            (
+                out.primal.capacity(),
+                out.dual.capacity(),
+                out.reduced_costs.capacity()
+            ),
+            (8, 8, 8)
+        );
+        assert_eq!(out.primal, primal);
+        assert_eq!(out.dual, dual);
+        assert_eq!(out.reduced_costs, reduced_costs);
     }
 
     #[test]
