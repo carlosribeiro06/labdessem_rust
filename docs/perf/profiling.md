@@ -13,8 +13,11 @@ A measurement cites a case by name. The four synthetic cases are the constants `
 | `synthetic-large` | 2026 | 250 | 400 | 120 | 40 | 4 | 48 | 4.0 | `heap_profile` |
 | `synthetic-low-injection` | 2026 | 200 | 400 | 15 | 5 | 4 | 24 | 4.0 | `heap_profile` |
 | `24barras` | - | from `examples/24Barras` | | | | | | | `heap_profile`, the phase timers and the RSS of `labdessem run` |
+| `24barras-fpha` | - | from `examples/24Barras` | | | | | | | the FPHA fit (section `FPHA fit`) |
 
 `Thermals` counts the drawn plants; one slack thermal per submarket is added on top. Changing the seed or a dimension of a constant changes the `System` and invalidates every number already measured on that case.
+
+`24barras-fpha` is `24barras` with `FPHA` set to `"computed"` and `EngMax` set to `0` in the `study_config.json` of a copy, the same edits as the golden variant `r77_fpha_calculada`. The synthetic cases have no geometry and never fit the FPHA.
 
 The rule: every claim of time or memory names the case (`performance.md` section 8, `memory.md` section 8). A "faster" with no case is not a claim.
 
@@ -57,7 +60,7 @@ They appear in two places:
 - the `phases:` lines of the `Process` block that `labdessem run` prints on stderr, one per step, with `build`, `template`, `solver`, `extract` and `relaxed` (no `stage_total`);
 - the fields `build_s=`, `template_s=`, `solver_s=`, `extract_s=`, `total_s=` and `relaxed=` of the `step=` lines of `heap_profile`.
 
-What stays outside them: reading the input, the FPHA fit and writing the output. The FPHA fit (`fpha_integration::compute_fpha`) runs before the simulation, and only when the case computes FPHA, so neither these timers nor `heap_profile` see it.
+What stays outside them: reading the input, the FPHA fit and writing the output. The FPHA fit (`fpha_integration::compute_fpha`) runs before the simulation, and only when the case computes FPHA, so neither these timers nor `heap_profile` see it. Section `FPHA fit` times it.
 
 ```bash
 cargo build --profile profiling -p labdessem-cli
@@ -67,6 +70,37 @@ cp -r examples/24Barras "$CASE"
 ```
 
 `labdessem run` writes `RESULTADOS` inside the case directory, so run it on a copy.
+
+## FPHA fit
+
+`compute_fpha` (`crates/labdessem-cli/src/fpha_integration.rs`) calls `fit_system` (`crates/labdessem-model/src/production/assembly.rs`), which fits the planes plant by plant, in sequence, before the simulation. It runs only when the case computes FPHA, and no timer in the code covers it.
+
+The block below times it from outside. It stamps each stderr line of `labdessem run` with `$EPOCHREALTIME` as the line arrives (`LC_ALL=C` keeps the decimal point):
+
+- the fit is the interval between `Computing FPHA planes from geometry data` and `FPHA computation complete`;
+- the run is the interval between the first and the last stderr line;
+- both intervals leave out the start and the end of the process, so the share is an upper bound.
+
+```bash
+export LC_ALL=C
+cargo build --profile profiling -p labdessem-cli
+BIN="${CARGO_TARGET_DIR:-target}/profiling/labdessem"
+WORK=$(mktemp -d)
+for run in 1 2 3 4 5; do
+  CASE="$WORK/run$run"
+  cp -r examples/24Barras "$CASE"
+  sed -i -e 's/"FPHA": "constant_productivity"/"FPHA": "computed"/' -e 's/"EngMax": 1/"EngMax": 0/' "$CASE/study_config.json"
+  grep -q '"FPHA": "computed"' "$CASE/study_config.json"
+  grep -q '"EngMax": 0' "$CASE/study_config.json"
+  "$BIN" run "$CASE" 2>&1 >/dev/null \
+    | while IFS= read -r line; do printf '%s %s\n' "$EPOCHREALTIME" "$line"; done \
+    | awk 'NR == 1 {first = $1} /^[0-9.]+ Computing FPHA planes from geometry data/ {fit_start = $1} /^[0-9.]+ FPHA computation complete/ {fit_end = $1} {last = $1} END {printf "fit_s=%.6f run_s=%.3f share=%.5f\n", fit_end - fit_start, last - first, (fit_end - fit_start) / (last - first)}'
+done
+```
+
+On `24barras-fpha`, at commit `cff56f7`, on the reference machine at rest (`## Environment` of `docs/perf/e4-results.md`), the medians of 5 runs are `fit_s` 1.589 ms, `run_s` 2.238 s and `share` 0.07 %.
+
+The fit stays serial. Fitting plant by plant in parallel pays only when the median share reaches 10 % on a named case: with 4 threads the gain is at most 75 % of the fit, and below that share it falls inside the spread of about 7 % in section `Benchmarks`.
 
 ## Heap profile
 
