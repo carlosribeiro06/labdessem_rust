@@ -4,6 +4,12 @@
 //!
 //! Use [`write_all_results`] to write all simulation outputs at once.
 //!
+//! ## Output Files
+//!
+//! [`OutputFile`] declares every result file by name, and [`OutputPlan`] gives the files a study
+//! writes, from its `study_config.json`. [`RUN_COMPLETE_MARKER`] and [`RUN_PARTIAL_MARKER`] name
+//! the two run markers.
+//!
 //! ## Individual Writers
 //!
 //! | Writer | Output File |
@@ -22,6 +28,7 @@
 //! | [`write_network_infeasibility_csv`] | resultado_inviabilidade_rede.csv |
 //! | [`write_cmb_csv`] | resultado_cmobar.csv |
 
+pub mod catalog;
 pub mod common;
 pub mod fpha_computed;
 pub mod helpers;
@@ -37,6 +44,7 @@ pub mod summary;
 pub mod thermal;
 pub mod types;
 
+pub use catalog::{OutputFile, OutputPlan, RUN_COMPLETE_MARKER, RUN_PARTIAL_MARKER};
 pub use common::{csv_with_header, volume_hm3_to_flow_m3s, write_csv_file};
 pub use fpha_computed::write_fpha_computed;
 pub use helpers::{

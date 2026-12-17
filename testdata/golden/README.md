@@ -79,7 +79,8 @@ path.
   file has no such column in its header, the capture fails with `mask column TempoResolucaoSeg
   missing`.
 - Excluded: `execucao_completa.json` and `execucao.partial`, the run markers of the E5 plan
-  (ADR-013), which are not part of the result. They are the `RUN_MARKERS` constant.
+  (ADR-013), which are not part of the result. They are `RUN_COMPLETE_MARKER` and
+  `RUN_PARTIAL_MARKER` of `labdessem_io::output`.
 - A subdirectory in `RESULTADOS` fails the capture.
 
 ## Threads

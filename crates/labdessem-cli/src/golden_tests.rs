@@ -14,6 +14,10 @@ use labdessem_core::test_support::{
     },
 };
 
+use labdessem_io::{
+    output::{OutputPlan, RUN_COMPLETE_MARKER, RUN_PARTIAL_MARKER},
+    read_study_config,
+};
 use labdessem_model::{Model, SolveMode, indexing::Indexing};
 use labdessem_simulation::{IterationStage, SimulationError};
 use labdessem_solver::model_to_lp_template;
@@ -22,7 +26,6 @@ use crate::run::{RunOutcome, run_case};
 
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
 const THREADS_ENV: &str = "LABDESSEM_GOLDEN_THREADS";
-const RUN_MARKERS: &[&str] = &["execucao_completa.json", "execucao.partial"];
 const LINES_CSV: &str = "OPER/OPER_LINHA.csv";
 const MASKS: &[(&str, &str)] = &[("resultado_processo_iter.csv", "TempoResolucaoSeg")];
 
@@ -536,6 +539,10 @@ fn masked(name: &str, bytes: Vec<u8>) -> Vec<u8> {
         .into_bytes()
 }
 
+fn is_run_marker(name: &str) -> bool {
+    name == RUN_COMPLETE_MARKER || name == RUN_PARTIAL_MARKER
+}
+
 fn csv_bundle(output_dir: &Path) -> CsvBundle {
     let mut bundle = CsvBundle::new();
     let entries = fs::read_dir(output_dir)
@@ -553,7 +560,7 @@ fn csv_bundle(output_dir: &Path) -> CsvBundle {
                 .is_file(),
             "RESULTADOS/{name} is not a regular file"
         );
-        if RUN_MARKERS.contains(&name.as_str()) {
+        if is_run_marker(&name) {
             continue;
         }
         let bytes = fs::read(entry.path()).expect("read a RESULTADOS file");
@@ -678,6 +685,33 @@ fn golden_models_convert_without_error(id: &str, outcome: &RunOutcome) {
     }
 }
 
+/// The names in `RESULTADOS`, without the run markers, must be the files `OutputPlan` lists for the
+/// `study_config.json` of the derived case. Runs inside each `Expect::Run` golden test.
+fn result_names_match_the_catalog(id: &str, case_path: &Path, output_dir: &Path) {
+    let config = read_study_config(case_path.join("study_config.json"))
+        .unwrap_or_else(|error| panic!("catalog: {id}: {error}"));
+    let expected: BTreeSet<String> = OutputPlan::from_config(&config)
+        .expected()
+        .iter()
+        .map(|file| file.file_name().to_owned())
+        .collect();
+    let found: BTreeSet<String> = fs::read_dir(output_dir)
+        .unwrap_or_else(|error| panic!("{}: {error}", output_dir.display()))
+        .map(|entry| {
+            entry
+                .expect("directory entry of RESULTADOS")
+                .file_name()
+                .into_string()
+                .expect("UTF-8 file name in RESULTADOS")
+        })
+        .filter(|name| !is_run_marker(name))
+        .collect();
+    assert!(
+        found == expected,
+        "catalog: {id}: RESULTADOS holds {found:?} but OutputPlan expects {expected:?}"
+    );
+}
+
 fn capture(spec: &VariantSpec) -> GoldenCapture {
     let case = DerivedCase::from_example("24Barras").expect("derived case from examples/24Barras");
     (spec.edits)(&case).unwrap_or_else(|error| panic!("edits: {}: {error}", spec.id));
@@ -687,6 +721,7 @@ fn capture(spec: &VariantSpec) -> GoldenCapture {
                 panic!("coverage: {}: {reason}", spec.id);
             }
             golden_models_convert_without_error(spec.id, &outcome);
+            result_names_match_the_catalog(spec.id, case.path(), &outcome.output_dir);
             GoldenCapture {
                 record: record_of(&outcome),
                 csv: csv_bundle(&outcome.output_dir),

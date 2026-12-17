@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HighsSolver::with_capacity(rows, cols, nnz)` reserves the buffers of the backend once for the largest model of a run; `HighsSolver::new` still reserves nothing
 - `SolutionView::copy_into(&mut LpSolution)` copies a solution into an existing buffer, the reusing form of `to_owned`
 - `FlowCutInput::entry_count()` gives the largest number of terms one flow cut can have
+- `labdessem_io::output::{OutputFile, OutputPlan, RUN_COMPLETE_MARKER, RUN_PARTIAL_MARKER}` declare the result files in one place
+  - `OutputFile::ALL` lists the 14 result CSV files in a fixed order and `OutputFile::file_name` gives each name; `OutputPlan::from_config(&StudyConfig)` gives the files a study writes: the eight fixed ones, the FCF file when `FCF != 0`, the four network files when `rede != 0` and the FPHA file when `FPHA` is `"computed"`
+  - `RUN_COMPLETE_MARKER` (`execucao_completa.json`) and `RUN_PARTIAL_MARKER` (`execucao.partial`) name the run markers. Nothing writes them yet, and no result file changes
 
 ### Changed
 - Every result file is written to `<name>.tmp` in the same directory, flushed, synced to disk and renamed over its final name, so a reader never sees a half-written CSV under the final name

@@ -85,6 +85,7 @@ labdessem-io/src/
 │   └── future_cost.rs # FCF binary file reader
 ├── output/
 │   ├── mod.rs         # Output module exports
+│   ├── catalog.rs     # OutputFile, OutputPlan: the result files of a run, and the run marker names
 │   ├── common.rs      # csv_with_header(), write_csv_file()
 │   ├── helpers.rs     # Period conversion utilities
 │   ├── orchestrator.rs # write_all_results
