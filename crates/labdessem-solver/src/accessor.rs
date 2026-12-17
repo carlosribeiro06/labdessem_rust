@@ -1,40 +1,29 @@
 //! Solution accessor for typed, index-based access to LP solution data.
 
-use labdessem_model::RowLayout;
-use labdessem_model::indexing::{ColumnOffsets, Indexing};
+use labdessem_model::{ColumnLayout, RowLayout, VarFamily};
 
 use crate::types::LpSolution;
 
 /// Ergonomic wrapper for index-based solution access.
 ///
-/// Combines `LpSolution` arrays with `ColumnOffsets` to provide typed accessor methods for each
-/// variable. The dual accessors take the `RowLayout` of the model that produced the solution.
+/// Combines `LpSolution` arrays with the layouts of the model that produced the solution: the
+/// primal accessors read their positions from the `ColumnLayout` given to [`SolutionAccessor::new`]
+/// and the dual accessors from the `RowLayout` they take.
 pub struct SolutionAccessor<'a> {
     solution: &'a LpSolution,
-    col_offsets: ColumnOffsets,
+    columns: &'a ColumnLayout,
     horizon: usize,
-    num_hydro_plants: usize,
-    num_hydro_units: usize,
-    num_thermal_units: usize,
-    num_renewable_plants: usize,
-    num_pumping_plants: usize,
 }
 
 impl<'a> SolutionAccessor<'a> {
-    /// Create a new accessor from solution and indexing data.
+    /// Create a new accessor. `columns` is the column layout of the model that produced
+    /// `solution`, and `horizon` the number of periods of that model.
     #[must_use]
-    pub fn new(solution: &'a LpSolution, indexing: &Indexing, horizon: usize) -> Self {
-        let col_offsets = indexing.compute_column_offsets(horizon);
-
+    pub fn new(solution: &'a LpSolution, columns: &'a ColumnLayout, horizon: usize) -> Self {
         Self {
             solution,
-            col_offsets,
+            columns,
             horizon,
-            num_hydro_plants: indexing.hydro_plant_entries.len(),
-            num_hydro_units: indexing.hydro_units,
-            num_thermal_units: indexing.thermal_units,
-            num_renewable_plants: indexing.renewable_plants,
-            num_pumping_plants: indexing.pumping_plants,
         }
     }
 
@@ -60,68 +49,63 @@ impl<'a> SolutionAccessor<'a> {
         &self.solution.dual
     }
 
-    /// Returns the column offsets.
-    #[must_use]
-    pub fn col_offsets(&self) -> &ColumnOffsets {
-        &self.col_offsets
-    }
-
     // -------------------------------------------------------------------------
     // Primal variable accessors
     // -------------------------------------------------------------------------
 
+    fn at(&self, family: VarFamily, local: usize) -> f64 {
+        let range = self.columns.range(family);
+        debug_assert!(
+            local < range.len(),
+            "{family:?} has {} columns, not {local}",
+            range.len()
+        );
+        self.solution.primal[range.start + local]
+    }
+
     /// Thermal generation for unit at given period.
     #[must_use]
     pub fn thermal_generation(&self, unit_idx: usize, period: usize) -> f64 {
-        debug_assert!(unit_idx < self.num_thermal_units);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.thermal_generation + unit_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(
+            VarFamily::ThermalGeneration,
+            unit_idx * self.horizon + period,
+        )
     }
 
     /// Hydro generation for unit at given period.
     #[must_use]
     pub fn hydro_generation(&self, unit_idx: usize, period: usize) -> f64 {
-        debug_assert!(unit_idx < self.num_hydro_units);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.hydro_generation + unit_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(VarFamily::HydroGeneration, unit_idx * self.horizon + period)
     }
 
     /// Hydro turbining for unit at given period.
     #[must_use]
     pub fn hydro_turbining(&self, unit_idx: usize, period: usize) -> f64 {
-        debug_assert!(unit_idx < self.num_hydro_units);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.hydro_turbining + unit_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(VarFamily::HydroTurbining, unit_idx * self.horizon + period)
     }
 
     /// Hydro spillage for plant at given period.
     #[must_use]
     pub fn hydro_spillage(&self, plant_idx: usize, period: usize) -> f64 {
-        debug_assert!(plant_idx < self.num_hydro_plants);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.hydro_spillage + plant_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(VarFamily::HydroSpillage, plant_idx * self.horizon + period)
     }
 
     /// Hydro diversion for plant at given period.
     #[must_use]
     pub fn hydro_diversion(&self, plant_idx: usize, period: usize) -> f64 {
-        debug_assert!(plant_idx < self.num_hydro_plants);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.hydro_diversion + plant_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(VarFamily::HydroDiversion, plant_idx * self.horizon + period)
     }
 
     /// Pumping for plant at given period.
     #[must_use]
     pub fn pumping(&self, plant_idx: usize, period: usize) -> f64 {
-        debug_assert!(plant_idx < self.num_pumping_plants);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.pumping + plant_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(VarFamily::Pumping, plant_idx * self.horizon + period)
     }
 
     /// Hydro volume (hm3) of `plant_idx` at volume slot `slot`.
@@ -130,82 +114,67 @@ impl<'a> SolutionAccessor<'a> {
     /// The volume at the start of period `t` is therefore slot `t`.
     #[must_use]
     pub fn hydro_volume(&self, plant_idx: usize, slot: usize) -> f64 {
-        debug_assert!(plant_idx < self.num_hydro_plants);
         debug_assert!(slot <= self.horizon);
-        let idx = self.col_offsets.hydro_volume + plant_idx * (self.horizon + 1) + slot;
-        self.solution.primal[idx]
+        self.at(
+            VarFamily::HydroVolume,
+            plant_idx * (self.horizon + 1) + slot,
+        )
     }
 
     /// Future cost function value.
     #[must_use]
     pub fn future_cost(&self) -> f64 {
-        self.solution.primal[self.col_offsets.future_cost]
+        self.at(VarFamily::FutureCost, 0)
     }
 
     /// Renewable generation for plant at given period.
     #[must_use]
     pub fn renewable_generation(&self, plant_idx: usize, period: usize) -> f64 {
-        debug_assert!(plant_idx < self.num_renewable_plants);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.renewable_generation + plant_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(
+            VarFamily::RenewableGeneration,
+            plant_idx * self.horizon + period,
+        )
     }
 
     /// Interchange flow for given entry index.
     #[must_use]
     pub fn interchange(&self, entry_idx: usize) -> f64 {
-        let idx = self.col_offsets.interchange + entry_idx;
-        self.solution.primal[idx]
+        self.at(VarFamily::Interchange, entry_idx)
     }
 
     /// Thermal commitment for unit at given period.
     #[must_use]
     pub fn thermal_commitment(&self, unit_idx: usize, period: usize) -> f64 {
-        debug_assert!(unit_idx < self.num_thermal_units);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.thermal_commitment + unit_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(
+            VarFamily::ThermalCommitment,
+            unit_idx * self.horizon + period,
+        )
     }
 
     /// Thermal startup for unit at given period.
     #[must_use]
     pub fn thermal_startup(&self, unit_idx: usize, period: usize) -> f64 {
-        debug_assert!(unit_idx < self.num_thermal_units);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.thermal_startup + unit_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(VarFamily::ThermalStartup, unit_idx * self.horizon + period)
     }
 
     /// Thermal shutdown for unit at given period.
     #[must_use]
     pub fn thermal_shutdown(&self, unit_idx: usize, period: usize) -> f64 {
-        debug_assert!(unit_idx < self.num_thermal_units);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.thermal_shutdown + unit_idx * self.horizon + period;
-        self.solution.primal[idx]
+        self.at(VarFamily::ThermalShutdown, unit_idx * self.horizon + period)
     }
 
-    /// Hydro commitment for unit at given period.
+    /// Hydro commitment for unit at given period; 0.0 past the end of the solution.
     #[must_use]
     pub fn hydro_commitment(&self, unit_idx: usize, period: usize) -> f64 {
-        debug_assert!(unit_idx < self.num_hydro_units);
         debug_assert!(period < self.horizon);
-        let idx = self.col_offsets.hydro_commitment + unit_idx * self.horizon + period;
+        // DEBT(DEBT-003): without hydro commitment columns this reads the position where they would sit
+        let start = self.columns.range(VarFamily::HydroCommitment).start;
+        let idx = start + unit_idx * self.horizon + period;
         self.solution.primal.get(idx).copied().unwrap_or(0.0)
-    }
-
-    /// Network flow slack at given index.
-    #[must_use]
-    pub fn network_flow_slack(&self, idx: usize) -> f64 {
-        let offset = self.col_offsets.network_flow_slack + idx;
-        self.solution.primal.get(offset).copied().unwrap_or(0.0)
-    }
-
-    /// Operational limit slack at given index.
-    #[must_use]
-    pub fn operational_limit_slack(&self, idx: usize) -> f64 {
-        let offset = self.col_offsets.operational_limit_slack + idx;
-        self.solution.primal.get(offset).copied().unwrap_or(0.0)
     }
 
     // -------------------------------------------------------------------------
@@ -249,65 +218,30 @@ mod tests {
     use crate::{HighsSolver, SolverInterface, model_to_lp_template};
     use labdessem_io::read_study_from_path;
     use labdessem_model::constraints::{ConstraintSense, ConstraintSet, LinearConstraint};
-    use labdessem_model::indexing::{
-        HydroPlantIndex, HydroUnitIndex, Indexing, RenewablePlantIndex, ThermalUnitIndex,
-    };
-    use labdessem_model::{Model, RowLayout, RowRef, SolveMode};
+    use labdessem_model::variables::{Variable, VariableDomain, Variables};
+    use labdessem_model::{ColumnLayout, Model, RowLayout, RowRef, SolveMode, VarFamily, VarRef};
 
-    fn test_indexing() -> Indexing {
-        // SubmarketId is re-exported from labdessem_core via labdessem_model
-        // We access it through a full path since solver doesn't depend on core
-        Indexing {
-            hydro_plant_entries: vec![HydroPlantIndex {
-                plant_idx: 0,
-                submarket_idx: 0,
-            }],
-            thermal_unit_entries: vec![
-                ThermalUnitIndex {
-                    plant_idx: 0,
-                    unit_idx: 0,
-                    submarket_idx: 0,
-                },
-                ThermalUnitIndex {
-                    plant_idx: 0,
-                    unit_idx: 1,
-                    submarket_idx: 0,
-                },
-            ],
-            hydro_unit_entries: vec![HydroUnitIndex {
-                plant_idx: 0,
-                group_idx: 0,
-                unit_idx: 0,
-                submarket_idx: 0,
-            }],
-            renewable_plant_entries: vec![RenewablePlantIndex {
-                plant_idx: 0,
-                submarket_idx: 0,
-            }],
-            pumping_plant_entries: vec![],
-            interchange_entries: vec![],
-            submarket_ids: vec![], // Empty - not used in accessor tests
-            thermal_units: 2,
-            hydro_units: 1,
-            renewable_plants: 1,
-            pumping_plants: 0,
-            buses: 1,
-            submarkets: 1,
-            future_cost_enabled: true,
-            thermal_unit_commitment_enabled: true,
-            hydro_unit_commitment_enabled: true,
+    /// The 24Barras model of `solve_mode` with hydro unit commitment on or off, and its horizon.
+    fn case_model(solve_mode: SolveMode, hydro_commitment: bool) -> (Model, usize) {
+        let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
+        let mut system = read_study_from_path(case).expect("24Barras should be readable");
+        system.hydro_unit_commitment_enabled = hydro_commitment;
+        (
+            Model::from_system(&system, solve_mode),
+            system.horizon.periods,
+        )
+    }
+
+    fn variable() -> Variable {
+        Variable {
+            lower_bound: 0.0,
+            upper_bound: None,
+            domain: VariableDomain::Continuous,
+            fixed_value: None,
         }
     }
 
-    fn two_plant_indexing() -> Indexing {
-        let mut indexing = test_indexing();
-        indexing.hydro_plant_entries.push(HydroPlantIndex {
-            plant_idx: 1,
-            submarket_idx: 0,
-        });
-        indexing
-    }
-
+    /// Column `c` of the primal vector holds `c as f64`, and row `r` of the dual vector `10 * r`.
     fn test_solution(num_cols: usize, num_rows: usize) -> LpSolution {
         LpSolution {
             objective: 42.0,
@@ -319,32 +253,183 @@ mod tests {
         }
     }
 
-    #[test]
-    fn accessor_thermal_generation() {
-        let indexing = test_indexing();
-        let col_offsets = indexing.compute_column_offsets(3);
-        let solution = test_solution(col_offsets.total, 0);
-        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
+    const HORIZON: usize = 3;
+    const THERMAL_UNITS: usize = 2;
+    const HYDRO_UNITS: usize = 5;
+    const HYDRO_PLANTS: usize = 6;
+    const PUMPING_PLANTS: usize = 7;
+    const RENEWABLE_PLANTS: usize = 8;
+    const INTERCHANGES: usize = 11;
 
-        // thermal_generation starts at offset 0
-        // unit 0, period 0 -> index 0
-        assert!((accessor.thermal_generation(0, 0) - 0.0).abs() < 1e-9);
-        // unit 0, period 1 -> index 1
-        assert!((accessor.thermal_generation(0, 1) - 1.0).abs() < 1e-9);
-        // unit 1, period 0 -> index 3
-        assert!((accessor.thermal_generation(1, 0) - 3.0).abs() < 1e-9);
+    /// Variables with every family non-empty and sized apart, the hydro commitment and the slack
+    /// families included, so that an accessor reading another family or the wrong stride is caught.
+    fn variables_of_every_family() -> Variables {
+        let filled = |len: usize| vec![variable(); len];
+        let per_period = |entities: usize| filled(entities * HORIZON);
+        Variables {
+            thermal_generation: per_period(THERMAL_UNITS),
+            hydro_generation: per_period(HYDRO_UNITS),
+            hydro_turbining: per_period(HYDRO_UNITS),
+            hydro_spillage: per_period(HYDRO_PLANTS),
+            hydro_diversion: per_period(HYDRO_PLANTS),
+            pumping: per_period(PUMPING_PLANTS),
+            hydro_volume: filled(HYDRO_PLANTS * (HORIZON + 1)),
+            future_cost: filled(1),
+            renewable_generation: per_period(RENEWABLE_PLANTS),
+            interchange: filled(INTERCHANGES),
+            thermal_commitment: per_period(THERMAL_UNITS),
+            thermal_startup: per_period(THERMAL_UNITS),
+            thermal_shutdown: per_period(THERMAL_UNITS),
+            hydro_commitment: per_period(HYDRO_UNITS),
+            network_flow_slack: filled(2),
+            operational_limit_slack: filled(3),
+        }
     }
 
+    /// Every primal accessor, on every entity and period, reads the column that
+    /// `ColumnLayout::column` gives its variable.
     #[test]
-    fn accessor_hydro_generation() {
-        let indexing = test_indexing();
-        let col_offsets = indexing.compute_column_offsets(3);
-        let solution = test_solution(col_offsets.total, 0);
-        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
+    fn primal_accessors_follow_column_layout() {
+        let columns = ColumnLayout::from_variables(&variables_of_every_family());
+        let solution = test_solution(columns.num_cols(), 0);
+        let accessor = SolutionAccessor::new(&solution, &columns, HORIZON);
 
-        // hydro_generation starts after thermal_generation (2 units × 3 periods = 6)
-        // unit 0, period 0 -> index 6
-        assert!((accessor.hydro_generation(0, 0) - 6.0).abs() < 1e-9);
+        let mut checked = [0_usize; VarFamily::COUNT];
+        let mut check = |family: VarFamily, local: usize, actual: f64| {
+            let column = columns
+                .column(VarRef::new(family, local))
+                .expect("the entity is inside its family");
+            assert_eq!(
+                actual.to_bits(),
+                (column as f64).to_bits(),
+                "{family:?} {local}"
+            );
+            checked[family as usize] += 1;
+        };
+
+        for unit in 0..THERMAL_UNITS {
+            for period in 0..HORIZON {
+                let local = unit * HORIZON + period;
+                check(
+                    VarFamily::ThermalGeneration,
+                    local,
+                    accessor.thermal_generation(unit, period),
+                );
+                check(
+                    VarFamily::ThermalCommitment,
+                    local,
+                    accessor.thermal_commitment(unit, period),
+                );
+                check(
+                    VarFamily::ThermalStartup,
+                    local,
+                    accessor.thermal_startup(unit, period),
+                );
+                check(
+                    VarFamily::ThermalShutdown,
+                    local,
+                    accessor.thermal_shutdown(unit, period),
+                );
+            }
+        }
+        for unit in 0..HYDRO_UNITS {
+            for period in 0..HORIZON {
+                let local = unit * HORIZON + period;
+                check(
+                    VarFamily::HydroGeneration,
+                    local,
+                    accessor.hydro_generation(unit, period),
+                );
+                check(
+                    VarFamily::HydroTurbining,
+                    local,
+                    accessor.hydro_turbining(unit, period),
+                );
+                check(
+                    VarFamily::HydroCommitment,
+                    local,
+                    accessor.hydro_commitment(unit, period),
+                );
+            }
+        }
+        for plant in 0..HYDRO_PLANTS {
+            for period in 0..HORIZON {
+                let local = plant * HORIZON + period;
+                check(
+                    VarFamily::HydroSpillage,
+                    local,
+                    accessor.hydro_spillage(plant, period),
+                );
+                check(
+                    VarFamily::HydroDiversion,
+                    local,
+                    accessor.hydro_diversion(plant, period),
+                );
+            }
+            // each plant owns `HORIZON + 1` volume slots, so its stride is not `HORIZON`
+            for slot in 0..=HORIZON {
+                let local = plant * (HORIZON + 1) + slot;
+                check(
+                    VarFamily::HydroVolume,
+                    local,
+                    accessor.hydro_volume(plant, slot),
+                );
+            }
+        }
+        for plant in 0..PUMPING_PLANTS {
+            for period in 0..HORIZON {
+                check(
+                    VarFamily::Pumping,
+                    plant * HORIZON + period,
+                    accessor.pumping(plant, period),
+                );
+            }
+        }
+        for plant in 0..RENEWABLE_PLANTS {
+            for period in 0..HORIZON {
+                let local = plant * HORIZON + period;
+                check(
+                    VarFamily::RenewableGeneration,
+                    local,
+                    accessor.renewable_generation(plant, period),
+                );
+            }
+        }
+        for entry in 0..INTERCHANGES {
+            check(VarFamily::Interchange, entry, accessor.interchange(entry));
+        }
+        check(VarFamily::FutureCost, 0, accessor.future_cost());
+
+        // every column of every family an accessor reads was compared
+        for family in VarFamily::ALL {
+            let len = columns.range(family).len();
+            assert!(len > 0, "{family:?} is empty");
+            let accessed = match family {
+                VarFamily::NetworkFlowSlack | VarFamily::OperationalLimitSlack => 0,
+                _ => len,
+            };
+            assert_eq!(checked[family as usize], accessed, "{family:?}");
+        }
+        assert_eq!(accessor.objective(), 42.0);
+        assert_eq!(accessor.primal_slice().len(), columns.num_cols());
+    }
+
+    /// With hydro unit commitment off the model has no hydro commitment columns, and, without
+    /// slack columns either, the accessor reads past the end of the solution and gets 0.0.
+    #[test]
+    fn hydro_commitment_without_commitment_columns_reads_zero() {
+        let (model, horizon) = case_model(SolveMode::MixedIntegerLinearProgramming, false);
+        let columns = ColumnLayout::from_variables(&model.variables);
+        assert!(columns.range(VarFamily::HydroCommitment).is_empty());
+        let solution = test_solution(columns.num_cols(), 0);
+        let accessor = SolutionAccessor::new(&solution, &columns, horizon);
+
+        assert!(model.indexing.hydro_units > 0);
+        for unit in 0..model.indexing.hydro_units {
+            for period in 0..horizon {
+                assert_eq!(accessor.hydro_commitment(unit, period), 0.0);
+            }
+        }
     }
 
     fn rows_of(rows: &[RowRef]) -> RowLayout {
@@ -364,8 +449,8 @@ mod tests {
 
     #[test]
     fn accessor_balance_duals_follow_the_layout_and_stop_at_the_vector() {
-        let indexing = test_indexing();
-        let col_offsets = indexing.compute_column_offsets(3);
+        let (model, _) = case_model(SolveMode::LinearProgramming, false);
+        let columns = ColumnLayout::from_variables(&model.variables);
         let demand = |submarket, period| RowRef::DemandBalance { submarket, period };
         let hydro = |plant, period| RowRef::HydroBalance { plant, period };
         let rows = rows_of(&[
@@ -377,8 +462,8 @@ mod tests {
             hydro(0, 1),
             hydro(0, 2),
         ]);
-        let solution = test_solution(col_offsets.total, 6);
-        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
+        let solution = test_solution(columns.num_cols(), 6);
+        let accessor = SolutionAccessor::new(&solution, &columns, 3);
 
         // dual of row i is 10 * i; the demand rows start after the interchange row
         assert_eq!(accessor.demand_balance_dual(&rows, 0, 0), Some(10.0));
@@ -392,8 +477,8 @@ mod tests {
         assert_eq!(accessor.hydro_balance_dual(&rows, 1, 0), None);
 
         // the last demand row is row 3, past the three duals
-        let short = test_solution(col_offsets.total, 3);
-        let accessor = SolutionAccessor::new(&short, &indexing, 3);
+        let short = test_solution(columns.num_cols(), 3);
+        let accessor = SolutionAccessor::new(&short, &columns, 3);
         assert_eq!(accessor.demand_balance_dual(&rows, 0, 1), Some(20.0));
         assert_eq!(accessor.demand_balance_dual(&rows, 0, 2), None);
     }
@@ -428,9 +513,10 @@ mod tests {
         let plants = model.indexing.hydro_plant_entries.len();
         assert!(submarkets > 1 && plants > 1 && horizon > 1);
 
+        let columns = ColumnLayout::from_variables(&model.variables);
         let mut checked = 0;
         for solution in [&solved, &distinct] {
-            let accessor = SolutionAccessor::new(solution, &model.indexing, horizon);
+            let accessor = SolutionAccessor::new(solution, &columns, horizon);
             let old = |row: usize| solution.dual.get(row).copied().unwrap_or(0.0);
             for period in 0..horizon {
                 for submarket in 0..submarkets {
@@ -448,35 +534,5 @@ mod tests {
             }
         }
         assert_eq!(checked, 2 * horizon * (submarkets + plants));
-    }
-
-    #[test]
-    fn accessor_objective() {
-        let indexing = test_indexing();
-        let col_offsets = indexing.compute_column_offsets(3);
-        let solution = test_solution(col_offsets.total, 0);
-        let accessor = SolutionAccessor::new(&solution, &indexing, 3);
-
-        assert!((accessor.objective() - 42.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn hydro_volume_reads_horizon_plus_one_layout() {
-        const H: usize = 3;
-        let indexing = two_plant_indexing();
-        let col_offsets = indexing.compute_column_offsets(H);
-        let solution = test_solution(col_offsets.total, 0);
-        let accessor = SolutionAccessor::new(&solution, &indexing, H);
-
-        // slot 0 is the initial volume, slot H is the end of the last period, and
-        // plant 1 starts at stride H + 1 (not H).
-        for p in 0..2 {
-            for slot in 0..=H {
-                assert_eq!(
-                    accessor.hydro_volume(p, slot),
-                    (col_offsets.hydro_volume + p * (H + 1) + slot) as f64
-                );
-            }
-        }
     }
 }

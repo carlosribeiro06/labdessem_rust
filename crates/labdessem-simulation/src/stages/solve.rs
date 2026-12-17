@@ -749,7 +749,9 @@ fn solve_stage_in(
     };
     let solve_time = started_at.elapsed();
     if let Some(state) = max_swallowing {
-        state.after_solve(system, &indexing, stage, iteration, solve_mode, &summary);
+        state.after_solve(
+            system, &indexing, stage, iteration, solve_mode, &summary, &columns,
+        );
     }
     let mut violations = Vec::new();
     detect_flow_violations(
@@ -922,7 +924,9 @@ pub(crate) fn solve_stage_without_network(
     };
     let solve_time = started_at.elapsed();
     if let Some(state) = max_swallowing {
-        state.after_solve(system, &indexing, stage, iteration, solve_mode, &summary);
+        state.after_solve(
+            system, &indexing, stage, iteration, solve_mode, &summary, &columns,
+        );
     }
 
     println!(

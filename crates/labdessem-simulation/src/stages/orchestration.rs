@@ -91,7 +91,7 @@ pub(super) fn run_simulation_with_state(
     }?;
     result.max_swallowing = max_swallowing
         .as_deref()
-        .map(|state| state.outcome(system, &result.cmo_solution))
+        .map(|state| state.outcome(system, &result.cmo_solution, &result.cmo_columns))
         .transpose()?;
     Ok(result)
 }
@@ -196,6 +196,7 @@ fn run_iterative_simulation_strategy(
             steps,
             cmo_solution,
             cmo_rows,
+            cmo_columns,
             final_violations: milp_violations,
             accumulated_flow_cuts: accumulated_cuts.len(),
             final_line_flows,
@@ -299,6 +300,7 @@ fn run_iterative_simulation_strategy(
         steps,
         cmo_solution,
         cmo_rows,
+        cmo_columns,
         final_violations,
         accumulated_flow_cuts: accumulated_cuts.len(),
         final_line_flows,
@@ -392,6 +394,7 @@ fn run_single_milp_simulation(
             steps,
             cmo_solution,
             cmo_rows,
+            cmo_columns,
             final_violations,
             accumulated_flow_cuts: accumulated_cuts.len(),
             final_line_flows,
@@ -425,6 +428,7 @@ fn run_single_milp_simulation(
     let StageSolution {
         solution: cmo_solution,
         rows: cmo_rows,
+        columns: cmo_columns,
         constraints: cmo_constraints,
         ..
     } = solve_stage_without_network(
@@ -453,6 +457,7 @@ fn run_single_milp_simulation(
         steps,
         cmo_solution,
         cmo_rows,
+        cmo_columns,
         final_violations: Vec::new(),
         accumulated_flow_cuts: 0,
         final_line_flows: Vec::new(),
@@ -506,6 +511,7 @@ fn run_simulation_without_network(
     let StageSolution {
         solution: cmo_solution,
         rows: cmo_rows,
+        columns: cmo_columns,
         constraints: cmo_constraints,
         ..
     } = solve_stage_without_network(
@@ -534,6 +540,7 @@ fn run_simulation_without_network(
         steps,
         cmo_solution,
         cmo_rows,
+        cmo_columns,
         final_violations: Vec::new(),
         accumulated_flow_cuts: 0,
         final_line_flows: Vec::new(),

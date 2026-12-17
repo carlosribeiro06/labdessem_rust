@@ -3,16 +3,19 @@
 use std::collections::HashMap;
 
 use labdessem_core::system::System;
-use labdessem_model::indexing::Indexing;
-use labdessem_model::{RowFamily, RowLayout, names};
+use labdessem_model::{ColumnLayout, RowFamily, RowLayout, names};
 use labdessem_simulation::SimulationError;
 use labdessem_solver::{LpSolution, SolutionAccessor};
 
-/// Build variable_values HashMap from solution for output writers.
-pub fn build_variable_values(system: &System, solution: &LpSolution) -> HashMap<String, f64> {
-    let indexing = Indexing::from_system(system);
+/// Build variable_values HashMap from solution for output writers. `columns` is the column layout
+/// of the model that produced `solution`.
+pub fn build_variable_values(
+    system: &System,
+    solution: &LpSolution,
+    columns: &ColumnLayout,
+) -> HashMap<String, f64> {
     let horizon = system.horizon.periods;
-    let accessor = SolutionAccessor::new(solution, &indexing, horizon);
+    let accessor = SolutionAccessor::new(solution, columns, horizon);
 
     let mut variable_values = HashMap::new();
 
@@ -95,16 +98,17 @@ pub fn build_variable_values(system: &System, solution: &LpSolution) -> HashMap<
     variable_values
 }
 
-/// Build constraint_duals HashMap from solution for output writers. `rows` is the row layout of
-/// the model that produced `solution`; a balance row without a dual is a `MissingDualRow` error.
+/// Build constraint_duals HashMap from solution for output writers. `columns` and `rows` are the
+/// column and row layouts of the model that produced `solution`; a balance row without a dual is a
+/// `MissingDualRow` error.
 pub fn build_constraint_duals(
     system: &System,
     solution: &LpSolution,
+    columns: &ColumnLayout,
     rows: &RowLayout,
 ) -> Result<HashMap<String, f64>, SimulationError> {
-    let indexing = Indexing::from_system(system);
     let horizon = system.horizon.periods;
-    let accessor = SolutionAccessor::new(solution, &indexing, horizon);
+    let accessor = SolutionAccessor::new(solution, columns, horizon);
 
     let mut constraint_duals = HashMap::new();
 
@@ -148,17 +152,18 @@ mod tests {
     use super::build_constraint_duals;
     use labdessem_core::system::System;
     use labdessem_io::read_study_from_path;
-    use labdessem_model::{Model, RowFamily, RowLayout, SolveMode, names};
+    use labdessem_model::{ColumnLayout, Model, RowFamily, RowLayout, SolveMode, names};
     use labdessem_simulation::SimulationError;
     use labdessem_solver::LpSolution;
 
-    fn case_rows_and_system() -> (System, RowLayout) {
+    fn case_layouts_and_system() -> (System, ColumnLayout, RowLayout) {
         let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
         let system = read_study_from_path(case).expect("24Barras should be readable");
         let model = Model::from_system(&system, SolveMode::LinearProgrammingWithFixedCommitment);
+        let columns = ColumnLayout::from_variables(&model.variables);
         let rows = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
             .expect("the model rows are in layout order");
-        (system, rows)
+        (system, columns, rows)
     }
 
     fn solution_with(dual: Vec<f64>) -> LpSolution {
@@ -174,7 +179,7 @@ mod tests {
 
     #[test]
     fn constraint_duals_are_keyed_by_the_balance_rows() {
-        let (system, rows) = case_rows_and_system();
+        let (system, columns, rows) = case_layouts_and_system();
         let horizon = system.horizon.periods;
         let (submarkets, plants) = (system.submarkets.len(), system.hydro_plants.len());
         assert!(submarkets > 1 && plants > 1 && horizon > 1);
@@ -182,7 +187,8 @@ mod tests {
             .map(|row| 1.0 + 0.125 * row as f64)
             .collect();
 
-        let duals = build_constraint_duals(&system, &solution_with(dual.clone()), &rows).unwrap();
+        let duals =
+            build_constraint_duals(&system, &solution_with(dual.clone()), &columns, &rows).unwrap();
 
         assert_eq!(duals.len(), (submarkets + plants) * horizon);
         for (s, submarket) in system.submarkets.iter().enumerate() {
@@ -202,13 +208,13 @@ mod tests {
 
     #[test]
     fn constraint_duals_without_a_balance_row_are_missing_dual_row() {
-        let (system, rows) = case_rows_and_system();
+        let (system, columns, rows) = case_layouts_and_system();
         let horizon = system.horizon.periods;
         let demand_rows = system.submarkets.len() * horizon;
 
         let no_hydro = solution_with(vec![1.0; demand_rows]);
         assert!(matches!(
-            build_constraint_duals(&system, &no_hydro, &rows),
+            build_constraint_duals(&system, &no_hydro, &columns, &rows),
             Err(SimulationError::MissingDualRow {
                 family: RowFamily::HydroBalance,
                 index: 0,
@@ -218,7 +224,7 @@ mod tests {
 
         let short_demand = solution_with(vec![1.0; demand_rows - 1]);
         assert!(matches!(
-            build_constraint_duals(&system, &short_demand, &rows),
+            build_constraint_duals(&system, &short_demand, &columns, &rows),
             Err(SimulationError::MissingDualRow {
                 family: RowFamily::DemandBalance,
                 index,

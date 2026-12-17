@@ -16,7 +16,7 @@ use labdessem_model::names::display_period;
 use labdessem_model::swallowing::{
     PlantReference, net_head_m, partial_effective_head_groups, plant_bound_hm3, plant_head_model,
 };
-use labdessem_model::{ModelError, SolveMode};
+use labdessem_model::{ColumnLayout, ModelError, SolveMode};
 use labdessem_solver::accessor::SolutionAccessor;
 use labdessem_solver::types::LpSolution;
 use tracing::{debug, info, warn};
@@ -76,14 +76,14 @@ fn period_average_volume_hm3(
     )
 }
 
-/// Accessor over a solution of the model built for `system`. Max swallowing reads only its volume,
-/// turbining and spillage columns.
+/// Accessor over a solution of the model built for `system`, whose columns are laid out as
+/// `columns`. Max swallowing reads only its volume, turbining and spillage columns.
 fn primal_accessor<'a>(
     system: &System,
     solution: &'a LpSolution,
-    indexing: &Indexing,
+    columns: &'a ColumnLayout,
 ) -> SolutionAccessor<'a> {
-    SolutionAccessor::new(solution, indexing, system.horizon.periods)
+    SolutionAccessor::new(solution, columns, system.horizon.periods)
 }
 
 /// Global unit-entry indices of the units of `plant_idx`, in input order.
@@ -210,7 +210,8 @@ fn initial_bounds(
 }
 
 /// Recalculate every bound of `max_swallowing_bounds` from `solution`, the solution of the previous
-/// solve, with the geometry of `system`.
+/// solve, with the geometry of `system`. `columns` is the column layout of the model that produced
+/// `solution`.
 ///
 /// The bound for period `t` uses the previous solve's average volume over `t`,
 /// `(V[t] + V[t + 1]) / 2` in the accessor slot layout (slot 0 = initial volume,
@@ -231,10 +232,11 @@ fn recalculate_bounds(
     system: &System,
     geometry: &[Option<NetHeadModel>],
     solution: &LpSolution,
+    columns: &ColumnLayout,
     indexing: &Indexing,
     max_swallowing_bounds: &mut MaxSwallowingBounds,
 ) -> WarningSummary<(String, usize)> {
-    let accessor = primal_accessor(system, solution, indexing);
+    let accessor = primal_accessor(system, solution, columns);
     let mut summary = WarningSummary::default();
 
     for (plant_idx, plant) in system.hydro_plants.iter().enumerate() {
@@ -291,16 +293,18 @@ fn diagnostic_warns(diagnostic: &MaxSwallowingDiagnostic) -> bool {
 }
 
 /// Compares the turbining of `solution` with `recomputed` over every plant with units and every
-/// model period, in input order, and logs the result once (ADR-011, R12).
+/// model period, in input order, and logs the result once (ADR-011, R12). `columns` is the column
+/// layout of the model that produced `solution`.
 ///
 /// Plants without units are skipped, like the max swallowing rows of the model.
 fn consistency_diagnostic(
     system: &System,
     indexing: &Indexing,
     solution: &LpSolution,
+    columns: &ColumnLayout,
     recomputed: &MaxSwallowingBounds,
 ) -> Result<MaxSwallowingDiagnostic, SimulationError> {
-    let accessor = primal_accessor(system, solution, indexing);
+    let accessor = primal_accessor(system, solution, columns);
     let duration_hours = system.horizon.period_duration_hours;
     let mut diagnostic = MaxSwallowingDiagnostic::default();
 
@@ -416,7 +420,8 @@ impl MaxSwallowingState {
     /// `next` is recalculated from `solution`.
     ///
     /// Call exactly once per solve, on the solution the solve returns (the relaxed one when
-    /// slack was used), with the `solve_mode` that solve used.
+    /// slack was used) and the column layout of the model that produced it, with the `solve_mode`
+    /// that solve used.
     pub(crate) fn after_solve(
         &mut self,
         system: &System,
@@ -425,9 +430,17 @@ impl MaxSwallowingState {
         iteration: usize,
         solve_mode: SolveMode,
         solution: &LpSolution,
+        columns: &ColumnLayout,
     ) {
         std::mem::swap(&mut self.used, &mut self.next);
-        recalculate_bounds(system, &self.geometry, solution, indexing, &mut self.next);
+        recalculate_bounds(
+            system,
+            &self.geometry,
+            solution,
+            columns,
+            indexing,
+            &mut self.next,
+        );
         debug!(
             stage = stage.label(),
             iteration,
@@ -445,8 +458,8 @@ impl MaxSwallowingState {
     }
 
     /// The outcome of the run (ADR-011), called after its last solve (LP-CALC-CMO) with the
-    /// solution of that solve: `used` built it, `recomputed` is the max swallowing of its solution and
-    /// `diagnostic` compares its turbining with `recomputed`.
+    /// solution of that solve and the column layout of its model: `used` built it, `recomputed` is
+    /// the max swallowing of its solution and `diagnostic` compares its turbining with `recomputed`.
     ///
     /// # Errors
     ///
@@ -456,12 +469,13 @@ impl MaxSwallowingState {
         &self,
         system: &System,
         solution: &LpSolution,
+        columns: &ColumnLayout,
     ) -> Result<MaxSwallowingOutcome, SimulationError> {
         let indexing = Indexing::from_system(system);
         Ok(MaxSwallowingOutcome {
             used: self.used.clone(),
             recomputed: self.next.clone(),
-            diagnostic: consistency_diagnostic(system, &indexing, solution, &self.next)?,
+            diagnostic: consistency_diagnostic(system, &indexing, solution, columns, &self.next)?,
         })
     }
 
@@ -494,7 +508,8 @@ mod tests {
     use labdessem_model::swallowing::{
         PlantReference, net_head_m, plant_bound_hm3, plant_head_model,
     };
-    use labdessem_model::{ModelError, SolveMode};
+    use labdessem_model::variables::Variables;
+    use labdessem_model::{ColumnLayout, ModelError, SolveMode, VarFamily, VarRef};
     use labdessem_solver::types::LpSolution;
     use std::error::Error;
 
@@ -669,26 +684,27 @@ mod tests {
     }
 
     /// Solution whose every volume slot is `volume_hm3`, every unit turbines
-    /// `turbining_hm3` and every spillage is 0.0.
-    fn uniform_solution(system: &System, volume_hm3: f64, turbining_hm3: f64) -> LpSolution {
-        let horizon = system.horizon.periods;
+    /// `turbining_hm3` and every spillage is 0.0, with the column layout of its model.
+    fn uniform_solution(
+        system: &System,
+        volume_hm3: f64,
+        turbining_hm3: f64,
+    ) -> (LpSolution, ColumnLayout) {
         let indexing = Indexing::from_system(system);
-        let offsets = indexing.compute_column_offsets(horizon);
-        let mut primal = vec![0.0; offsets.total];
-        for plant_idx in 0..indexing.hydro_plant_entries.len() {
-            let start = offsets.hydro_volume + plant_idx * (horizon + 1);
-            primal[start..=start + horizon].fill(volume_hm3);
-        }
-        let start = offsets.hydro_turbining;
-        primal[start..start + indexing.hydro_units * horizon].fill(turbining_hm3);
-        LpSolution {
+        let variables = Variables::for_system(system, &indexing, SolveMode::LinearProgramming);
+        let columns = ColumnLayout::from_variables(&variables);
+        let mut primal = vec![0.0; columns.num_cols()];
+        primal[columns.range(VarFamily::HydroVolume)].fill(volume_hm3);
+        primal[columns.range(VarFamily::HydroTurbining)].fill(turbining_hm3);
+        let solution = LpSolution {
             objective: 0.0,
             primal,
             dual: vec![],
-            reduced_costs: vec![0.0; offsets.total],
+            reduced_costs: vec![0.0; columns.num_cols()],
             iterations: 0,
             solve_time_seconds: 0.0,
-        }
+        };
+        (solution, columns)
     }
 
     /// D2(b) (ADR-006): the head volume of a period is the mean of its start and end volumes.
@@ -824,12 +840,13 @@ mod tests {
         let initialized = new_state_bounds(&system).expect("initialize bounds");
 
         let indexing = Indexing::from_system(&system);
-        let solution = uniform_solution(&system, 250.0, 0.36);
+        let (solution, columns) = uniform_solution(&system, 250.0, 0.36);
         let mut recalculated = MaxSwallowingBounds::new(periods);
         recalculate_bounds(
             &system,
             &system_geometry(&system).expect("valid geometry"),
             &solution,
+            &columns,
             &indexing,
             &mut recalculated,
         );
@@ -850,10 +867,10 @@ mod tests {
         let system = geometry_plant_system(30.0, None);
         let periods = system.horizon.periods;
         let indexing = Indexing::from_system(&system);
-        let mut solution = uniform_solution(&system, 0.0, 0.36);
+        let (mut solution, columns) = uniform_solution(&system, 0.0, 0.36);
         // Plant 0 volume slots: slot 0 = initial volume, slot t + 1 = end of period t.
         let slots = [250.0, 600.0, 400.0];
-        let volume_start = indexing.compute_column_offsets(periods).hydro_volume;
+        let volume_start = columns.range(VarFamily::HydroVolume).start;
         solution.primal[volume_start..volume_start + slots.len()].copy_from_slice(&slots);
 
         let mut bounds = MaxSwallowingBounds::new(periods);
@@ -861,6 +878,7 @@ mod tests {
             &system,
             &system_geometry(&system).expect("valid geometry"),
             &solution,
+            &columns,
             &indexing,
             &mut bounds,
         );
@@ -906,19 +924,23 @@ mod tests {
         let system = geometry_plant_system(30.0, None);
         let periods = system.horizon.periods;
         let indexing = Indexing::from_system(&system);
-        let offsets = indexing.compute_column_offsets(periods);
-        let mut solution = uniform_solution(&system, 250.0, 0.0);
+        let (mut solution, columns) = uniform_solution(&system, 250.0, 0.0);
+        let column = |family, local| {
+            columns
+                .column(VarRef::new(family, local))
+                .expect("the column is in its family")
+        };
         // Per period (hm3): turbining of each of the two units, plant spillage and diversion.
         // The diversion (0.09 hm3 = 25 m3/s) is there only to show that it is excluded.
         let unit_turbining = [0.18, 0.09];
         let spillage = [0.18, 0.72];
         for period in 0..periods {
             for unit in 0..2 {
-                solution.primal[offsets.hydro_turbining + unit * periods + period] =
+                solution.primal[column(VarFamily::HydroTurbining, unit * periods + period)] =
                     unit_turbining[period];
             }
-            solution.primal[offsets.hydro_spillage + period] = spillage[period];
-            solution.primal[offsets.hydro_diversion + period] = 0.09;
+            solution.primal[column(VarFamily::HydroSpillage, period)] = spillage[period];
+            solution.primal[column(VarFamily::HydroDiversion, period)] = 0.09;
         }
 
         let mut bounds = MaxSwallowingBounds::new(periods);
@@ -926,6 +948,7 @@ mod tests {
             &system,
             &system_geometry(&system).expect("valid geometry"),
             &solution,
+            &columns,
             &indexing,
             &mut bounds,
         );
@@ -974,7 +997,7 @@ mod tests {
 
         // Uniform 600 hm3 at 200 m3/s: forebay 911.5, net head 25.616,
         //   0.72 * (25.616 / 30)^0.5 = 0.665315323738
-        let mut first = uniform_solution(&system, 600.0, 0.36);
+        let (mut first, columns) = uniform_solution(&system, 600.0, 0.36);
         first.objective = 7.0;
         state.after_solve(
             &system,
@@ -983,11 +1006,12 @@ mod tests {
             1,
             SolveMode::LinearProgramming,
             &first,
+            &columns,
         );
 
         // Uniform 400 hm3: forebay 910, net head 24.116,
         //   0.72 * (24.116 / 30)^0.5 = 0.645542004830
-        let second = uniform_solution(&system, 400.0, 0.36);
+        let (second, columns) = uniform_solution(&system, 400.0, 0.36);
         state.after_solve(
             &system,
             &indexing,
@@ -995,6 +1019,7 @@ mod tests {
             1,
             SolveMode::MixedIntegerLinearProgramming,
             &second,
+            &columns,
         );
 
         let trace = state.trace();
@@ -1023,7 +1048,7 @@ mod tests {
         let indexing = Indexing::from_system(&system);
         let mut state = MaxSwallowingState::new(&system).expect("initialize state");
 
-        let first = uniform_solution(&system, 600.0, 0.36);
+        let (first, first_columns) = uniform_solution(&system, 600.0, 0.36);
         state.after_solve(
             &system,
             &indexing,
@@ -1031,9 +1056,10 @@ mod tests {
             1,
             SolveMode::MixedIntegerLinearProgramming,
             &first,
+            &first_columns,
         );
 
-        let last = uniform_solution(&system, 400.0, 0.36);
+        let (last, last_columns) = uniform_solution(&system, 400.0, 0.36);
         state.after_solve(
             &system,
             &indexing,
@@ -1041,10 +1067,11 @@ mod tests {
             1,
             SolveMode::LinearProgrammingWithFixedCommitment,
             &last,
+            &last_columns,
         );
 
         let outcome = state
-            .outcome(&system, &last)
+            .outcome(&system, &last, &last_columns)
             .expect("outcome of the final solution");
 
         // `used` built the last solve, so it is what the first solution produced: uniform 600 hm3
@@ -1061,8 +1088,14 @@ mod tests {
         assert_eq!(outcome.diagnostic.worst, Some(("UHE-GEO".to_owned(), 1)));
         assert_eq!(
             outcome.diagnostic,
-            consistency_diagnostic(&system, &indexing, &last, &outcome.recomputed)
-                .expect("diagnostic of the final solution")
+            consistency_diagnostic(
+                &system,
+                &indexing,
+                &last,
+                &last_columns,
+                &outcome.recomputed
+            )
+            .expect("diagnostic of the final solution")
         );
     }
 
@@ -1081,10 +1114,12 @@ mod tests {
         turbining_hm3: f64,
         bounds: &MaxSwallowingBounds,
     ) -> MaxSwallowingDiagnostic {
+        let (solution, columns) = uniform_solution(system, 50.0, turbining_hm3);
         consistency_diagnostic(
             system,
             &Indexing::from_system(system),
-            &uniform_solution(system, 50.0, turbining_hm3),
+            &solution,
+            &columns,
             bounds,
         )
         .expect("every plant with units has a bound")
@@ -1182,10 +1217,12 @@ mod tests {
         let mut bounds = MaxSwallowingBounds::new(1);
         bounds.set(0, 0, 0.36);
 
+        let (solution, columns) = uniform_solution(&system, 50.0, 0.36);
         let error = consistency_diagnostic(
             &system,
             &Indexing::from_system(&system),
-            &uniform_solution(&system, 50.0, 0.36),
+            &solution,
+            &columns,
             &bounds,
         )
         .expect_err("period 2 has no bound");
@@ -1284,12 +1321,13 @@ mod tests {
     ) -> [(MaxSwallowingBounds, WarningSummary<(String, usize)>); 2] {
         let geometry = system_geometry(system).expect("valid geometry");
         let initial = initial_bounds(system, &geometry);
-        let solution = uniform_solution(system, 250.0, 0.36);
+        let (solution, columns) = uniform_solution(system, 250.0, 0.36);
         let mut bounds = MaxSwallowingBounds::new(system.horizon.periods);
         let summary = recalculate_bounds(
             system,
             &geometry,
             &solution,
+            &columns,
             &Indexing::from_system(system),
             &mut bounds,
         );
