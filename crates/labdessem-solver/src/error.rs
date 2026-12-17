@@ -92,6 +92,15 @@ pub enum SolverError {
         /// The variable the term refers to.
         var: VarRef,
     },
+
+    /// `HiGHS` already runs with another thread count on the calling OS thread.
+    ///
+    /// `HiGHS` fixes its thread pool on the first solve of each OS thread. The solver stays usable
+    /// with the count of that pool, or on another OS thread.
+    ThreadCountConflict {
+        /// The `HighsProfile::threads` the solve asked for.
+        requested: u32,
+    },
 }
 
 impl fmt::Display for SolverError {
@@ -146,6 +155,10 @@ impl fmt::Display for SolverError {
             Self::UnknownObjectiveVariable { var } => {
                 write!(f, "unknown variable {var:?} in the objective")
             }
+            Self::ThreadCountConflict { requested } => write!(
+                f,
+                "HiGHS already runs with another thread count on this OS thread, so it cannot use {requested}; keep one count per OS thread"
+            ),
         }
     }
 }

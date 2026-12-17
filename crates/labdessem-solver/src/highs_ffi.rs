@@ -295,6 +295,24 @@ impl ResidentModel {
     }
 }
 
+/// Whether `HiGHS` refuses `threads` on the calling OS thread because its thread pool has another
+/// size.
+///
+/// `HiGHS` answers a failed run with a bare error status, so the cause is found by running an
+/// empty model with `threads` on this OS thread: it fails exactly when the pool has another size.
+/// 0 never conflicts, and an instance that cannot be created reports no conflict. Call it only
+/// after a failed run, because it costs one instance and one run.
+pub(crate) fn thread_count_conflicts(threads: HighsInt) -> bool {
+    if threads == 0 {
+        return false;
+    }
+    let Ok(mut probe) = ResidentModel::new() else {
+        return false;
+    };
+    probe.set_threads(threads);
+    probe.run().is_err()
+}
+
 /// Whether `HiGHS` holds a feasible primal solution for the model.
 pub(crate) fn primal_solution_feasible(model: &ResidentModel) -> Result<bool, SolverError> {
     let mut solution_status: HighsInt = -1;
@@ -381,4 +399,26 @@ pub(crate) fn read_solution(
         return Err(failed("Highs_getSolution", status));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::{ResidentModel, thread_count_conflicts};
+
+    #[test]
+    fn thread_count_conflicts_only_with_another_count() {
+        // The pool belongs to the OS thread, so the test runs on a fresh one.
+        std::thread::spawn(|| {
+            let mut model = ResidentModel::new().expect("empty model");
+            model.set_threads(2);
+            model.run().expect("the first run fixes the pool at 2");
+
+            assert!(thread_count_conflicts(3));
+            assert!(!thread_count_conflicts(2));
+            assert!(!thread_count_conflicts(0));
+        })
+        .join()
+        .expect("the worker does not panic");
+    }
 }

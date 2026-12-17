@@ -541,6 +541,15 @@ impl HighsSolver {
         let outcome = self
             .model
             .run()
+            .map_err(|error| {
+                if highs_ffi::thread_count_conflicts(threads) {
+                    SolverError::ThreadCountConflict {
+                        requested: self.profile.threads,
+                    }
+                } else {
+                    error
+                }
+            })
             .and_then(|()| match self.model.model_status()? {
                 HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
                     Err(SolverError::Infeasible)

@@ -402,11 +402,12 @@ fn profile_threads_reach_highs() {
 
     let (rejected, objective, statistics) = worker.join().expect("the worker does not panic");
     assert!(
-        matches!(
-            &rejected,
-            SolverError::InternalError { message, error_code: Some(-1) } if message.contains("Highs_run")
-        ),
-        "expected InternalError naming Highs_run, got {rejected:?}"
+        matches!(&rejected, SolverError::ThreadCountConflict { requested: 3 }),
+        "expected ThreadCountConflict, got {rejected:?}"
+    );
+    assert_eq!(
+        rejected.to_string(),
+        "HiGHS already runs with another thread count on this OS thread, so it cannot use 3; keep one count per OS thread"
     );
     assert!(
         (objective - 1.0).abs() < 1e-6,

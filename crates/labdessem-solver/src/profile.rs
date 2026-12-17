@@ -32,13 +32,14 @@ pub struct HighsProfile {
     ///
     /// `HiGHS` sizes its thread pool on the first solve of each OS thread and
     /// keeps it: a later solve on the same OS thread whose non-zero value
-    /// differs from that size (the automatic one included) makes `HiGHS` fail,
-    /// which the `highs` crate turns into a panic. 0 never conflicts.
+    /// differs from that size (the automatic one included) makes
+    /// `HighsSolver::solve` return `SolverError::ThreadCountConflict`. 0 never
+    /// conflicts.
     ///
     /// `HiGHS` takes the value as an `i32`: one above `i32::MAX` is out of
-    /// range, and the `highs` crate panics while setting it. A large value
-    /// that the system cannot start `threads - 1` worker threads for aborts
-    /// the process on the first solve.
+    /// range, and `HighsSolver::solve` returns `SolverError::InternalError`. A
+    /// large value that the system cannot start `threads - 1` worker threads
+    /// for aborts the process on the first solve.
     pub threads: u32,
 }
 

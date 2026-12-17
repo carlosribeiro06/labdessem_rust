@@ -297,15 +297,19 @@ dependencies are left out).
      simplex and could change the solution path.
    - **One value per OS thread**: HiGHS fixes its thread pool on the first
      solve of each OS thread, and a later solve on that thread that asks for a
-     different non-zero count fails; the `highs` crate turns that failure into
-     a panic. The CLI solves on its main thread with one value per process,
-     so it cannot hit this; library callers keep one `threads` per OS thread,
-     and tests that set it run on a dedicated thread or in a subprocess.
+     different non-zero count fails; `HighsSolver::solve` returns
+     `SolverError::ThreadCountConflict`. HiGHS answers that failure with a bare
+     error status, so `HighsSolver` finds the cause after the failure, by
+     running an empty model with the same count on that OS thread. The CLI
+     solves on its main thread with one value per process, so it cannot hit
+     this; library callers keep one `threads` per OS thread, and tests that set
+     it run on a dedicated thread or in a subprocess.
    - **Upper bound `i32::MAX`**: HiGHS takes the count as an `i32`, so the
      CLI rejects larger values; one that reaches `HighsProfile::threads`
-     from a library caller makes the `highs` crate panic. HiGHS starts
-     `N - 1` worker threads on the first solve, so a value the system cannot
-     start that many threads for aborts the process there.
+     from a library caller makes `HighsSolver::solve` return
+     `SolverError::InternalError`. HiGHS starts `N - 1` worker threads on the
+     first solve, so a value the system cannot start that many threads for
+     aborts the process there.
 
 ## Data Flow
 
