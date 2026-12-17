@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use csv::StringRecord;
 use labdessem_core::entities::{RenewablePlant, Submarket};
 use labdessem_core::ids::{BusId, RenewablePlantId};
 use labdessem_core::system::StudyHorizon;
 
 use crate::error::IoError;
-use crate::readers::common::{bus_id_or_dummy, open_csv, submarket_id_by_name};
+use crate::readers::common::{
+    bus_id_or_dummy, csv_error, open_csv, parse_record_field, submarket_id_by_name,
+};
 
 /// Read renewable plants from CAD_REN.csv and OPER_REN.csv.
 pub fn read_renewable_plants(
@@ -79,9 +80,11 @@ fn read_renewable_catalog_table(
     let path = path.as_ref();
     let mut reader = open_csv(path, false)?;
 
-    let headers = reader
+    let header_record = reader
         .headers()
-        .map_err(IoError::from)?
+        .map_err(|error| csv_error(path, None, error))?
+        .clone();
+    let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())
         .collect::<Vec<_>>();
@@ -100,7 +103,7 @@ fn read_renewable_catalog_table(
 
     let mut rows = Vec::new();
     for record in reader.records() {
-        let record = record?;
+        let record = record.map_err(|error| csv_error(path, Some(&header_record), error))?;
         let first_field = record.get(codigo_idx).unwrap_or_default().trim();
         if first_field.is_empty() || first_field.starts_with('-') {
             continue;
@@ -108,16 +111,16 @@ fn read_renewable_catalog_table(
 
         let barra_text = record.get(barra_idx).unwrap_or_default().trim();
         rows.push(RenewableCatalogRow {
-            codigo: parse_record_usize(&record, codigo_idx, "Codigo", "CAD_REN.csv")?,
+            codigo: parse_record_field(&record, &header_record, codigo_idx, path)?,
             nome: record.get(nome_idx).unwrap_or_default().trim().to_string(),
             barra: if barra_text.is_empty() || barra_text == "-" {
                 None
             } else {
-                Some(parse_record_usize(
+                Some(parse_record_field(
                     &record,
+                    &header_record,
                     barra_idx,
-                    "Barra",
-                    "CAD_REN.csv",
+                    path,
                 )?)
             },
             submercado: record
@@ -137,9 +140,11 @@ fn read_renewable_operation_table(
     let path = path.as_ref();
     let mut reader = open_csv(path, false)?;
 
-    let headers = reader
+    let header_record = reader
         .headers()
-        .map_err(IoError::from)?
+        .map_err(|error| csv_error(path, None, error))?
+        .clone();
+    let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())
         .collect::<Vec<_>>();
@@ -160,17 +165,17 @@ fn read_renewable_operation_table(
 
     let mut rows = Vec::new();
     for record in reader.records() {
-        let record = record?;
+        let record = record.map_err(|error| csv_error(path, Some(&header_record), error))?;
         let first_field = record.get(periodo_idx).unwrap_or_default().trim();
         if first_field.is_empty() || first_field.starts_with('-') {
             continue;
         }
 
         rows.push(RenewableOperationRow {
-            periodo: parse_record_usize(&record, periodo_idx, "Periodo", "OPER_REN.csv")?,
-            codigo: parse_record_usize(&record, codigo_idx, "Codigo", "OPER_REN.csv")?,
+            periodo: parse_record_field(&record, &header_record, periodo_idx, path)?,
+            codigo: parse_record_field(&record, &header_record, codigo_idx, path)?,
             _nome: record.get(nome_idx).unwrap_or_default().trim().to_string(),
-            ger_prog: parse_record_f64(&record, ger_prog_idx, "GerProg", "OPER_REN.csv")?,
+            ger_prog: parse_record_field(&record, &header_record, ger_prog_idx, path)?,
         });
     }
 
@@ -190,34 +195,6 @@ fn internal_periods_for_input_period(
     }
 
     Ok(horizon.internal_periods_for_original(period))
-}
-
-fn parse_record_usize(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<usize, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
-}
-
-fn parse_record_f64(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<f64, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
 }
 
 #[derive(Debug)]

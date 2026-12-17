@@ -2,7 +2,6 @@ use std::{error::Error, fmt, io, path::PathBuf};
 
 #[derive(Debug)]
 pub enum IoError {
-    Csv(csv::Error),
     Core(labdessem_core::CoreError),
     InvalidData(String),
     /// Opening or reading the input file at `path` failed.
@@ -27,7 +26,6 @@ impl IoError {
 impl fmt::Display for IoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Csv(error) => write!(f, "{error}"),
             Self::Core(error) => write!(f, "{error}"),
             Self::InvalidData(message) => write!(f, "{message}"),
             Self::ReadFailed { path, source } => {
@@ -43,19 +41,12 @@ impl fmt::Display for IoError {
 impl Error for IoError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Csv(error) => Some(error),
             Self::Core(error) => Some(error),
             Self::ReadFailed { source: error, .. } | Self::WriteFailed { source: error, .. } => {
                 Some(error)
             }
             Self::InvalidData(_) => None,
         }
-    }
-}
-
-impl From<csv::Error> for IoError {
-    fn from(value: csv::Error) -> Self {
-        Self::Csv(value)
     }
 }
 
