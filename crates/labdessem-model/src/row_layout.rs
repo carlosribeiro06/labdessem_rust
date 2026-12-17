@@ -200,8 +200,8 @@ impl RowLayout {
     /// - the k-th `DemandBalance` row is not `{ submarket: k / horizon, period: k % horizon }`, or
     ///   the same for `HydroBalance` with `plant`;
     /// - the `FlowCut` rows are not pairs (`Upper`, `Lower`) of one (branch, period). The order of
-    ///   the pairs is free, because the flow-cut loop appends cuts in the order of its iterations
-    ///   (ticket-053); the uniqueness of the keys is checked where the duals are read by key.
+    ///   the pairs is free, because the flow-cut loop appends cuts in the order of its iterations;
+    ///   the uniqueness of the keys is checked where the duals are read by key.
     pub fn from_constraints(
         constraints: &ConstraintSet,
         horizon: usize,

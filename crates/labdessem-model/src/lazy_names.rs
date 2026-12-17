@@ -653,8 +653,9 @@ mod tests {
         RowRef::Uc(UcRowRef::new(kind, unit, period))
     }
 
-    /// Literals copied from the names the builders stored before ticket-049a, one per family (per
-    /// side where a family has two), with entry and period past zero so a wrong decode shows.
+    /// Literals copied from the names the builders stored before names were produced on demand, one
+    /// per family (per side where a family has two), with entry and period past zero so a wrong
+    /// decode shows.
     /// `HydroVolume` prints the 0-based period; every other family prints period + 1.
     #[test]
     fn every_family_has_a_pinned_name() {

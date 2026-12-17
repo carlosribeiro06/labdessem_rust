@@ -1215,9 +1215,9 @@ mod tests {
         Option<FlowCutMapping>,
     );
 
-    /// The pre-ticket path as plain arithmetic: the demand rows start at row 0, submarket-major
-    /// over the horizon, the flow-cut pairs are the last `2 * cuts` rows, and a position past the
-    /// vector reads 0.0.
+    /// The positional arithmetic that the typed row layout replaced: the demand rows start at row
+    /// 0, submarket-major over the horizon, the flow-cut pairs are the last `2 * cuts` rows, and a
+    /// position past the vector reads 0.0.
     fn cmb_cmo_data_by_offsets(
         system: &System,
         dc_network: Option<&DcNetworkModel>,
@@ -1734,8 +1734,9 @@ mod tests {
         }
     }
 
-    /// The pre-ticket path: terms keyed by the variable name, with the name built from the plant,
-    /// unit and period instead of read from `Model::variables` by position.
+    /// The name-keyed path that the typed column layout replaced: terms keyed by the variable name,
+    /// with the name built from the plant, unit and period instead of read from `Model::variables`
+    /// by position.
     fn flow_terms_by_name(
         model: &Model,
         system: &System,

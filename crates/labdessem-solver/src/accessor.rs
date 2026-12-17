@@ -484,9 +484,10 @@ mod tests {
     }
 
     /// A solve of the 24Barras LP and a vector of distinct duals, so that a swapped submarket,
-    /// plant or period changes the value read. The oracle is the pre-ticket arithmetic: the demand
-    /// rows start at 0 and the hydro balance rows after `submarkets * horizon`, each family
-    /// submarket-major (or plant-major) over the horizon, and a position past the vector read 0.0.
+    /// plant or period changes the value read. The oracle is the positional arithmetic that the row
+    /// layout replaced: the demand rows start at 0 and the hydro balance rows after
+    /// `submarkets * horizon`, each family submarket-major (or plant-major) over the horizon, and a
+    /// position past the vector read 0.0.
     #[test]
     fn duals_follow_row_layout() {
         let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
