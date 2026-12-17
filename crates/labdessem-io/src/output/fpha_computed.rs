@@ -102,9 +102,7 @@ pub fn write_fpha_computed(
     }
 
     let file_path = results_dir.join("resultado_fpha_computed.csv");
-    write_csv_file(&file_path, csv).map_err(|e| {
-        IoError::invalid_data(format!("failed to write {}: {e}", file_path.display()))
-    })?;
+    write_csv_file(&file_path, csv)?;
 
     Ok(())
 }

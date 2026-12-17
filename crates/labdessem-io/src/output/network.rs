@@ -1,13 +1,13 @@
 //! Network output writers.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
 use labdessem_core::system::System;
 
 use crate::error::IoError;
+use crate::output::common::write_atomic;
 use crate::output::{
     AddedFlowCutLineDto, CmbRecordDto, LineFlowResultDto, average_internal_values,
     original_period_internal_indices,
@@ -22,30 +22,28 @@ pub fn write_network_csv(
     output_dir: impl AsRef<Path>,
 ) -> Result<(), IoError> {
     let path = output_dir.as_ref().join("resultado_rede.csv");
-    let file = File::create(&path)?;
-    let mut writer = BufWriter::new(file);
-
-    writeln!(
-        writer,
-        "Linha;BarraDe;BarraPara;Periodo;FluxoMW;LimiteMW;Violacao"
-    )?;
-
-    for flow in line_flows {
+    write_atomic(&path, |writer| {
         writeln!(
             writer,
-            "{};{};{};{};{:.4};{:.4};{}",
-            flow.branch_name,
-            flow.from_bus_name,
-            flow.to_bus_name,
-            flow.original_period,
-            flow.flow_mw,
-            flow.limit_mw,
-            i32::from(flow.violated)
+            "Linha;BarraDe;BarraPara;Periodo;FluxoMW;LimiteMW;Violacao"
         )?;
-    }
 
-    writer.flush()?;
-    Ok(())
+        for flow in line_flows {
+            writeln!(
+                writer,
+                "{};{};{};{};{:.4};{:.4};{}",
+                flow.branch_name,
+                flow.from_bus_name,
+                flow.to_bus_name,
+                flow.original_period,
+                flow.flow_mw,
+                flow.limit_mw,
+                i32::from(flow.violated)
+            )?;
+        }
+
+        Ok(())
+    })
 }
 
 /// Write added flow cut lines to CSV.
@@ -57,29 +55,27 @@ pub fn write_added_flow_cut_lines_csv(
     output_dir: impl AsRef<Path>,
 ) -> Result<(), IoError> {
     let path = output_dir.as_ref().join("resultado_linhas_adicionadas.csv");
-    let file = File::create(&path)?;
-    let mut writer = BufWriter::new(file);
-
-    writeln!(
-        writer,
-        "NomeLinha;CodigoLinha;BarraDe;BarraPara;FluxoMW;CapacidadeMW"
-    )?;
-
-    for line in added_lines {
+    write_atomic(&path, |writer| {
         writeln!(
             writer,
-            "{};{};{};{};{:.4};{:.4}",
-            line.branch_name,
-            line.branch_id,
-            line.from_bus_id,
-            line.to_bus_id,
-            line.flow_mw,
-            line.limit_mw
+            "NomeLinha;CodigoLinha;BarraDe;BarraPara;FluxoMW;CapacidadeMW"
         )?;
-    }
 
-    writer.flush()?;
-    Ok(())
+        for line in added_lines {
+            writeln!(
+                writer,
+                "{};{};{};{};{:.4};{:.4}",
+                line.branch_name,
+                line.branch_id,
+                line.from_bus_id,
+                line.to_bus_id,
+                line.flow_mw,
+                line.limit_mw
+            )?;
+        }
+
+        Ok(())
+    })
 }
 
 /// Write nodal marginal costs (CMB) to CSV.
@@ -137,30 +133,28 @@ pub fn write_cmb_csv(
     }
 
     let path = output_dir.as_ref().join("resultado_cmobar.csv");
-    let file = File::create(&path)?;
-    let mut writer = BufWriter::new(file);
+    write_atomic(&path, |writer| {
+        writeln!(writer, "Periodo;CodigoBarra;NomeBarra;Submercado;CMB")?;
 
-    writeln!(writer, "Periodo;CodigoBarra;NomeBarra;Submercado;CMB")?;
-
-    for original_period in 1..=system.horizon.original_periods {
-        let internal_periods = original_period_internal_indices(system, original_period);
-        for &(position, first) in &published {
-            let bus_records = &records[position * periods..][..periods];
-            let cmb = average_internal_values(system, &internal_periods, |period| {
-                // Every slot of a published bus is filled: the gap check above rejects the rest.
-                bus_records[period].map_or(0.0, |record| record.cmb)
-                    / system.horizon.period_duration_hours
-            });
-            writeln!(
-                writer,
-                "{};{};{};{};{:.4}",
-                original_period, first.bus_id, first.bus_name, first.submarket_name, cmb
-            )?;
+        for original_period in 1..=system.horizon.original_periods {
+            let internal_periods = original_period_internal_indices(system, original_period);
+            for &(position, first) in &published {
+                let bus_records = &records[position * periods..][..periods];
+                let cmb = average_internal_values(system, &internal_periods, |period| {
+                    // Every slot of a published bus is filled: the gap check above rejects the rest.
+                    bus_records[period].map_or(0.0, |record| record.cmb)
+                        / system.horizon.period_duration_hours
+                });
+                writeln!(
+                    writer,
+                    "{};{};{};{};{:.4}",
+                    original_period, first.bus_id, first.bus_name, first.submarket_name, cmb
+                )?;
+            }
         }
-    }
 
-    writer.flush()?;
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(test)]

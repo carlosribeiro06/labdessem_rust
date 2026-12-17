@@ -8,6 +8,12 @@ pub enum IoError {
     Io(io::Error),
     MissingFileName(PathBuf),
     InvalidData(String),
+    /// Creating, writing, syncing, renaming or removing the output file at `path` failed.
+    /// `path` is the final path of the file, never its `.tmp` scratch path.
+    WriteFailed {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl IoError {
@@ -27,6 +33,9 @@ impl fmt::Display for IoError {
                 write!(f, "missing file name for path {}", path.display())
             }
             Self::InvalidData(message) => write!(f, "{message}"),
+            Self::WriteFailed { path, source } => {
+                write!(f, "failed to write {}: {source}", path.display())
+            }
         }
     }
 }
@@ -37,7 +46,7 @@ impl Error for IoError {
             Self::Csv(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::Core(error) => Some(error),
-            Self::Io(error) => Some(error),
+            Self::Io(error) | Self::WriteFailed { source: error, .. } => Some(error),
             Self::MissingFileName(_) | Self::InvalidData(_) => None,
         }
     }
