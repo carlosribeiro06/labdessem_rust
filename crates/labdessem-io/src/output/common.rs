@@ -22,6 +22,22 @@ pub fn csv_with_header(columns: &str, column_descriptions: &[(&str, &str)]) -> S
     header
 }
 
+/// Write the same CSV header as [`csv_with_header`] to `writer`.
+pub(crate) fn write_csv_header<W: Write>(
+    writer: &mut W,
+    columns: &str,
+    column_descriptions: &[(&str, &str)],
+) -> io::Result<()> {
+    writer.write_all(
+        b"ONS - Operador Nacional do Sistema Eletrico\nLabDessem\n\nDescricao das colunas:\n",
+    )?;
+    for (column, description) in column_descriptions {
+        writeln!(writer, "{column}: {description}")?;
+    }
+    writeln!(writer)?;
+    writeln!(writer, "{columns}")
+}
+
 /// Write CSV contents to a file through [`write_atomic`].
 ///
 /// # Errors
@@ -98,13 +114,34 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{tmp_path, write_atomic};
+    use super::{tmp_path, write_atomic, write_csv_header};
     use crate::error::IoError;
 
     fn assert_write_failed(error: &IoError, expected: &Path) {
         assert!(
             matches!(error, IoError::WriteFailed { path, .. } if path == expected),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn csv_header_has_correct_columns() {
+        let mut header = Vec::new();
+
+        write_csv_header(
+            &mut header,
+            "Usina;Periodo",
+            &[
+                ("Usina", "nome da usina"),
+                ("Periodo", "periodo do horizonte de estudo"),
+            ],
+        )
+        .expect("write header");
+
+        assert_eq!(
+            String::from_utf8(header).expect("header is utf-8"),
+            "ONS - Operador Nacional do Sistema Eletrico\nLabDessem\n\nDescricao das colunas:\n\
+             Usina: nome da usina\nPeriodo: periodo do horizonte de estudo\n\nUsina;Periodo\n"
         );
     }
 

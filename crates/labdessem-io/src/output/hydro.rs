@@ -1,6 +1,7 @@
 //! Hydro plant result writer.
 
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::path::Path;
 
 use labdessem_core::entities::max_swallowing_bounds::MaxSwallowingBounds;
@@ -12,9 +13,11 @@ use labdessem_model::names::{
 
 use crate::error::IoError;
 use crate::output::{
-    average_internal_values, csv_with_header, hydro_generation_max_at_point_mw,
-    hydro_pumping_out_hm3, hydro_upstream_inflow_hm3, original_period_duration_hours,
-    original_period_internal_indices, sum_internal_values, volume_hm3_to_flow_m3s, write_csv_file,
+    OutputFile, average_internal_values,
+    common::{write_atomic, write_csv_header},
+    hydro_generation_max_at_point_mw, hydro_pumping_out_hm3, hydro_upstream_inflow_hm3,
+    original_period_duration_hours, original_period_internal_indices, sum_internal_values,
+    volume_hm3_to_flow_m3s,
 };
 
 /// Write hydro plant results to CSV.
@@ -28,7 +31,54 @@ pub fn write_hydro_csv(
     output_dir: &Path,
     max_swallowing_bounds: Option<&MaxSwallowingBounds>,
 ) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let aggregated_max_swallowing_hm3 = match max_swallowing_bounds {
+        Some(bounds) => {
+            let mut totals =
+                Vec::with_capacity(system.hydro_plants.len() * system.horizon.original_periods);
+            for (plant_idx, plant) in system.hydro_plants.iter().enumerate() {
+                for original_period in 1..=system.horizon.original_periods {
+                    let internal_periods =
+                        original_period_internal_indices(system, original_period);
+                    let total = internal_periods
+                        .iter()
+                        .map(|&period| {
+                            bounds.get(plant_idx, period).ok_or_else(|| {
+                                IoError::invalid_data(format!(
+                                    "missing max swallowing bound for plant {} period {period}",
+                                    plant.name
+                                ))
+                            })
+                        })
+                        .sum::<Result<f64, IoError>>()?;
+                    totals.push(total);
+                }
+            }
+            Some(totals)
+        }
+        None => None,
+    };
+
+    let path = output_dir.join(OutputFile::Hydro.file_name());
+    write_atomic(&path, |writer| {
+        write_hydro_rows(
+            writer,
+            system,
+            variable_values,
+            constraint_duals,
+            aggregated_max_swallowing_hm3.as_deref(),
+        )
+    })
+}
+
+fn write_hydro_rows<W: Write>(
+    writer: &mut W,
+    system: &System,
+    variable_values: &HashMap<String, f64>,
+    constraint_duals: &HashMap<String, f64>,
+    aggregated_max_swallowing_hm3: Option<&[f64]>,
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "Usina;Conjunto;Unidade;Periodo;VolumeHM3;VolumeUtilHM3;VolumeUtilMaxHM3;VolumeUtilPct;GeracaoMW;PmaxMW;GeracaoMaxPontoMW;StatusOn;StatusOff;TurbinamentoHM3;TurbinamentoM3s;TurbinamentoMaxHM3;TurbinamentoMaxM3s;EngMaxHM3;EngMaxM3s;VertimentoHM3;VertimentoM3s;DesvioHM3;DesvioM3s;AfluenciaM3s;AfluenciaHM3;RetiradaM3s;RetiradaHM3;BombeamentoHM3;BombeamentoM3s;Qmon;Vmon;PiBalHidr",
         &[
             ("Usina", "nome da usina hidreletrica"),
@@ -112,7 +162,7 @@ pub fn write_hydro_csv(
                 "dual do balanco hidrico no LP-CALC-CMO em R$/hm3",
             ),
         ],
-    );
+    )?;
 
     for (plant_idx, plant) in system.hydro_plants.iter().enumerate() {
         for original_period in 1..=system.horizon.original_periods {
@@ -280,8 +330,9 @@ pub fn write_hydro_csv(
                     total_status_fraction += status_on_fraction;
                     unit_count += 1;
 
-                    csv.push_str(&format!(
-                        "{};{};{};{};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};;{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};;;{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6}\n",
+                    writeln!(
+                        writer,
+                        "{};{};{};{};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};;{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};;;{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6}",
                         plant.name,
                         group.id.0,
                         unit.id.0,
@@ -311,7 +362,7 @@ pub fn write_hydro_csv(
                         upstream_inflow_m3s,
                         upstream_inflow_hm3,
                         pi_bal_hidr
-                    ));
+                    )?;
                 }
             }
 
@@ -336,19 +387,10 @@ pub fn write_hydro_csv(
 
             // Aggregate max swallowing
             let (agg_max_swallowing_hm3_str, agg_max_swallowing_m3s_str) =
-                match max_swallowing_bounds {
-                    Some(bounds) => {
-                        let agg_max_swallowing_hm3 = internal_periods
-                            .iter()
-                            .map(|&period| {
-                                bounds.get(plant_idx, period).ok_or_else(|| {
-                                    IoError::invalid_data(format!(
-                                        "missing max swallowing bound for plant {} period {period}",
-                                        plant.name
-                                    ))
-                                })
-                            })
-                            .sum::<Result<f64, IoError>>()?;
+                match aggregated_max_swallowing_hm3 {
+                    Some(totals) => {
+                        let agg_max_swallowing_hm3 = totals
+                            [plant_idx * system.horizon.original_periods + original_period - 1];
                         let agg_max_swallowing_m3s =
                             volume_hm3_to_flow_m3s(agg_max_swallowing_hm3, period_duration_hours);
                         (
@@ -359,8 +401,9 @@ pub fn write_hydro_csv(
                     None => (String::new(), String::new()),
                 };
 
-            csv.push_str(&format!(
-                "{};99;99;{};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6}\n",
+            writeln!(
+                writer,
+                "{};99;99;{};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6};{:.6}",
                 plant.name,
                 original_period,
                 volume,
@@ -391,11 +434,10 @@ pub fn write_hydro_csv(
                 upstream_inflow_m3s,
                 upstream_inflow_hm3,
                 pi_bal_hidr
-            ));
+            )?;
         }
     }
 
-    write_csv_file(output_dir.join("resultado_hidreletricas.csv"), csv)?;
     Ok(())
 }
 
@@ -403,19 +445,12 @@ pub fn write_hydro_csv(
 // tests: a panic is the failure report
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
-    use super::{csv_with_header, write_hydro_csv};
+    use super::write_hydro_csv;
     use crate::error::IoError;
     use labdessem_core::entities::max_swallowing_bounds::MaxSwallowingBounds;
     use labdessem_core::test_support::minimal_system_with_hydro;
     use std::collections::HashMap;
     use tempfile::TempDir;
-
-    #[test]
-    fn csv_header_has_correct_columns() {
-        let header = csv_with_header("Usina;Conjunto;Unidade;Periodo", &[]);
-        assert!(header.contains("ONS - Operador Nacional"));
-        assert!(header.contains("Usina;Conjunto;Unidade;Periodo"));
-    }
 
     #[test]
     fn hydro_csv_max_swallowing_only_on_plant_row() {
@@ -547,5 +582,11 @@ mod tests {
             IoError::InvalidData(message)
                 if message == "missing max swallowing bound for plant HYDRO-1 period 0"
         ));
+        assert_eq!(
+            std::fs::read_dir(temp_dir.path())
+                .expect("read output dir")
+                .count(),
+            0
+        );
     }
 }

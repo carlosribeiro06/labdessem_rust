@@ -1,17 +1,22 @@
 //! Pumping plant result writer.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    path::Path,
+};
 
 use labdessem_core::system::System;
 use labdessem_model::names::pumping_name;
 
 use crate::error::IoError;
 use crate::output::{
-    csv_with_header,
+    OutputFile,
+    common::{write_atomic, write_csv_header},
     helpers::{
         original_period_duration_hours, original_period_internal_indices, sum_internal_values,
     },
-    volume_hm3_to_flow_m3s, write_csv_file,
+    volume_hm3_to_flow_m3s,
 };
 
 /// Write pumping plant results to CSV.
@@ -20,7 +25,19 @@ pub fn write_pumping_csv(
     variable_values: &HashMap<String, f64>,
     output_dir: &Path,
 ) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::Pumping.file_name());
+    write_atomic(&path, |writer| {
+        write_pumping_rows(writer, system, variable_values)
+    })
+}
+
+fn write_pumping_rows<W: Write>(
+    writer: &mut W,
+    system: &System,
+    variable_values: &HashMap<String, f64>,
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "Periodo;Codigo;Nome;Submercado;QbombMin;QbombMax;Qbomb;Consumo",
         &[
             ("Periodo", "periodo do horizonte de estudo"),
@@ -32,7 +49,7 @@ pub fn write_pumping_csv(
             ("Qbomb", "vazao bombeada media no periodo em m3/s"),
             ("Consumo", "potencia consumida no bombeamento em MW"),
         ],
-    );
+    )?;
 
     for plant in &system.pumping_plants {
         let submarket_name = system
@@ -59,8 +76,9 @@ pub fn write_pumping_csv(
             );
             let consumption_mw = plant.specific_consumption_mw_per_m3s * pumping_m3s;
 
-            csv.push_str(&format!(
-                "{};{};{};{};{:.6};{:.6};{:.6};{:.6}\n",
+            writeln!(
+                writer,
+                "{};{};{};{};{:.6};{:.6};{:.6};{:.6}",
                 original_period,
                 plant.id.0,
                 plant.name,
@@ -69,10 +87,9 @@ pub fn write_pumping_csv(
                 max_pumping_m3s,
                 pumping_m3s,
                 consumption_mw
-            ));
+            )?;
         }
     }
 
-    write_csv_file(output_dir.join("resultado_elevatorias.csv"), csv)?;
     Ok(())
 }
