@@ -19,7 +19,7 @@ use labdessem_model::indexing::Indexing;
 use labdessem_model::{Model, ModelError, RowLayout, SolveMode};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
 use labdessem_solver::{
-    HighsProfile, HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
+    HighsSolver, LpSolution, SolverError, SolverInterface, model_to_lp_template,
 };
 
 use crate::error::SimulationError;
@@ -34,6 +34,7 @@ use super::solve::{
     RowPatchBuffers, StageSolution, patch_max_swallowing_rows, run_lp_cut_loop, solve_stage,
     solve_stage_without_network,
 };
+use super::threads_1_solver;
 
 /// Thermal limit of the single line of [`max_swallowing_network_fixture`].
 #[derive(Debug, Clone, Copy)]
@@ -838,12 +839,6 @@ fn disabled_max_swallowing_infeasibility_is_unchanged() {
     }
 }
 
-fn threads_1_solver() -> HighsSolver {
-    let mut solver = HighsSolver::new().expect("HiGHS instance");
-    solver.apply_profile(&HighsProfile { threads: 1 });
-    solver
-}
-
 /// The LP model of `system` with a max swallowing row per (plant, period) built from `bounds`.
 fn max_swallowing_model(system: &System, bounds: &MaxSwallowingBounds) -> Model {
     let mut model = Model::from_system(system, SolveMode::LinearProgramming);
@@ -1042,6 +1037,13 @@ fn incremental_cut_loop_with_max_swallowing_is_reproducible() {
     assert_eq!(first_cuts, second_cuts);
 }
 
+/// The objective is unique at the optimum, so a warm and a cold solve differ only by rounding: 4 ulp
+/// (6e-16 relative) on the `v2_laco_de_cortes` golden, six orders of magnitude below this bound.
+const INCREMENTAL_OBJECTIVE_REL_TOL: f64 = 1e-9;
+
+/// 1000 times the bound above, so an objective solved with the first LP's bounds cannot pass it.
+const STALE_BOUNDS_MIN_REL_GAP: f64 = 1e-6;
+
 #[test]
 fn incremental_cut_loop_with_max_swallowing_matches_cold_objective() {
     let mut system = max_swallowing_network_fixture(LineLimit::Binding);
@@ -1061,12 +1063,12 @@ fn incremental_cut_loop_with_max_swallowing_matches_cold_objective() {
     let cold = cold_objective_with_max_swallowing(&system, &cuts, &last.used);
     let stale = cold_objective_with_max_swallowing(&system, &cuts, &first.used);
     assert!(
-        (stale - cold).abs() > 1e-6 * cold.abs(),
+        (stale - cold).abs() > STALE_BOUNDS_MIN_REL_GAP * cold.abs(),
         "fixture became vacuous: the last LP does not depend on its bounds ({stale} vs {cold})"
     );
     let incremental = steps[steps.len() - 1].objective_value;
     assert!(
-        (incremental - cold).abs() <= 1e-9 * cold.abs(),
+        (incremental - cold).abs() <= INCREMENTAL_OBJECTIVE_REL_TOL * cold.abs(),
         "incremental objective {incremental} vs cold {cold}"
     );
 }

@@ -981,6 +981,7 @@ mod tests {
     use crate::error::SimulationError;
     use crate::results::{IterationReport, OperationalLimitInfeasibilityRecord, PhaseTimes};
     use crate::stages::synthetic_smoke_tests::{SMOKE_DIMS, SMOKE_SEED};
+    use crate::stages::threads_1_solver;
     use crate::workflow::IterationStage;
     use labdessem_core::entities::{MaxSwallowingBounds, Reservoir};
     use labdessem_core::ids::{BranchId, BusId, ThermalPlantId};
@@ -996,7 +997,7 @@ mod tests {
         ColumnLayout, Model, ModelError, RowFamily, RowRef, SolveMode, VarFamily, VarRef,
     };
     use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
-    use labdessem_solver::{HighsProfile, HighsSolver, LpSolution, SolverError, SolverInterface};
+    use labdessem_solver::{HighsSolver, LpSolution, SolverError};
     use std::collections::BTreeSet;
     use std::error::Error;
 
@@ -1919,12 +1920,6 @@ mod tests {
                 solution.primal[column]
             );
         }
-    }
-
-    fn threads_1_solver() -> HighsSolver {
-        let mut solver = HighsSolver::new().expect("HiGHS instance");
-        solver.apply_profile(&HighsProfile { threads: 1 });
-        solver
     }
 
     /// The LP cut loop of `system` on a fresh solver: the report of each iteration and the cuts.

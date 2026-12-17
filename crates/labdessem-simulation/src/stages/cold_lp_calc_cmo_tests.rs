@@ -10,19 +10,14 @@ use labdessem_core::test_support::synthetic::synthetic_system;
 use labdessem_core::test_support::two_bus_congested_system;
 use labdessem_model::{ColumnLayout, Model, SolveMode};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, all_flow_constraints};
-use labdessem_solver::{HighsProfile, HighsSolver, LpSolution, SolverInterface};
+use labdessem_solver::{HighsSolver, LpSolution};
 
 use crate::workflow::IterationStage;
 
 use super::sizing::Sizing;
 use super::solve::{CommitmentFixes, StageSolution, run_lp_cut_loop, solve_stage};
 use super::synthetic_smoke_tests::{SMOKE_DIMS, SMOKE_SEED};
-
-fn new_solver() -> HighsSolver {
-    let mut solver = HighsSolver::new().expect("HiGHS solver is created");
-    solver.apply_profile(&HighsProfile { threads: 1 });
-    solver
-}
+use super::threads_1_solver;
 
 fn solve_cmo(
     system: &System,
@@ -118,7 +113,7 @@ fn fresh_cmo(system: &System, milp: &LpSolution) -> LpSolution {
         system,
         &dc_network,
         &mut flow_buffers,
-        &mut new_solver(),
+        &mut threads_1_solver(),
         milp,
     )
 }
@@ -164,7 +159,7 @@ fn assert_bitwise_equal(history: &LpSolution, fresh: &LpSolution) {
 }
 
 fn assert_history_matches_fresh(system: &System) {
-    let mut solver = new_solver();
+    let mut solver = threads_1_solver();
     let (milp, history) = run_history(system, &mut solver);
     assert_bitwise_equal(&history, &fresh_cmo(system, &milp));
 }
@@ -187,7 +182,7 @@ fn lp_calc_cmo_after_history_matches_a_fresh_solver_synthetic() {
 #[test]
 fn lp_calc_cmo_solved_twice_matches_a_fresh_solver() {
     let system = synthetic_system(SMOKE_SEED, &SMOKE_DIMS);
-    let mut solver = new_solver();
+    let mut solver = threads_1_solver();
     let (milp, _first) = run_history(&system, &mut solver);
 
     let dc_network = DcNetworkModel::from_system(&system).expect("fixture network builds");
@@ -201,7 +196,7 @@ fn lp_calc_cmo_solved_twice_matches_a_fresh_solver() {
 #[should_panic(expected = "dual[")]
 fn bitwise_comparison_rejects_one_ulp() {
     let system = two_bus_congested_system(true);
-    let mut solver = new_solver();
+    let mut solver = threads_1_solver();
     let (_milp, cmo) = run_history(&system, &mut solver);
 
     let mut perturbed = cmo.clone();
