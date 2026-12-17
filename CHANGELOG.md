@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The standard error text and the exit code of a successful run do not change
 
 ### Changed
+- `read_inflow_history` decodes only the four columns it uses (`hydro_id`, `start_date`, `end_date`, `value_m3s`), so an `inflow_history.parquet` with extra columns costs no decoding for them, and it reserves its output once from the row count in the file
+  - The error of a batch that cannot be read names the file: `failed to read <path>: <cause>`, where it used to print `failed to read batch: <cause>`
+  - `examples/24Barras/OPER/inflow_history.parquet` has exactly those four columns, so nothing changes for it, and no result file changes
 - The error of an input CSV that is missing or cannot be read names the file: `Error: failed to read <case>/OPER/OPER_DURACAO.csv: No such file or directory (os error 2)`, where it used to print only `No such file or directory (os error 2)`; every CSV reader opens its file through one function, and the `Lendo arquivo:` lines are unchanged
 - The error of an input CSV that does not parse names the file, the line and the column: `Error: failed to parse <case>/CAD/CAD_USIE.csv: line 4: column 'Codigo': invalid value 'abc'`, where it used to print `invalid Codigo in CAD_USIE.csv` or a `csv` crate text with no file; the line is counted from the byte offset of the error, so it is right in CRLF files, and a record with a different number of fields prints `line N: 2 fields, the header has 3`
   - A CSV read through `labdessem_io::readers::read_csv` whose header is not UTF-8 (an accented name saved as Latin-1, for example) now stops the run. The header used to be ignored in silence and the fields were filled by position, which swapped the values when the columns were in another order
