@@ -784,12 +784,10 @@ fn capture(spec: &VariantSpec) -> GoldenCapture {
                 "coverage: {}: a failed run wrote {RUN_COMPLETE_MARKER}",
                 spec.id
             );
-            let csv = if output_dir.is_dir() {
-                csv_bundle(&output_dir)
-            } else {
-                CsvBundle::new()
-            };
-            GoldenCapture { record, csv }
+            GoldenCapture {
+                record,
+                csv: csv_bundle(&output_dir),
+            }
         }
     }
 }

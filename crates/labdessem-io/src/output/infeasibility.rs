@@ -108,7 +108,7 @@ fn write_operational_limit_infeasibility_rows<W: Write>(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::output::{IterationStageLabel, OperationalLimitInfeasibilityDto};
+    use crate::output::IterationStageLabel;
     use labdessem_core::system::OperationalLimitVariable;
     use std::fs;
     use tempfile::TempDir;

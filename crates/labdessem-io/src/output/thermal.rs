@@ -234,53 +234,42 @@ fn write_thermal_rows<W: Write>(
                 .copied()
                 .unwrap_or(original_period - 1);
 
-            for (
-                row_period,
-                unit_id,
-                generation_val,
-                cvu,
-                on,
-                off,
-                t_on,
-                t_off,
-                r_hrs,
-                r_cost,
-                r_inc,
-            ) in &unit_outputs
+            for (_, unit_id, generation_val, cvu, on, off, t_on, t_off, r_hrs, r_cost, r_inc) in
+                unit_outputs
+                    .iter()
+                    .filter(|output| output.0 == original_period)
             {
-                if *row_period == original_period {
-                    if residual_enabled {
-                        writeln!(
-                            writer,
-                            "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6}",
-                            plant.name,
-                            unit_id,
-                            original_period,
-                            generation_val,
-                            cvu,
-                            on,
-                            off,
-                            t_on,
-                            t_off,
-                            r_hrs,
-                            r_cost,
-                            r_inc
-                        )?;
-                    } else {
-                        writeln!(
-                            writer,
-                            "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{}",
-                            plant.name,
-                            unit_id,
-                            original_period,
-                            generation_val,
-                            cvu,
-                            on,
-                            off,
-                            t_on,
-                            t_off
-                        )?;
-                    }
+                if residual_enabled {
+                    writeln!(
+                        writer,
+                        "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6}",
+                        plant.name,
+                        unit_id,
+                        original_period,
+                        generation_val,
+                        cvu,
+                        on,
+                        off,
+                        t_on,
+                        t_off,
+                        r_hrs,
+                        r_cost,
+                        r_inc
+                    )?;
+                } else {
+                    writeln!(
+                        writer,
+                        "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{}",
+                        plant.name,
+                        unit_id,
+                        original_period,
+                        generation_val,
+                        cvu,
+                        on,
+                        off,
+                        t_on,
+                        t_off
+                    )?;
                 }
             }
 

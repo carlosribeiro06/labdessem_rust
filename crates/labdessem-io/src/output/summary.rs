@@ -68,7 +68,6 @@ fn write_cmosist_rows<W: Write>(
                 raw_pi_demand / system.horizon.period_duration_hours
             });
 
-            // CMO: use provided values if available, otherwise equals PiDemanda
             let cmo = match cmo_values {
                 Some(values) => average_internal_values(system, &internal_periods, |period| {
                     values
