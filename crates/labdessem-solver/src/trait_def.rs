@@ -227,7 +227,6 @@ mod tests {
         fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
             self.stats.solve_count += 1;
             self.stats.success_count += 1;
-            self.stats.first_try_successes += 1;
 
             Ok(SolutionView {
                 objective: 0.0,

@@ -207,9 +207,8 @@ fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
 ///   model: one load per structural change, and the next `solve` starts cold.
 /// - `set_row_bounds`, `set_col_bounds` and `add_rows` are applied to the instance, and the next
 ///   `solve` continues from the basis `HiGHS` kept.
-/// - A basis passed to `solve` is not used: the basis is ignored, and a `Some` still counts in
-///   [`SolverStatistics::basis_offered`]. `get_basis` returns a placeholder (every column `Lower`,
-///   every row `Basic`), not the basis of the last solve (ticket-072).
+/// - A basis passed to `solve` is ignored. `get_basis` returns a placeholder (every column `Lower`,
+///   every row `Basic`), not the basis of the last solve.
 /// - Duals follow the `SolverInterface` convention (ADR-002, see `SolutionView::dual`): `solve`
 ///   negates the `HiGHS` dual of every `>=` row, which the backend hands to `HiGHS` as
 ///   `-expr <= -rhs`. A model with a binary column is solved as a MILP and publishes zero duals and
@@ -615,7 +614,7 @@ impl HighsSolver {
         self.last_solve_time = elapsed;
         self.statistics.total_solve_time_seconds += elapsed;
 
-        let iterations = outcome.inspect_err(|_| self.statistics.failure_count += 1)?;
+        let iterations = outcome?;
 
         debug_assert_eq!(self.objective_order.len(), self.num_cols);
         self.last_objective = 0.0
@@ -639,7 +638,6 @@ impl HighsSolver {
         self.last_iterations = iterations;
         self.statistics.total_iterations += iterations;
         self.statistics.success_count += 1;
-        self.statistics.first_try_successes += 1;
 
         Ok(())
     }
@@ -789,16 +787,12 @@ impl SolverInterface for HighsSolver {
     /// Solves the resident model, which continues from the basis `HiGHS` kept after the last solve
     /// of the same loaded model.
     ///
-    /// `basis` is not used: the basis is ignored. A `Some` still counts in
-    /// [`SolverStatistics::basis_offered`].
-    fn solve(&mut self, basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
+    /// `basis` is ignored.
+    fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
         self.statistics.solve_count += 1;
 
-        if basis.is_some() {
-            self.statistics.basis_offered += 1;
-        }
-
-        self.run()?;
+        self.run()
+            .inspect_err(|_| self.statistics.failure_count += 1)?;
 
         Ok(SolutionView {
             objective: self.last_objective,
@@ -1213,12 +1207,31 @@ mod tests {
         );
         let stats = solver.statistics();
         assert_eq!(stats.success_count, 0);
-        assert_eq!(stats.failure_count, 0);
+        assert_eq!(stats.failure_count, 1);
 
         solver
             .set_row_bounds(&[1], &[f64::NEG_INFINITY], &[3.0])
             .expect("fixture patch");
         solver.solve(None).expect("restored row solves");
+    }
+
+    #[test]
+    fn failure_count_covers_every_error() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver
+            .load_model(two_row_lp(f64::NEG_INFINITY, 3.0))
+            .expect("valid template");
+        solver.solve(None).expect("first solve");
+
+        solver
+            .set_row_bounds(&[1], &[1.0], &[2.0])
+            .expect("fixture patch");
+        solver.solve(None).expect_err("range row must be rejected");
+
+        let stats = solver.statistics();
+        assert_eq!(stats.solve_count, 2);
+        assert_eq!(stats.success_count, 1);
+        assert_eq!(stats.failure_count, 1);
     }
 
     #[test]
