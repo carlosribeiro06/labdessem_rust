@@ -56,10 +56,10 @@ pub fn run_simulation(
 /// `threads: None` keeps `HiGHS`'s automatic default (half the logical CPUs,
 /// rounded up) and never conflicts. `HiGHS` fixes its thread pool on the first
 /// solve of each OS thread, so a later run on that OS thread whose `Some(n)`
-/// differs from the size already fixed (the automatic one included) panics
-/// inside the `highs` crate. `HiGHS` takes the count as an `i32`: a `Some(n)`
-/// above `i32::MAX` panics there too, and a large one that the system cannot
-/// start `n - 1` threads for aborts the process.
+/// differs from the size already fixed (the automatic one included) returns an
+/// error. `HiGHS` takes the count as an `i32`: a `Some(n)` above `i32::MAX`
+/// returns an error too, and a large one that the system cannot start `n - 1`
+/// threads for aborts the process.
 pub fn run_simulation_with_max_swallowing(
     system: &System,
     network_enabled: bool,
@@ -318,10 +318,10 @@ mod tests {
         use super::{ExecutionOption, run_simulation_with_max_swallowing};
         use std::num::NonZeroU32;
 
-        // HiGHS fixes its thread pool on the first solve of an OS thread and the
-        // `highs` crate panics when a later run on that thread asks for a different
-        // count, so the panic proves `threads` reaches the solver. Running on a
-        // dedicated thread turns that panic into a value the test can check.
+        // HiGHS fixes its thread pool on the first solve of an OS thread and rejects a later
+        // run on that thread that asks for a different count, so the rejection proves `threads`
+        // reaches the solver. The pool belongs to the OS thread, so the runs go on a dedicated
+        // one.
         let worker = std::thread::spawn(|| {
             let system = build_system();
             let run = |threads| {
@@ -334,21 +334,17 @@ mod tests {
                 )
             };
             run(2).expect("a run with 2 threads should succeed");
-            let _ = run(3);
+            let rejected = run(3).is_err();
+            let repeated = run(2).map(|_| ()).map_err(|error| error.to_string());
+            (rejected, repeated)
         });
 
-        let payload = worker
-            .join()
-            .expect_err("a different thread count on the same OS thread must be rejected");
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
-            .unwrap_or_default();
+        let (rejected, repeated) = worker.join().expect("the worker does not panic");
         assert!(
-            message.contains("HiGHS error"),
-            "expected the HiGHS thread-pool rejection, got: {message}"
+            rejected,
+            "a different thread count on the same OS thread must be rejected"
         );
+        repeated.expect("a run with the thread count of the pool should succeed again");
     }
 
     #[test]

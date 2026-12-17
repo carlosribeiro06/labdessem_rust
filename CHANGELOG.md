@@ -96,7 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
   - Now: a fifth argument `threads: Option<NonZeroU32>`. `None` keeps HiGHS's automatic default and the previous behaviour; `Some(n)` makes every solve of the run use `n` threads. `run_simulation` and `run_iterative_simulation` keep their signatures and use `None`
-  - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose `Some(n)` differs from that size (the automatic size included) panics inside the `highs` crate instead of returning an error; `None` never conflicts. A `Some(n)` above `i32::MAX` makes the solve return `SolverError::InternalError` (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
+  - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose `Some(n)` differs from that size (the automatic size included) returns `SimulationError::Solver(SolverError::InternalError { .. })`; `None` never conflicts. A `Some(n)` above `i32::MAX` makes the solve return `SolverError::InternalError` too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
   - To migrate, pass `None` as the new last argument
 - **BREAKING**: `HighsProfile` has a new public field, `threads: u32`
   - Before: seven fields, so a struct literal that named all of them compiled
@@ -214,6 +214,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Now: a fourth argument `out: &mut Vec<NetworkTerm<K>>` is cleared and filled with the same terms in the same order, and the function returns nothing. It allocates nothing when `out` has room for `input.entry_count()` terms
   - To migrate, pass `&mut Vec::new()`, or one buffer reused across calls
 - A run reserves the solver and flow-cut loop buffers once, from the largest model it can build, and makes fewer heap allocations (45545 blocks instead of 70362 on the synthetic case of `docs/perf/e4-results.md`). The peak of the Rust heap rises on that case from 59.2 MB to 92.3 MB and the resident set of the process by 2.5 %; every result is bit-identical (golden comparison without recapture)
+- `HighsSolver::solve` returns a `SolverError::InternalError` when HiGHS rejects the run, instead of panicking inside the `highs` crate
+  - Before: `solve` panicked with `HiGHS error: invalid problem` on any error status of `Highs_run`, and the `HighsSolver` was left without a model for good: the next call, `load_model` included, failed
+  - Now: it returns `InternalError { message: "Highs_run returned status -1", error_code: Some(-1) }`. The case that triggers it is a thread-count conflict: HiGHS fixes its thread pool on the first solve of each OS thread, and a later solve on that thread with another `threads` in the `HighsProfile` is rejected. `labdessem run` does not meet it, because it solves on one thread with one count
+  - The solver stays usable: the model and the patches stay loaded, and a `solve` with the thread count of the pool succeeds again. The rejected `solve` counts in `failure_count` and in `total_solve_time_seconds`, and it returns before the status and the solution are read, so the results of the previous solve are not returned as new ones
+  - No run changes: every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
 
 ## [0.13.0] - 2026-11-27
 

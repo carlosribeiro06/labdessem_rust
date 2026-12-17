@@ -179,8 +179,8 @@ fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
 /// - A `HiGHS` error while `load_model` or `add_rows` changes the instance drops the loaded model:
 ///   later calls return `no model loaded` until the next successful `load_model`.
 pub struct HighsSolver {
-    /// The resident `HiGHS` instance; absent only after a panic inside `solve` consumed it
-    model: Option<ResidentModel>,
+    /// The resident `HiGHS` instance
+    model: ResidentModel,
 
     /// `threads` of the profile last applied to the instance (0 is the `HiGHS` default)
     applied_threads: u32,
@@ -309,7 +309,7 @@ impl HighsSolver {
             row_storage.reserve(rows, nnz);
         }
         Ok(Self {
-            model: Some(ResidentModel::new()?),
+            model: ResidentModel::new()?,
             applied_threads: 0,
             bounds_dirty: false,
             row_dual_negated: Vec::with_capacity(rows),
@@ -361,7 +361,6 @@ impl HighsSolver {
             self.fits_reservation(template.num_rows, template.num_cols, template.values.len()),
             "model exceeds the HighsSolver::with_capacity reservation: sizing bug"
         );
-        let model = self.model.as_mut().ok_or_else(no_model)?;
         let LpTemplate {
             num_cols,
             num_rows,
@@ -440,7 +439,7 @@ impl HighsSolver {
             }
         }
 
-        model.pass_lp(&ColumnWiseLp {
+        self.model.pass_lp(&ColumnWiseLp {
             col_cost: &objective,
             col_lower: &col_lower,
             col_upper: &col_upper,
@@ -470,7 +469,6 @@ impl HighsSolver {
 
     /// Appends the rows of a validated batch to the instance in one call.
     fn append_batch(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
-        let model = self.model.as_mut().ok_or_else(no_model)?;
         let first = self.num_rows;
         let staging = &mut self.staging;
         staging.row_lower.clear();
@@ -494,7 +492,7 @@ impl HighsSolver {
                 staging.values.push(value);
             }
         }
-        model.add_rows(
+        self.model.add_rows(
             &staging.row_lower,
             &staging.row_upper,
             &staging.starts,
@@ -508,9 +506,6 @@ impl HighsSolver {
         let Some(cache) = self.template_cache.as_ref() else {
             return Err(no_model());
         };
-        if self.model.is_none() {
-            return Err(no_model());
-        }
         let threads =
             HighsInt::try_from(self.profile.threads).map_err(|_| SolverError::InternalError {
                 message: format!(
@@ -533,47 +528,49 @@ impl HighsSolver {
 
         let start = Instant::now();
 
-        let mut model = self.model.take().ok_or_else(no_model)?;
         if self.profile.threads != self.applied_threads {
-            model.set_threads(threads);
+            self.model.set_threads(threads);
             self.applied_threads = self.profile.threads;
         }
-        let solved = model.solve();
 
         // The LP duals go straight into `dual_buffer`; a MILP publishes none.
         let use_binary = cache.has_binary;
         let row_dual = (!use_binary).then_some(self.dual_buffer.as_mut_slice());
-        let outcome = match solved.status() {
-            HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
-                Err(SolverError::Infeasible)
-            }
-            HighsModelStatus::Unbounded => Err(SolverError::Unbounded),
-            HighsModelStatus::NotSet => Err(unexpected_status("NotSet")),
-            HighsModelStatus::LoadError => Err(unexpected_status("LoadError")),
-            HighsModelStatus::ModelError => Err(unexpected_status("ModelError")),
-            HighsModelStatus::PresolveError => Err(unexpected_status("PresolveError")),
-            HighsModelStatus::SolveError => Err(unexpected_status("SolveError")),
-            HighsModelStatus::PostsolveError => Err(unexpected_status("PostsolveError")),
-            HighsModelStatus::ModelEmpty => Err(unexpected_status("ModelEmpty")),
-            HighsModelStatus::ReachedTimeLimit
-            | HighsModelStatus::ReachedSolutionLimit
-            | HighsModelStatus::ReachedInterrupt
-            | HighsModelStatus::ReachedIterationLimit
-            | HighsModelStatus::ReachedMemoryLimit
-            | HighsModelStatus::Optimal
-            | HighsModelStatus::ObjectiveBound
-            | HighsModelStatus::ObjectiveTarget => {
-                match highs_ffi::primal_solution_feasible(&solved) {
-                    Ok(true) => {
-                        highs_ffi::read_solution(&solved, &mut self.primal_buffer, row_dual)
-                    }
-                    Ok(false) => Err(unexpected_status("NoSolutionFound")),
-                    Err(error) => Err(error),
+        // The status and the solution are read only after a run that succeeded: after a failed
+        // one `HiGHS` still holds those of the previous run.
+        let outcome = self
+            .model
+            .run()
+            .and_then(|()| match self.model.model_status()? {
+                HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
+                    Err(SolverError::Infeasible)
                 }
-            }
-            _ => Err(unexpected_status("Unknown")),
-        };
-        self.model = Some(ResidentModel::from(solved));
+                HighsModelStatus::Unbounded => Err(SolverError::Unbounded),
+                HighsModelStatus::NotSet => Err(unexpected_status("NotSet")),
+                HighsModelStatus::LoadError => Err(unexpected_status("LoadError")),
+                HighsModelStatus::ModelError => Err(unexpected_status("ModelError")),
+                HighsModelStatus::PresolveError => Err(unexpected_status("PresolveError")),
+                HighsModelStatus::SolveError => Err(unexpected_status("SolveError")),
+                HighsModelStatus::PostsolveError => Err(unexpected_status("PostsolveError")),
+                HighsModelStatus::ModelEmpty => Err(unexpected_status("ModelEmpty")),
+                HighsModelStatus::ReachedTimeLimit
+                | HighsModelStatus::ReachedSolutionLimit
+                | HighsModelStatus::ReachedInterrupt
+                | HighsModelStatus::ReachedIterationLimit
+                | HighsModelStatus::ReachedMemoryLimit
+                | HighsModelStatus::Optimal
+                | HighsModelStatus::ObjectiveBound
+                | HighsModelStatus::ObjectiveTarget => {
+                    match highs_ffi::primal_solution_feasible(&self.model) {
+                        Ok(true) => {
+                            highs_ffi::read_solution(&self.model, &mut self.primal_buffer, row_dual)
+                        }
+                        Ok(false) => Err(unexpected_status("NoSolutionFound")),
+                        Err(error) => Err(error),
+                    }
+                }
+                _ => Err(unexpected_status("Unknown")),
+            });
 
         let elapsed = start.elapsed().as_secs_f64();
         self.last_solve_time = elapsed;
@@ -656,7 +653,7 @@ impl SolverInterface for HighsSolver {
     fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
         rows.validate(self.num_cols)
             .map_err(SolverError::InvalidRowBatch)?;
-        if self.template_cache.is_none() || self.model.is_none() {
+        if self.template_cache.is_none() {
             return Err(no_model());
         }
         for (i, (bounds, (&lower, &upper))) in rows
@@ -695,9 +692,9 @@ impl SolverInterface for HighsSolver {
         upper: &[f64],
     ) -> Result<(), SolverError> {
         check_patch_lengths(indices, lower, upper)?;
-        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
+        if self.template_cache.is_none() {
             return Err(no_model());
-        };
+        }
         if let Some(&idx) = indices.iter().find(|&&idx| idx >= self.num_rows) {
             return Err(SolverError::InvalidBoundsPatch(format!(
                 "row index {idx} is out of range for {} rows",
@@ -715,7 +712,8 @@ impl SolverInterface for HighsSolver {
             staging.row_lower.push(presented_lower);
             staging.row_upper.push(presented_upper);
         }
-        model.change_rows_bounds(&staging.set, &staging.row_lower, &staging.row_upper)?;
+        self.model
+            .change_rows_bounds(&staging.set, &staging.row_lower, &staging.row_upper)?;
 
         for (i, &idx) in indices.iter().enumerate() {
             self.declared_row_lower[idx] = lower[i];
@@ -732,9 +730,9 @@ impl SolverInterface for HighsSolver {
         upper: &[f64],
     ) -> Result<(), SolverError> {
         check_patch_lengths(indices, lower, upper)?;
-        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
+        if self.template_cache.is_none() {
             return Err(no_model());
-        };
+        }
         if let Some(&idx) = indices.iter().find(|&&idx| idx >= self.num_cols) {
             return Err(SolverError::InvalidBoundsPatch(format!(
                 "column index {idx} is out of range for {} columns",
@@ -746,7 +744,7 @@ impl SolverInterface for HighsSolver {
         for &idx in indices {
             staging.set.push(to_int(idx)?);
         }
-        model.change_cols_bounds(&staging.set, lower, upper)
+        self.model.change_cols_bounds(&staging.set, lower, upper)
     }
 
     /// Solves the resident model, which continues from the basis `HiGHS` kept after the last solve
@@ -798,8 +796,6 @@ impl SolverInterface for HighsSolver {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use highs::{RowProblem, Sense};
-
     use super::*;
     use crate::LpSolution;
 
@@ -935,17 +931,15 @@ mod tests {
         const SENTINEL: f64 = 7.0;
 
         // min x + 2y s.t. x + y >= 1: two columns, one row
-        let mut problem = RowProblem::new();
-        let x = problem.add_column(1.0, 0.0..10.0);
-        let y = problem.add_column(2.0, 0.0..10.0);
-        problem.add_row(1.0.., [(x, 1.0), (y, 1.0)]);
-        let solved = problem.optimise(Sense::Minimise).solve();
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(two_var_lp()).expect("valid template");
+        solver.solve(None).expect("should solve");
+        let model = &solver.model;
 
         let mut short_primal = [SENTINEL; 1];
         let mut row_dual = [SENTINEL; 1];
-        let error =
-            crate::highs_ffi::read_solution(&solved, &mut short_primal, Some(&mut row_dual))
-                .expect_err("a primal buffer shorter than the column count must be rejected");
+        let error = crate::highs_ffi::read_solution(model, &mut short_primal, Some(&mut row_dual))
+            .expect_err("a primal buffer shorter than the column count must be rejected");
         assert!(
             matches!(&error, SolverError::InternalError { message, .. } if message.contains("Highs_getSolution")),
             "expected InternalError naming Highs_getSolution, got {error:?}"
@@ -961,15 +955,16 @@ mod tests {
 
         let mut primal = [SENTINEL; 2];
         let mut long_row_dual = [SENTINEL; 2];
-        crate::highs_ffi::read_solution(&solved, &mut primal, Some(&mut long_row_dual))
+        crate::highs_ffi::read_solution(model, &mut primal, Some(&mut long_row_dual))
             .expect_err("a row dual buffer longer than the row count must be rejected");
         assert_eq!(primal, [SENTINEL; 2]);
 
         let mut row_dual = [SENTINEL; 1];
-        crate::highs_ffi::read_solution(&solved, &mut primal, Some(&mut row_dual))
+        crate::highs_ffi::read_solution(model, &mut primal, Some(&mut row_dual))
             .expect("buffers of the model size are read");
-        // Optimal vertex x = 1, y = 0 with dual 1: exact up to HiGHS's feasibility tolerance (1e-7).
-        for (got, expected) in [(primal[0], 1.0), (primal[1], 0.0), (row_dual[0], 1.0)] {
+        // Optimal vertex x = 1, y = 0. The row is handed to HiGHS as `-x - y <= -1`, so the dual
+        // `read_solution` returns is -1. Exact up to HiGHS's feasibility tolerance (1e-7).
+        for (got, expected) in [(primal[0], 1.0), (primal[1], 0.0), (row_dual[0], -1.0)] {
             assert!(
                 (got - expected).abs() < 1e-6,
                 "got {got}, expected {expected}"

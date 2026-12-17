@@ -356,10 +356,9 @@ fn apply_profile_does_not_crash() {
 #[test]
 fn profile_threads_reach_highs() {
     // HiGHS sizes its thread pool on the first solve of an OS thread and rejects a
-    // later solve on that thread asking for a different non-zero `threads`; the
-    // `highs` crate turns that rejection into a panic. Hitting it proves the value
-    // is forwarded. Solving on a dedicated thread turns that panic into a value the
-    // test can check, after the expected successes.
+    // later solve on that thread asking for a different non-zero `threads`. Hitting
+    // that rejection proves the value is forwarded. The pool belongs to the OS thread,
+    // so the solves run on a dedicated one, and the solver stays usable afterwards.
     let worker = std::thread::spawn(|| {
         let mut solver = HighsSolver::new().expect("should create solver");
         solver
@@ -385,21 +384,36 @@ fn profile_threads_reach_highs() {
             threads: 3,
             ..HighsProfile::default()
         });
-        let _ = solver.solve(None);
+        let rejected = solver
+            .solve(None)
+            .map(|_| ())
+            .expect_err("a different thread count on the same OS thread must be rejected");
+
+        solver.apply_profile(&HighsProfile {
+            threads: 2,
+            ..HighsProfile::default()
+        });
+        let objective = solver
+            .solve(None)
+            .expect("the solver keeps solving with the thread count of the pool")
+            .objective;
+        (rejected, objective, solver.statistics())
     });
 
-    let payload = worker
-        .join()
-        .expect_err("a different thread count on the same OS thread must be rejected");
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or_default();
+    let (rejected, objective, statistics) = worker.join().expect("the worker does not panic");
     assert!(
-        message.contains("HiGHS error"),
-        "expected the HiGHS thread-pool rejection, got: {message}"
+        matches!(
+            &rejected,
+            SolverError::InternalError { message, error_code: Some(-1) } if message.contains("Highs_run")
+        ),
+        "expected InternalError naming Highs_run, got {rejected:?}"
     );
+    assert!(
+        (objective - 1.0).abs() < 1e-6,
+        "solve after the rejection: objective {objective}"
+    );
+    assert_eq!(statistics.failure_count, 1);
+    assert_eq!(statistics.success_count, 3);
 }
 
 #[test]

@@ -197,30 +197,27 @@ mod tests {
     #[test]
     #[allow(clippy::expect_used)]
     fn run_and_print_forwards_threads_to_highs() {
-        // HiGHS fixes its thread pool on the first solve of an OS thread and the `highs` crate
-        // panics when a later solve on that thread asks for a different count, so the panic proves
-        // `run_and_print` hands `threads` to the simulation, not only to the banner. Running on a
-        // dedicated thread turns that panic into a value the test can check.
+        // HiGHS fixes its thread pool on the first solve of an OS thread and rejects a later solve
+        // on that thread that asks for a different count, so the rejection proves `run_and_print`
+        // hands `threads` to the simulation, not only to the banner. The pool belongs to the OS
+        // thread, so the runs go on a dedicated one.
         let case = fast_case("constant_productivity").expect("derived case from examples/24Barras");
         let case_path = case.path().to_path_buf();
         let worker = std::thread::spawn(move || {
             run_and_print(&case_path, NonZeroU32::new(2))
                 .expect("a run with 2 threads should succeed");
-            let _ = run_and_print(&case_path, NonZeroU32::new(3));
+            let rejected = run_and_print(&case_path, NonZeroU32::new(3)).is_err();
+            let repeated =
+                run_and_print(&case_path, NonZeroU32::new(2)).map_err(|error| error.to_string());
+            (rejected, repeated)
         });
 
-        let payload = worker
-            .join()
-            .expect_err("a different thread count on the same OS thread must be rejected");
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
-            .unwrap_or_default();
+        let (rejected, repeated) = worker.join().expect("the worker does not panic");
         assert!(
-            message.contains("HiGHS error"),
-            "expected the HiGHS thread-pool rejection, got: {message}"
+            rejected,
+            "a different thread count on the same OS thread must be rejected"
         );
+        repeated.expect("a run with the thread count of the pool should succeed again");
     }
 
     #[test]

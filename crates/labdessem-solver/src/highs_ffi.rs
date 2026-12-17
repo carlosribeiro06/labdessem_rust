@@ -6,12 +6,12 @@
 
 use std::ptr;
 
-use highs::{Model, RowProblem, SolvedModel};
+use highs::{HighsModelStatus, Model, RowProblem};
 use highs_sys::{
     Highs_addRows, Highs_changeColsBoundsBySet, Highs_changeRowsBoundsBySet, Highs_getIntInfoValue,
-    Highs_getNumCol, Highs_getNumRow, Highs_getSolution, Highs_passLp, Highs_passMip,
-    MATRIX_FORMAT_COLUMN_WISE, OBJECTIVE_SENSE_MINIMIZE, SOLUTION_STATUS_FEASIBLE, STATUS_OK,
-    STATUS_WARNING,
+    Highs_getModelStatus, Highs_getNumCol, Highs_getNumRow, Highs_getSolution, Highs_passLp,
+    Highs_passMip, Highs_run, MATRIX_FORMAT_COLUMN_WISE, OBJECTIVE_SENSE_MINIMIZE,
+    SOLUTION_STATUS_FEASIBLE, STATUS_OK, STATUS_WARNING,
 };
 
 pub(crate) use highs_sys::HighsInt;
@@ -78,25 +78,20 @@ pub(crate) struct ColumnWiseLp<'a> {
 
 /// A `HiGHS` instance that stays loaded between solves.
 ///
-/// The `highs` crate consumes a model when it solves it: [`ResidentModel::solve`] hands the
-/// instance back as a [`SolvedModel`], and `ResidentModel::from` takes it back so the next solve
-/// continues from the basis `HiGHS` kept.
+/// [`ResidentModel::run`] solves in place, so the next run continues from the basis `HiGHS` kept.
+/// The status and the solution it holds are those of the last run that succeeded, so they are read
+/// only after a `run` that returned `Ok`.
 pub(crate) struct ResidentModel(Model);
 
-// SAFETY: `ResidentModel` is the only owner of its HiGHS instance, and every call goes through
-// `&mut self` or `self`, so no reference or pointer to the instance exists on another thread. A
-// HiGHS instance has no thread affinity: `Highs` keeps no `thread_local` state and no pointer to
-// the thread that created it (its constructor is `Highs() : callback_(this) {}` and its
-// destructor only closes the log stream). Only the task scheduler that `Highs::run` initialises
-// lazily on the calling thread is thread-local, and the instance does not refer to it. So the
-// instance can be used and destroyed on a thread other than the one that created it.
+// SAFETY: `ResidentModel` is the only owner of its HiGHS instance, every call goes through `&self`
+// or `&mut self`, and the type is not `Sync`, so no reference or pointer to the instance exists on
+// another thread while a call runs. A HiGHS instance has no thread affinity: `Highs` keeps no
+// `thread_local` state and no pointer to the thread that created it (its constructor is
+// `Highs() : callback_(this) {}` and its destructor only closes the log stream). Only the task
+// scheduler that `Highs::run` initialises lazily on the calling thread is thread-local, and the
+// instance does not refer to it. So the instance can be used and destroyed on a thread other than
+// the one that created it.
 unsafe impl Send for ResidentModel {}
-
-impl From<SolvedModel> for ResidentModel {
-    fn from(solved: SolvedModel) -> Self {
-        Self(Model::from(solved))
-    }
-}
 
 impl ResidentModel {
     /// Creates a quiet instance that holds an empty model.
@@ -115,8 +110,25 @@ impl ResidentModel {
     }
 
     /// Runs `HiGHS` on the loaded model.
-    pub(crate) fn solve(self) -> SolvedModel {
-        self.0.solve()
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolverError::InternalError`] if `HiGHS` returns an error status. `HiGHS` fixes
+    /// its thread pool on the first run of each OS thread and returns an error for a later run on
+    /// that thread with another `threads`. The instance stays usable after an error.
+    pub(crate) fn run(&mut self) -> Result<(), SolverError> {
+        // SAFETY: `self.0.as_mut_ptr()` is the live HiGHS instance owned by `self`, borrowed
+        // mutably for the whole call.
+        let status = unsafe { Highs_run(self.0.as_mut_ptr()) };
+        check("Highs_run", status)
+    }
+
+    /// The model status of the last run.
+    pub(crate) fn model_status(&self) -> Result<HighsModelStatus, SolverError> {
+        // SAFETY: `self.0.as_ptr()` is the live HiGHS instance owned by `self`, borrowed for the
+        // whole call. The call only reads the status.
+        let code = unsafe { Highs_getModelStatus(self.0.as_ptr()) };
+        HighsModelStatus::try_from(code).map_err(|_| failed("Highs_getModelStatus", code))
     }
 
     /// Replaces the whole model, and drops the basis and solution of the previous one.
@@ -283,16 +295,16 @@ impl ResidentModel {
     }
 }
 
-/// Whether `HiGHS` holds a feasible primal solution for the solved model.
-pub(crate) fn primal_solution_feasible(model: &SolvedModel) -> Result<bool, SolverError> {
+/// Whether `HiGHS` holds a feasible primal solution for the model.
+pub(crate) fn primal_solution_feasible(model: &ResidentModel) -> Result<bool, SolverError> {
     let mut solution_status: HighsInt = -1;
-    // SAFETY: `model.as_ptr()` is the live HiGHS instance owned by `model`, which stays borrowed
+    // SAFETY: `model.0.as_ptr()` is the live HiGHS instance owned by `model`, which stays borrowed
     // for the whole call. The name is a NUL-terminated C string literal that HiGHS reads only
     // during the call, and `solution_status` is a valid, aligned, writable `HighsInt` that HiGHS
     // writes once.
     let status = unsafe {
         Highs_getIntInfoValue(
-            model.as_ptr(),
+            model.0.as_ptr(),
             c"primal_solution_status".as_ptr(),
             &raw mut solution_status,
         )
@@ -314,11 +326,11 @@ pub(crate) fn primal_solution_feasible(model: &SolvedModel) -> Result<bool, Solv
 /// have exactly one entry per column (`primal`) or per row (`row_dual`) of the model, or if
 /// `HiGHS` returns a status other than OK.
 pub(crate) fn read_solution(
-    model: &SolvedModel,
+    model: &ResidentModel,
     primal: &mut [f64],
     row_dual: Option<&mut [f64]>,
 ) -> Result<(), SolverError> {
-    let handle = model.as_ptr();
+    let handle = model.0.as_ptr();
     // SAFETY: `handle` is the live HiGHS instance owned by `model`, which stays borrowed for the
     // whole call. Both getters only read the model dimensions.
     let (num_col, num_row) = unsafe { (Highs_getNumCol(handle), Highs_getNumRow(handle)) };
