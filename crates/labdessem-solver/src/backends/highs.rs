@@ -123,6 +123,46 @@ fn unexpected_status(name: &str) -> SolverError {
     }
 }
 
+/// What a finished run of `HiGHS` with model status `status` means for the caller.
+///
+/// Only `Optimal` is a result. A run that stopped at a limit is an error even when `HiGHS` holds a
+/// feasible point, because that point is not proven optimal. `iterations` runs only for the
+/// iteration limit, so the other statuses never read the iteration count.
+fn status_outcome(
+    status: HighsModelStatus,
+    elapsed_seconds: f64,
+    iterations: impl FnOnce() -> Result<u64, SolverError>,
+) -> Result<(), SolverError> {
+    match status {
+        HighsModelStatus::Optimal => Ok(()),
+        HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
+            Err(SolverError::Infeasible)
+        }
+        HighsModelStatus::Unbounded => Err(SolverError::Unbounded),
+        HighsModelStatus::ReachedTimeLimit => {
+            Err(SolverError::TimeLimitExceeded { elapsed_seconds })
+        }
+        HighsModelStatus::ReachedIterationLimit => Err(SolverError::IterationLimit {
+            iterations: iterations()?,
+        }),
+        HighsModelStatus::Unknown => Err(SolverError::NumericalDifficulty {
+            message: "HiGHS ended without proving the result: the solution does not meet its \
+                      tolerances"
+                .to_string(),
+        }),
+        other => Err(unexpected_status(&format!("{other:?}"))),
+    }
+}
+
+/// The simplex iterations of the last run, read from `HiGHS`.
+fn simplex_iterations(model: &ResidentModel) -> Result<u64, SolverError> {
+    let count = model.int_info(c"simplex_iteration_count")?;
+    u64::try_from(count).map_err(|_| SolverError::InternalError {
+        message: format!("simplex_iteration_count is {count}"),
+        error_code: None,
+    })
+}
+
 /// Checks that `lower` and `upper` have one bound per index of the patch.
 fn check_patch_lengths(indices: &[usize], lower: &[f64], upper: &[f64]) -> Result<(), SolverError> {
     for (len, side) in [(lower.len(), "lower"), (upper.len(), "upper")] {
@@ -550,35 +590,17 @@ impl HighsSolver {
                     error
                 }
             })
-            .and_then(|()| match self.model.model_status()? {
-                HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
-                    Err(SolverError::Infeasible)
+            .and_then(|()| {
+                status_outcome(
+                    self.model.model_status()?,
+                    start.elapsed().as_secs_f64(),
+                    || simplex_iterations(&self.model),
+                )?;
+                if highs_ffi::primal_solution_feasible(&self.model)? {
+                    highs_ffi::read_solution(&self.model, &mut self.primal_buffer, row_dual)
+                } else {
+                    Err(unexpected_status("NoSolutionFound"))
                 }
-                HighsModelStatus::Unbounded => Err(SolverError::Unbounded),
-                HighsModelStatus::NotSet => Err(unexpected_status("NotSet")),
-                HighsModelStatus::LoadError => Err(unexpected_status("LoadError")),
-                HighsModelStatus::ModelError => Err(unexpected_status("ModelError")),
-                HighsModelStatus::PresolveError => Err(unexpected_status("PresolveError")),
-                HighsModelStatus::SolveError => Err(unexpected_status("SolveError")),
-                HighsModelStatus::PostsolveError => Err(unexpected_status("PostsolveError")),
-                HighsModelStatus::ModelEmpty => Err(unexpected_status("ModelEmpty")),
-                HighsModelStatus::ReachedTimeLimit
-                | HighsModelStatus::ReachedSolutionLimit
-                | HighsModelStatus::ReachedInterrupt
-                | HighsModelStatus::ReachedIterationLimit
-                | HighsModelStatus::ReachedMemoryLimit
-                | HighsModelStatus::Optimal
-                | HighsModelStatus::ObjectiveBound
-                | HighsModelStatus::ObjectiveTarget => {
-                    match highs_ffi::primal_solution_feasible(&self.model) {
-                        Ok(true) => {
-                            highs_ffi::read_solution(&self.model, &mut self.primal_buffer, row_dual)
-                        }
-                        Ok(false) => Err(unexpected_status("NoSolutionFound")),
-                        Err(error) => Err(error),
-                    }
-                }
-                _ => Err(unexpected_status("Unknown")),
             });
 
         let elapsed = start.elapsed().as_secs_f64();
@@ -1543,6 +1565,141 @@ mod tests {
 
         let after = solver.solve(None).expect("the solve has no error left");
         assert!((after.objective - before).abs() <= 1e-9 * before.abs().max(1.0));
+    }
+
+    #[test]
+    fn every_highs_status_has_an_outcome() {
+        use std::cell::Cell;
+
+        enum Expected {
+            Done,
+            Infeasible,
+            Unbounded,
+            TimeLimit,
+            IterationLimit,
+            NumericalDifficulty,
+            Internal(&'static str),
+        }
+        use Expected::{
+            Done, Infeasible, IterationLimit, NumericalDifficulty, TimeLimit, Unbounded,
+        };
+        use HighsModelStatus as Status;
+
+        const ELAPSED: f64 = 2.5;
+        const ITERATIONS: u64 = 7;
+        let table: [(Status, Expected); 19] = [
+            (Status::NotSet, Expected::Internal("NotSet")),
+            (Status::LoadError, Expected::Internal("LoadError")),
+            (Status::ModelError, Expected::Internal("ModelError")),
+            (Status::PresolveError, Expected::Internal("PresolveError")),
+            (Status::SolveError, Expected::Internal("SolveError")),
+            (Status::PostsolveError, Expected::Internal("PostsolveError")),
+            (Status::ModelEmpty, Expected::Internal("ModelEmpty")),
+            (Status::Optimal, Done),
+            (Status::Infeasible, Infeasible),
+            (Status::UnboundedOrInfeasible, Infeasible),
+            (Status::Unbounded, Unbounded),
+            (Status::ObjectiveBound, Expected::Internal("ObjectiveBound")),
+            (
+                Status::ObjectiveTarget,
+                Expected::Internal("ObjectiveTarget"),
+            ),
+            (Status::ReachedTimeLimit, TimeLimit),
+            (Status::ReachedIterationLimit, IterationLimit),
+            (Status::Unknown, NumericalDifficulty),
+            (
+                Status::ReachedSolutionLimit,
+                Expected::Internal("ReachedSolutionLimit"),
+            ),
+            (
+                Status::ReachedInterrupt,
+                Expected::Internal("ReachedInterrupt"),
+            ),
+            (
+                Status::ReachedMemoryLimit,
+                Expected::Internal("ReachedMemoryLimit"),
+            ),
+        ];
+
+        for (code, (status, expected)) in (0..).zip(&table) {
+            assert_eq!(Status::try_from(code), Ok(*status), "code {code}");
+
+            let reads = Cell::new(0);
+            let outcome = status_outcome(*status, ELAPSED, || {
+                reads.set(reads.get() + 1);
+                Ok(ITERATIONS)
+            });
+            let as_expected = match (expected, &outcome) {
+                (Done, Ok(()))
+                | (Infeasible, Err(SolverError::Infeasible))
+                | (Unbounded, Err(SolverError::Unbounded))
+                | (NumericalDifficulty, Err(SolverError::NumericalDifficulty { .. })) => true,
+                (TimeLimit, Err(SolverError::TimeLimitExceeded { elapsed_seconds })) => {
+                    elapsed_seconds.to_bits() == ELAPSED.to_bits()
+                }
+                (IterationLimit, Err(SolverError::IterationLimit { iterations })) => {
+                    *iterations == ITERATIONS
+                }
+                (Expected::Internal(name), Err(SolverError::InternalError { message, .. })) => {
+                    message.contains(name)
+                }
+                _ => false,
+            };
+            assert!(as_expected, "{status:?}: got {outcome:?}");
+            assert_eq!(
+                reads.get(),
+                u32::from(matches!(expected, IterationLimit)),
+                "{status:?}: the iteration count is read only for the iteration limit"
+            );
+        }
+        assert!(
+            Status::try_from(19).is_err(),
+            "a new status needs a row in the table"
+        );
+
+        let unreadable = status_outcome(Status::ReachedIterationLimit, ELAPSED, || {
+            Err(SolverError::BasisInconsistent)
+        });
+        assert!(matches!(unreadable, Err(SolverError::BasisInconsistent)));
+    }
+
+    /// `min -x - 2y` s.t. `x + y <= 4`, `x + 3y <= 6`, `0 <= x, y <= 3`: optimum `(3, 1)`, `-5`.
+    fn iteration_limit_lp() -> LpTemplate {
+        LpTemplate {
+            num_cols: 2,
+            num_rows: 2,
+            num_nz: 4,
+            col_starts: vec![0, 2, 4],
+            row_indices: vec![0, 1, 0, 1],
+            values: vec![1.0, 1.0, 1.0, 3.0],
+            col_lower: vec![0.0, 0.0],
+            col_upper: vec![3.0, 3.0],
+            objective: vec![-1.0, -2.0],
+            row_lower: vec![-INF, -INF],
+            row_upper: vec![4.0, 6.0],
+            col_domains: vec![VariableDomain::Continuous; 2],
+        }
+    }
+
+    #[test]
+    fn iteration_limit_is_an_error_even_with_a_feasible_point() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver
+            .load_model(iteration_limit_lp())
+            .expect("valid template");
+        solver.model.set_str_option("presolve", "off");
+        solver.model.set_int_option("simplex_iteration_limit", 1);
+
+        let error = solver
+            .solve(None)
+            .map(|_| ())
+            .expect_err("the solve stops at the iteration limit");
+
+        assert!(
+            matches!(error, SolverError::IterationLimit { iterations: 1 }),
+            "expected IterationLimit {{ iterations: 1 }}, got {error:?}"
+        );
+        assert_eq!(solver.statistics().failure_count, 1);
     }
 
     #[test]

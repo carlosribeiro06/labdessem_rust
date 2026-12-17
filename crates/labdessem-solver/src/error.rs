@@ -22,7 +22,7 @@ pub enum SolverError {
     /// Objective is unbounded (no finite optimum).
     Unbounded,
 
-    /// Numerical difficulty after retry attempts exhausted.
+    /// The solver ended without being able to prove the result.
     NumericalDifficulty {
         /// Description of the numerical issue.
         message: String,

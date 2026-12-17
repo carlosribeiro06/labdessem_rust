@@ -226,6 +226,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `cadeia_erro` of `execucao.partial` holds the new text when the cause is the conflict; the solver stays usable, so a `solve` with the thread count of the pool succeeds again
   - To migrate, add a `SolverError::ThreadCountConflict { .. }` arm to exhaustive matches on `SolverError`; to avoid the error, keep one `threads` per OS thread, or solve on another OS thread
   - No run changes: every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
+- **BREAKING**: `HighsSolver::solve` returns an error when HiGHS stops without proving the result, even if it holds a feasible point
+  - Before: a run that stopped at a time, iteration, solution or memory limit, at an interrupt, or at an objective bound or target, returned `Ok` with the feasible point as if it were optimal, and the status `Unknown` returned `InternalError`. `SolverError::TimeLimitExceeded`, `IterationLimit` and `NumericalDifficulty` existed and nothing built them
+  - Now: `Optimal` is the only status that returns `Ok`, and it still needs a feasible primal point. `ReachedTimeLimit` returns `TimeLimitExceeded { elapsed_seconds }`, `ReachedIterationLimit` returns `IterationLimit { iterations }` with the simplex iteration count read from HiGHS (read for that status only), and `Unknown`, the status of a solution that does not meet the tolerances, returns `NumericalDifficulty { message }`. `Infeasible` and `UnboundedOrInfeasible` still return `Infeasible`, and `Unbounded` returns `Unbounded`
+  - Every other status returns `InternalError` with the status name in the message: the objective bound and target, the solution, interrupt and memory limits, and `NotSet`, `LoadError`, `ModelError`, `PresolveError`, `SolveError`, `PostsolveError` and `ModelEmpty`. A status that a later `highs` crate adds returns the same, with its own name, instead of one shared `Unknown` text
+  - `NumericalDifficulty` is documented as HiGHS ending without a proof of the result; there is no retry before it
+  - The failed solve counts in `failure_count` and in `total_solve_time_seconds`, and `HighsSolver` passes no limit to HiGHS, so no run reaches a limit status today
+  - To migrate, handle `TimeLimitExceeded`, `IterationLimit` and `NumericalDifficulty` where `solve` errors are matched; no variant is added, so exhaustive matches on `SolverError` still compile
+  - No run changes: every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
 
 ## [0.13.0] - 2026-11-27
 

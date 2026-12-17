@@ -4,6 +4,7 @@
 //! calls belong here. Each one sits behind a safe function that checks what the call needs and
 //! reports a failure as a [`SolverError`]; model logic and result handling stay outside.
 
+use std::ffi::CStr;
 use std::ptr;
 
 use highs::{HighsModelStatus, Model, RowProblem};
@@ -129,6 +130,30 @@ impl ResidentModel {
         // whole call. The call only reads the status.
         let code = unsafe { Highs_getModelStatus(self.0.as_ptr()) };
         HighsModelStatus::try_from(code).map_err(|_| failed("Highs_getModelStatus", code))
+    }
+
+    /// The value of the integer info `name` of the last run.
+    pub(crate) fn int_info(&self, name: &CStr) -> Result<HighsInt, SolverError> {
+        let mut value: HighsInt = -1;
+        // SAFETY: `self.0.as_ptr()` is the live HiGHS instance owned by `self`, borrowed for the
+        // whole call. `name` is a NUL-terminated C string that HiGHS reads only during the call,
+        // and `value` is a valid, aligned, writable `HighsInt` that HiGHS writes once.
+        let status =
+            unsafe { Highs_getIntInfoValue(self.0.as_ptr(), name.as_ptr(), &raw mut value) };
+        if status != STATUS_OK {
+            return Err(failed("Highs_getIntInfoValue", status));
+        }
+        Ok(value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_int_option(&mut self, name: &str, value: HighsInt) {
+        self.0.set_option(name, value);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_str_option(&mut self, name: &str, value: &str) {
+        self.0.set_option(name, value);
     }
 
     /// Replaces the whole model, and drops the basis and solution of the previous one.
@@ -315,22 +340,7 @@ pub(crate) fn thread_count_conflicts(threads: HighsInt) -> bool {
 
 /// Whether `HiGHS` holds a feasible primal solution for the model.
 pub(crate) fn primal_solution_feasible(model: &ResidentModel) -> Result<bool, SolverError> {
-    let mut solution_status: HighsInt = -1;
-    // SAFETY: `model.0.as_ptr()` is the live HiGHS instance owned by `model`, which stays borrowed
-    // for the whole call. The name is a NUL-terminated C string literal that HiGHS reads only
-    // during the call, and `solution_status` is a valid, aligned, writable `HighsInt` that HiGHS
-    // writes once.
-    let status = unsafe {
-        Highs_getIntInfoValue(
-            model.0.as_ptr(),
-            c"primal_solution_status".as_ptr(),
-            &raw mut solution_status,
-        )
-    };
-    if status != STATUS_OK {
-        return Err(failed("Highs_getIntInfoValue", status));
-    }
-    Ok(solution_status == SOLUTION_STATUS_FEASIBLE)
+    Ok(model.int_info(c"primal_solution_status")? == SOLUTION_STATUS_FEASIBLE)
 }
 
 /// Copies the primal solution into `primal` and, when given, the row duals into `row_dual`.
