@@ -20,10 +20,7 @@ use super::synthetic_smoke_tests::{SMOKE_DIMS, SMOKE_SEED};
 
 fn new_solver() -> HighsSolver {
     let mut solver = HighsSolver::new().expect("HiGHS solver is created");
-    solver.apply_profile(&HighsProfile {
-        threads: 1,
-        ..HighsProfile::default()
-    });
+    solver.apply_profile(&HighsProfile { threads: 1 });
     solver
 }
 

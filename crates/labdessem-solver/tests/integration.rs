@@ -334,26 +334,6 @@ fn set_col_bounds_changes_solution() {
 }
 
 #[test]
-fn apply_profile_does_not_crash() {
-    let mut solver = HighsSolver::new().expect("should create solver");
-
-    let profile = HighsProfile {
-        primal_feasibility_tolerance: 1e-8,
-        dual_feasibility_tolerance: 1e-8,
-        ..Default::default()
-    };
-    solver.apply_profile(&profile);
-
-    solver
-        .load_model(simple_bounded_lp())
-        .expect("valid template");
-    let sol = solver
-        .solve(None)
-        .expect("should solve with custom profile");
-    assert!((sol.objective - 1.0).abs() < 1e-6);
-}
-
-#[test]
 fn profile_threads_reach_highs() {
     // HiGHS sizes its thread pool on the first solve of an OS thread and rejects a
     // later solve on that thread asking for a different non-zero `threads`. Hitting
@@ -365,10 +345,7 @@ fn profile_threads_reach_highs() {
             .load_model(simple_bounded_lp())
             .expect("valid template");
 
-        solver.apply_profile(&HighsProfile {
-            threads: 2,
-            ..HighsProfile::default()
-        });
+        solver.apply_profile(&HighsProfile { threads: 2 });
         for attempt in ["first", "repeated"] {
             let objective = solver
                 .solve(None)
@@ -380,19 +357,13 @@ fn profile_threads_reach_highs() {
             );
         }
 
-        solver.apply_profile(&HighsProfile {
-            threads: 3,
-            ..HighsProfile::default()
-        });
+        solver.apply_profile(&HighsProfile { threads: 3 });
         let rejected = solver
             .solve(None)
             .map(|_| ())
             .expect_err("a different thread count on the same OS thread must be rejected");
 
-        solver.apply_profile(&HighsProfile {
-            threads: 2,
-            ..HighsProfile::default()
-        });
+        solver.apply_profile(&HighsProfile { threads: 2 });
         let objective = solver
             .solve(None)
             .expect("the solver keeps solving with the thread count of the pool")
@@ -424,10 +395,7 @@ fn profile_threads_above_i32_max_returns_error() {
     solver
         .load_model(simple_bounded_lp())
         .expect("valid template");
-    solver.apply_profile(&HighsProfile {
-        threads: 1 << 31,
-        ..HighsProfile::default()
-    });
+    solver.apply_profile(&HighsProfile { threads: 1 << 31 });
     let error = solver
         .solve(None)
         .expect_err("a thread count above i32::MAX must be rejected");

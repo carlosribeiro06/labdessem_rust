@@ -1911,10 +1911,7 @@ mod tests {
 
     fn threads_1_solver() -> HighsSolver {
         let mut solver = HighsSolver::new().expect("HiGHS instance");
-        solver.apply_profile(&HighsProfile {
-            threads: 1,
-            ..HighsProfile::default()
-        });
+        solver.apply_profile(&HighsProfile { threads: 1 });
         solver
     }
 

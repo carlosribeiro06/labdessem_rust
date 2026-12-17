@@ -666,11 +666,7 @@ impl SolverInterface for HighsSolver {
 
     fn apply_profile(&mut self, profile: &Self::Profile) {
         self.profile = *profile;
-        // Only `threads` reaches HiGHS (in `solve`, when it differs from the value last applied).
-        // The other fields are stored but not applied: forwarding them would change
-        // results, and some do not match HiGHS's options (`presolve` is a string
-        // option in HiGHS, and its `simplex_scale_strategy` codes differ from the
-        // ones documented on `HighsProfile`).
+        // `threads` is sent to HiGHS in `solve`, when it differs from the value last applied.
     }
 
     fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError> {

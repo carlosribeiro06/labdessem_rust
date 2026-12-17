@@ -69,7 +69,6 @@ pub(super) fn run_simulation_with_state(
     if let Some(threads) = threads {
         solver.apply_profile(&HighsProfile {
             threads: threads.get(),
-            ..HighsProfile::default()
         });
     }
 

@@ -52,11 +52,10 @@ through (`load_model`, `add_rows`, `set_row_bounds`, `set_col_bounds`,
 `solve`); `HighsSolver` implements it on one resident HiGHS instance:
 `load_model` is called once per structural change, the patches and `add_rows`
 are applied to that instance, and `solve` starts cold after a load and warm
-after a patch on the same model; `HighsProfile` holds its options. Of the
-profile only `threads` (0 = HiGHS automatic, the default) reaches HiGHS.
-`apply_profile` stores the tolerances, the iteration and time limits, the
-scaling, presolve and output fields but does not apply them (Design
-Principle 7).
+after a patch on the same model; `HighsProfile` holds its options. It has one
+field, `threads` (0 = HiGHS automatic, the default), which reaches HiGHS
+(Design Principle 7). Tolerances, scaling, presolve and limits stay at the
+HiGHS default of the version locked in `Cargo.lock`.
 
 ### I/O
 
@@ -282,13 +281,9 @@ dependencies are left out).
      `engmax[` LP rows and the `EngMaxHM3` and `EngMaxM3s` columns) keep their
      spelling, so existing cases and outputs stay valid.
 
-7. **Solver threads (`--threads N`)**: `HighsSolver` forwards only
+7. **Solver threads (`--threads N`)**: `HighsSolver` forwards
    `HighsProfile::threads` to HiGHS, and only when it is not 0, so a run
    without the flag sets no HiGHS option and stays as before:
-   - **Only `threads`**: the other profile fields are not forwarded, because
-     forwarding them would change results and some do not match HiGHS's
-     options (`presolve` is a string option in HiGHS, and HiGHS's
-     `simplex_scale_strategy` codes differ from the ones on `HighsProfile`).
    - **`parallel` left at the HiGHS default**: HiGHS keeps its serial dual
      simplex for LPs, so `--threads` sizes the pool without changing the
      simplex path. On `examples/24Barras` the results are identical for 1, 2,
