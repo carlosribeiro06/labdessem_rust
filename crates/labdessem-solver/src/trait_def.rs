@@ -31,8 +31,9 @@ pub trait SolverInterface: Send {
     ///
     /// # Errors
     ///
-    /// Returns `SolverError::InvalidTemplate` if the template fails `LpTemplate::validate`;
-    /// the model loaded before the call stays loaded.
+    /// Returns `SolverError::InvalidTemplate` if the template fails `LpTemplate::validate`, and
+    /// `SolverError::UnsupportedRow` if a row is a range or has no usable bound; the model loaded
+    /// before the call stays loaded.
     fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError>;
 
     /// Add a batch of constraint rows to the current model.
@@ -48,8 +49,9 @@ pub trait SolverInterface: Send {
     /// # Errors
     ///
     /// Returns `SolverError::InvalidRowBatch` if the batch fails `RowBatch::validate` for the
-    /// current column count, and `SolverError::InternalError` if no model is loaded. In both
-    /// cases the model is unchanged.
+    /// current column count, `SolverError::UnsupportedRow` if a row is a range or has no usable
+    /// bound, and `SolverError::InternalError` if no model is loaded. In all three cases the model
+    /// is unchanged.
     fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError>;
 
     /// Update row bounds at specified indices.
@@ -58,12 +60,18 @@ pub trait SolverInterface: Send {
     /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
     /// made after `load_model` and before its first `solve` leave that solve cold.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// - `indices.len() != lower.len()`
-    /// - `indices.len() != upper.len()`
-    /// - Any index >= current row count
-    fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]);
+    /// Returns `SolverError::InvalidBoundsPatch` if `lower` or `upper` is not as long as `indices`
+    /// or an index is >= the current row count, and `SolverError::InternalError` if no model is
+    /// loaded. In both cases the model is unchanged. A backend that keeps the model resident also
+    /// returns `SolverError::InternalError` when it fails to apply the patch.
+    fn set_row_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError>;
 
     /// Update column bounds at specified indices.
     ///
@@ -71,12 +79,18 @@ pub trait SolverInterface: Send {
     /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
     /// made after `load_model` and before its first `solve` leave that solve cold.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// - `indices.len() != lower.len()`
-    /// - `indices.len() != upper.len()`
-    /// - Any index >= current column count
-    fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]);
+    /// Returns `SolverError::InvalidBoundsPatch` if `lower` or `upper` is not as long as `indices`
+    /// or an index is >= the current column count, and `SolverError::InternalError` if no model is
+    /// loaded. In both cases the model is unchanged. A backend that keeps the model resident also
+    /// returns `SolverError::InternalError` when it fails to apply the patch.
+    fn set_col_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError>;
 
     /// Solve the LP, optionally warm-starting from a basis.
     ///
@@ -152,6 +166,23 @@ mod tests {
         }
     }
 
+    fn check_patch(
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+        count: usize,
+    ) -> Result<(), SolverError> {
+        if indices.len() != lower.len()
+            || indices.len() != upper.len()
+            || indices.iter().any(|&idx| idx >= count)
+        {
+            return Err(SolverError::InvalidBoundsPatch(
+                "lengths differ or an index is out of range".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     impl SolverInterface for NoopSolver {
         type Profile = MockProfile;
 
@@ -175,20 +206,22 @@ mod tests {
             Ok(())
         }
 
-        fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
-            assert_eq!(indices.len(), lower.len());
-            assert_eq!(indices.len(), upper.len());
-            for &idx in indices {
-                assert!(idx < self.num_rows, "row index out of range");
-            }
+        fn set_row_bounds(
+            &mut self,
+            indices: &[usize],
+            lower: &[f64],
+            upper: &[f64],
+        ) -> Result<(), SolverError> {
+            check_patch(indices, lower, upper, self.num_rows)
         }
 
-        fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
-            assert_eq!(indices.len(), lower.len());
-            assert_eq!(indices.len(), upper.len());
-            for &idx in indices {
-                assert!(idx < self.num_cols, "column index out of range");
-            }
+        fn set_col_bounds(
+            &mut self,
+            indices: &[usize],
+            lower: &[f64],
+            upper: &[f64],
+        ) -> Result<(), SolverError> {
+            check_patch(indices, lower, upper, self.num_cols)
         }
 
         fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {

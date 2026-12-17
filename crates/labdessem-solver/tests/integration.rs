@@ -321,7 +321,9 @@ fn set_col_bounds_changes_solution() {
     assert!((sol1.objective - 1.0).abs() < 1e-6);
 
     // Tighten lower bound
-    solver.set_col_bounds(&[0], &[5.0], &[10.0]);
+    solver
+        .set_col_bounds(&[0], &[5.0], &[10.0])
+        .expect("fixture patch");
 
     let sol2 = solver.solve(None).expect("second solve");
     assert!(

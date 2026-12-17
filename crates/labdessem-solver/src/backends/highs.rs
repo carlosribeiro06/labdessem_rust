@@ -123,6 +123,19 @@ fn unexpected_status(name: &str) -> SolverError {
     }
 }
 
+/// Checks that `lower` and `upper` have one bound per index of the patch.
+fn check_patch_lengths(indices: &[usize], lower: &[f64], upper: &[f64]) -> Result<(), SolverError> {
+    for (len, side) in [(lower.len(), "lower"), (upper.len(), "upper")] {
+        if indices.len() != len {
+            return Err(SolverError::InvalidBoundsPatch(format!(
+                "{} indices for {len} {side} bounds",
+                indices.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn no_model() -> SolverError {
     SolverError::InternalError {
         message: "no model loaded".to_string(),
@@ -153,8 +166,7 @@ fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
 /// - `load_model` passes the whole LP to the instance, which drops the basis of the previous
 ///   model: one load per structural change, and the next `solve` starts cold.
 /// - `set_row_bounds`, `set_col_bounds` and `add_rows` are applied to the instance, and the next
-///   `solve` continues from the basis `HiGHS` kept. A `HiGHS` error of a patch is returned by the
-///   next `solve`.
+///   `solve` continues from the basis `HiGHS` kept.
 /// - A basis passed to `solve` is not used: the basis is ignored, and a `Some` still counts in
 ///   [`SolverStatistics::basis_offered`]. `get_basis` returns a placeholder (every column `Lower`,
 ///   every row `Basic`), not the basis of the last solve (ticket-072).
@@ -169,9 +181,6 @@ fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
 pub struct HighsSolver {
     /// The resident `HiGHS` instance; absent only after a panic inside `solve` consumed it
     model: Option<ResidentModel>,
-
-    /// First `HiGHS` error of the patches since the last `solve`, which returns it
-    patch_error: Option<SolverError>,
 
     /// `threads` of the profile last applied to the instance (0 is the `HiGHS` default)
     applied_threads: u32,
@@ -301,7 +310,6 @@ impl HighsSolver {
         }
         Ok(Self {
             model: Some(ResidentModel::new()?),
-            patch_error: None,
             applied_threads: 0,
             bounds_dirty: false,
             row_dual_negated: Vec::with_capacity(rows),
@@ -452,7 +460,6 @@ impl HighsSolver {
             objective,
             has_binary,
         });
-        self.patch_error = None;
         self.bounds_dirty = false;
 
         self.primal_buffer.resize(self.num_cols, 0.0);
@@ -496,55 +503,6 @@ impl HighsSolver {
         )
     }
 
-    fn patch_row_bounds(
-        &mut self,
-        indices: &[usize],
-        lower: &[f64],
-        upper: &[f64],
-    ) -> Result<(), SolverError> {
-        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
-            return Ok(());
-        };
-        let staging = &mut self.staging;
-        staging.set.clear();
-        staging.row_lower.clear();
-        staging.row_upper.clear();
-        for (i, &idx) in indices.iter().enumerate() {
-            assert!(idx < self.num_rows, "row index out of range");
-            let (presented_lower, presented_upper) =
-                presented_bounds(self.row_dual_negated[idx], lower[i], upper[i]);
-            staging.set.push(to_int(idx)?);
-            staging.row_lower.push(presented_lower);
-            staging.row_upper.push(presented_upper);
-        }
-        model.change_rows_bounds(&staging.set, &staging.row_lower, &staging.row_upper)?;
-
-        for (i, &idx) in indices.iter().enumerate() {
-            self.declared_row_lower[idx] = lower[i];
-            self.declared_row_upper[idx] = upper[i];
-        }
-        self.bounds_dirty = true;
-        Ok(())
-    }
-
-    fn patch_col_bounds(
-        &mut self,
-        indices: &[usize],
-        lower: &[f64],
-        upper: &[f64],
-    ) -> Result<(), SolverError> {
-        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
-            return Ok(());
-        };
-        let staging = &mut self.staging;
-        staging.set.clear();
-        for &idx in indices {
-            assert!(idx < self.num_cols, "column index out of range");
-            staging.set.push(to_int(idx)?);
-        }
-        model.change_cols_bounds(&staging.set, lower, upper)
-    }
-
     /// Solves the resident model and fills the solution buffers.
     fn run(&mut self) -> Result<(), SolverError> {
         let Some(cache) = self.template_cache.as_ref() else {
@@ -552,9 +510,6 @@ impl HighsSolver {
         };
         if self.model.is_none() {
             return Err(no_model());
-        }
-        if let Some(error) = self.patch_error.take() {
-            return Err(error);
         }
         let threads =
             HighsInt::try_from(self.profile.threads).map_err(|_| SolverError::InternalError {
@@ -733,22 +688,65 @@ impl SolverInterface for HighsSolver {
         Ok(())
     }
 
-    fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
-        assert_eq!(indices.len(), lower.len());
-        assert_eq!(indices.len(), upper.len());
-
-        if let Err(error) = self.patch_row_bounds(indices, lower, upper) {
-            self.patch_error.get_or_insert(error);
+    fn set_row_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError> {
+        check_patch_lengths(indices, lower, upper)?;
+        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
+            return Err(no_model());
+        };
+        if let Some(&idx) = indices.iter().find(|&&idx| idx >= self.num_rows) {
+            return Err(SolverError::InvalidBoundsPatch(format!(
+                "row index {idx} is out of range for {} rows",
+                self.num_rows
+            )));
         }
+        let staging = &mut self.staging;
+        staging.set.clear();
+        staging.row_lower.clear();
+        staging.row_upper.clear();
+        for (i, &idx) in indices.iter().enumerate() {
+            let (presented_lower, presented_upper) =
+                presented_bounds(self.row_dual_negated[idx], lower[i], upper[i]);
+            staging.set.push(to_int(idx)?);
+            staging.row_lower.push(presented_lower);
+            staging.row_upper.push(presented_upper);
+        }
+        model.change_rows_bounds(&staging.set, &staging.row_lower, &staging.row_upper)?;
+
+        for (i, &idx) in indices.iter().enumerate() {
+            self.declared_row_lower[idx] = lower[i];
+            self.declared_row_upper[idx] = upper[i];
+        }
+        self.bounds_dirty = true;
+        Ok(())
     }
 
-    fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
-        assert_eq!(indices.len(), lower.len());
-        assert_eq!(indices.len(), upper.len());
-
-        if let Err(error) = self.patch_col_bounds(indices, lower, upper) {
-            self.patch_error.get_or_insert(error);
+    fn set_col_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError> {
+        check_patch_lengths(indices, lower, upper)?;
+        let (Some(model), true) = (self.model.as_mut(), self.template_cache.is_some()) else {
+            return Err(no_model());
+        };
+        if let Some(&idx) = indices.iter().find(|&&idx| idx >= self.num_cols) {
+            return Err(SolverError::InvalidBoundsPatch(format!(
+                "column index {idx} is out of range for {} columns",
+                self.num_cols
+            )));
         }
+        let staging = &mut self.staging;
+        staging.set.clear();
+        for &idx in indices {
+            staging.set.push(to_int(idx)?);
+        }
+        model.change_cols_bounds(&staging.set, lower, upper)
     }
 
     /// Solves the resident model, which continues from the basis `HiGHS` kept after the last solve
@@ -853,7 +851,9 @@ mod tests {
     /// Solves the loaded model with row 0 bounded by `bounds_at(rhs)` and returns the objective.
     fn objective_at(solver: &mut HighsSolver, bounds_at: fn(f64) -> (f64, f64), rhs: f64) -> f64 {
         let (lower, upper) = bounds_at(rhs);
-        solver.set_row_bounds(&[0], &[lower], &[upper]);
+        solver
+            .set_row_bounds(&[0], &[lower], &[upper])
+            .expect("fixture patch");
         solver.solve(None).expect("should solve").objective
     }
 
@@ -1133,7 +1133,9 @@ mod tests {
             .load_model(two_row_lp(f64::NEG_INFINITY, 3.0))
             .expect("valid template");
 
-        solver.set_row_bounds(&[1], &[1.0], &[2.0]);
+        solver
+            .set_row_bounds(&[1], &[1.0], &[2.0])
+            .expect("fixture patch");
         let error = solver.solve(None).expect_err("range row must be rejected");
         assert!(
             matches!(
@@ -1149,7 +1151,9 @@ mod tests {
         assert_eq!(stats.success_count, 0);
         assert_eq!(stats.failure_count, 0);
 
-        solver.set_row_bounds(&[1], &[f64::NEG_INFINITY], &[3.0]);
+        solver
+            .set_row_bounds(&[1], &[f64::NEG_INFINITY], &[3.0])
+            .expect("fixture patch");
         solver.solve(None).expect("restored row solves");
     }
 
@@ -1409,8 +1413,12 @@ mod tests {
     fn resident_patch_before_first_solve_matches_fresh_load() {
         let mut solver = HighsSolver::new().unwrap();
         solver.load_model(base_lp()).expect("valid template");
-        solver.set_col_bounds(&[2, 0], &[0.5, 0.25], &[6.0, 8.0]);
-        solver.set_row_bounds(&[2, 0, 1], &[4.0, 3.5, -INF], &[4.0, INF, 5.0]);
+        solver
+            .set_col_bounds(&[2, 0], &[0.5, 0.25], &[6.0, 8.0])
+            .expect("fixture patch");
+        solver
+            .set_row_bounds(&[2, 0, 1], &[4.0, 3.5, -INF], &[4.0, INF, 5.0])
+            .expect("fixture patch");
         let patched = solver.solve(None).expect("should solve").to_owned();
 
         let fresh = fresh_solve(LpTemplate {
@@ -1428,8 +1436,12 @@ mod tests {
         let mut solver = HighsSolver::new().unwrap();
         solver.load_model(base_lp()).expect("valid template");
         solver.solve(None).expect("first solve");
-        solver.set_col_bounds(&[1], &[0.0], &[2.5]);
-        solver.set_row_bounds(&[0, 2], &[2.5, 3.0], &[INF, 3.0]);
+        solver
+            .set_col_bounds(&[1], &[0.0], &[2.5])
+            .expect("fixture patch");
+        solver
+            .set_row_bounds(&[0, 2], &[2.5, 3.0], &[INF, 3.0])
+            .expect("fixture patch");
         solver.add_rows(&base_batch()).expect("valid batch");
         solver.solve(None).expect("solve after the patches");
 
@@ -1463,21 +1475,69 @@ mod tests {
     }
 
     #[test]
-    fn stored_patch_failure_is_returned_by_the_next_solve() {
+    fn invalid_bounds_patch_is_an_error_and_keeps_the_model() {
         let mut solver = HighsSolver::new().unwrap();
         solver.load_model(base_lp()).expect("valid template");
         let before = solver.solve(None).expect("first solve").objective;
 
-        solver.set_col_bounds(&[1, 1], &[0.0, 0.0], &[5.0, 5.0]);
-        let error = solver
+        // The rows and columns before the bad one would move the objective if they were applied.
+        let errors = [
+            solver.set_row_bounds(&[0, 1], &[3.0], &[INF, 4.0]),
+            solver.set_col_bounds(&[0], &[5.0], &[10.0, 10.0]),
+            solver.set_row_bounds(&[0, 3], &[9.0, 3.0], &[INF, INF]),
+            solver.set_col_bounds(&[0, 3], &[5.0, 0.0], &[10.0, 1.0]),
+        ]
+        .map(|result| result.expect_err("invalid patch").to_string());
+        assert_eq!(
+            errors,
+            [
+                "invalid bounds patch: 2 indices for 1 lower bounds",
+                "invalid bounds patch: 1 indices for 2 upper bounds",
+                "invalid bounds patch: row index 3 is out of range for 3 rows",
+                "invalid bounds patch: column index 3 is out of range for 3 columns",
+            ]
+        );
+
+        let after = solver
             .solve(None)
+            .expect("solve after the rejected patches")
+            .objective;
+        assert_eq!(after.to_bits(), before.to_bits());
+    }
+
+    #[test]
+    fn bounds_patch_without_model_is_an_error() {
+        let mut solver = HighsSolver::new().unwrap();
+        for error in [
+            solver
+                .set_row_bounds(&[0], &[0.0], &[1.0])
+                .expect_err("no model"),
+            solver
+                .set_col_bounds(&[0], &[0.0], &[1.0])
+                .expect_err("no model"),
+        ] {
+            assert!(
+                matches!(&error, SolverError::InternalError { message, .. } if message == "no model loaded"),
+                "expected InternalError(no model loaded), got {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn patch_failure_in_highs_is_returned_by_the_patch() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        let before = solver.solve(None).expect("first solve").objective;
+
+        let error = solver
+            .set_col_bounds(&[1, 1], &[0.0, 0.0], &[5.0, 5.0])
             .expect_err("HiGHS rejects a repeated column index");
         assert!(
             matches!(&error, SolverError::InternalError { message, .. } if message.contains("Highs_changeColsBoundsBySet")),
             "expected InternalError naming Highs_changeColsBoundsBySet, got {error:?}"
         );
 
-        let after = solver.solve(None).expect("the failure is reported once");
+        let after = solver.solve(None).expect("the solve has no error left");
         assert!((after.objective - before).abs() <= 1e-9 * before.abs().max(1.0));
     }
 
@@ -1488,7 +1548,9 @@ mod tests {
         let first = solver.solve(None).expect("first solve").objective;
 
         let (mut solver, second) = std::thread::spawn(move || {
-            solver.set_col_bounds(&[0], &[0.0], &[5.0]);
+            solver
+                .set_col_bounds(&[0], &[0.0], &[5.0])
+                .expect("fixture patch");
             let objective = solver
                 .solve(None)
                 .expect("solve on another thread")
@@ -1521,6 +1583,12 @@ mod tests {
         for error in [
             solver.solve(None).map(|_| ()).expect_err("no model"),
             solver.add_rows(&base_batch()).expect_err("no model"),
+            solver
+                .set_row_bounds(&[0], &[0.0], &[1.0])
+                .expect_err("no model"),
+            solver
+                .set_col_bounds(&[0], &[0.0], &[1.0])
+                .expect_err("no model"),
         ] {
             assert!(
                 matches!(&error, SolverError::InternalError { message, .. } if message == "no model loaded"),
@@ -1566,7 +1634,9 @@ mod tests {
         let mut solver = HighsSolver::new().unwrap();
         solver.load_model(loaded.clone()).expect("valid template");
         solver.solve(None).expect("first solve");
-        solver.set_row_bounds(&[0], &[-INF], &[3.0]);
+        solver
+            .set_row_bounds(&[0], &[-INF], &[3.0])
+            .expect("fixture patch");
         let patched = solver.solve(None).expect("should solve").to_owned();
 
         let fresh = fresh_solve(LpTemplate {

@@ -139,8 +139,12 @@ impl CommitmentFixes {
     /// Fixes the commitment columns of the model `solver` has loaded. The one writer of the
     /// commitment bounds (R40): call it after `load_model` and before the first `solve`, which
     /// stays cold.
-    pub(crate) fn apply(&self, solver: &mut HighsSolver) {
-        solver.set_col_bounds(&self.columns, &self.values, &self.values);
+    ///
+    /// # Errors
+    ///
+    /// The `SolverError` of `set_col_bounds`.
+    pub(crate) fn apply(&self, solver: &mut HighsSolver) -> Result<(), SolverError> {
+        solver.set_col_bounds(&self.columns, &self.values, &self.values)
     }
 }
 
@@ -161,7 +165,7 @@ pub(crate) fn solve_model_direct(
     let started_at = Instant::now();
     solver.load_model(template)?;
     if let Some(fixes) = fixes {
-        fixes.apply(solver);
+        fixes.apply(solver)?;
     }
     let solved = solver.solve(None);
     times.solver += started_at.elapsed();
@@ -197,7 +201,8 @@ impl RowPatchBuffers {
 ///
 /// # Errors
 ///
-/// `ModelError::MissingMaxSwallowingBound` when `bounds` has no value for a row.
+/// `ModelError::MissingMaxSwallowingBound` when `bounds` has no value for a row, and the
+/// `SolverError` of `set_row_bounds` when the solver rejects the patch.
 pub(super) fn patch_max_swallowing_rows(
     system: &System,
     model: &mut Model,
@@ -233,7 +238,7 @@ pub(super) fn patch_max_swallowing_rows(
         buffers.lower.push(f64::NEG_INFINITY);
         buffers.upper.push(rhs);
     }
-    solver.set_row_bounds(&buffers.indices, &buffers.lower, &buffers.upper);
+    solver.set_row_bounds(&buffers.indices, &buffers.lower, &buffers.upper)?;
     Ok(())
 }
 

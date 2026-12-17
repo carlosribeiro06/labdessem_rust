@@ -68,6 +68,9 @@ pub enum SolverError {
     /// The row batch failed `RowBatch::validate`; carries its message.
     InvalidRowBatch(String),
 
+    /// A bounds patch has slices of different lengths or an index past the end; carries the reason.
+    InvalidBoundsPatch(String),
+
     /// A row is a range or has no usable bound, which the backend does not support.
     UnsupportedRow {
         /// Index of the row in the model.
@@ -125,6 +128,7 @@ impl fmt::Display for SolverError {
             Self::Io(message) => write!(f, "I/O error: {message}"),
             Self::InvalidTemplate(message) => write!(f, "invalid LP template: {message}"),
             Self::InvalidRowBatch(message) => write!(f, "invalid row batch: {message}"),
+            Self::InvalidBoundsPatch(message) => write!(f, "invalid bounds patch: {message}"),
             Self::UnsupportedRow {
                 row,
                 kind: UnsupportedRowKind::Range,
@@ -256,6 +260,15 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "invalid row batch: col_indices[0] (2) out of range [0, 2)"
+        );
+    }
+
+    #[test]
+    fn solver_error_display_invalid_bounds_patch() {
+        let err = SolverError::InvalidBoundsPatch("3 indices for 2 lower bounds".into());
+        assert_eq!(
+            err.to_string(),
+            "invalid bounds patch: 3 indices for 2 lower bounds"
         );
     }
 

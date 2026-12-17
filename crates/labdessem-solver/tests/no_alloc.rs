@@ -128,9 +128,15 @@ fn solve_round(
     batch: &RowBatch,
 ) -> [(&'static str, u64); 6] {
     let load = blocks_during(|| solver.load_model(template).expect("fixture load"));
-    let col_bounds = blocks_during(|| solver.set_col_bounds(&COL_PATCH, &[0.0; 3], &[1.0; 3]));
+    let col_bounds = blocks_during(|| {
+        solver
+            .set_col_bounds(&COL_PATCH, &[0.0; 3], &[1.0; 3])
+            .expect("fixture col patch");
+    });
     let row_bounds = blocks_during(|| {
-        solver.set_row_bounds(&ROW_PATCH, &[f64::NEG_INFINITY; 3], &[60.0; 3]);
+        solver
+            .set_row_bounds(&ROW_PATCH, &[f64::NEG_INFINITY; 3], &[60.0; 3])
+            .expect("fixture row patch");
     });
     let first_solve = blocks_during(|| solve_and_read(solver));
     let add_rows = blocks_during(|| solver.add_rows(batch).expect("fixture add_rows"));
