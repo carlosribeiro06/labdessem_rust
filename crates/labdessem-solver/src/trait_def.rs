@@ -119,7 +119,17 @@ pub trait SolverInterface: Send {
     ///
     /// Resizes `out` if necessary to match current model dimensions.
     /// Call after a successful `solve()` to capture the basis for warm-start.
-    fn get_basis(&mut self, out: &mut Basis);
+    ///
+    /// The status of a row is the one of the model handed to the solver. A backend that hands a
+    /// row over in another form than it was declared says so in its type documentation: with
+    /// [`HighsSolver`](crate::HighsSolver), a `>=` row is handed over negated, so `Lower` and
+    /// `Upper` appear swapped on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolverError` when there is no basis of a solved LP to read, or when the model
+    /// changed after the solve, and leaves `out` as it was.
+    fn get_basis(&mut self, out: &mut Basis) -> Result<(), SolverError>;
 
     /// Return accumulated solve statistics.
     ///
@@ -238,10 +248,11 @@ mod tests {
             })
         }
 
-        fn get_basis(&mut self, out: &mut Basis) {
+        fn get_basis(&mut self, out: &mut Basis) -> Result<(), SolverError> {
             out.resize(self.num_cols, self.num_rows);
             out.col_status.fill(BasisStatus::Lower);
             out.row_status.fill(BasisStatus::Basic);
+            Ok(())
         }
 
         fn statistics(&self) -> SolverStatistics {
@@ -330,7 +341,7 @@ mod tests {
         let _ = solver.solve(None);
 
         let mut basis = Basis::new(0, 0);
-        solver.get_basis(&mut basis);
+        solver.get_basis(&mut basis).expect("the noop basis");
 
         assert_eq!(basis.col_status.len(), 3);
         assert_eq!(basis.row_status.len(), 2);

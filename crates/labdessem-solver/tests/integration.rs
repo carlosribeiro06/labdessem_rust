@@ -447,7 +447,9 @@ fn get_basis_returns_correct_dimensions() {
     let _ = solver.solve(None).expect("should solve");
 
     let mut basis = Basis::new(0, 0);
-    solver.get_basis(&mut basis);
+    solver
+        .get_basis(&mut basis)
+        .expect("a solved LP has a basis");
 
     assert_eq!(basis.col_status.len(), 2, "should have 2 column statuses");
     assert_eq!(basis.row_status.len(), 1, "should have 1 row status");

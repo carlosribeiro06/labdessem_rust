@@ -183,6 +183,22 @@ fn no_model() -> SolverError {
     }
 }
 
+fn no_basis() -> SolverError {
+    SolverError::InternalError {
+        message: "no valid basis: the last solve must be an LP, and the model unchanged since"
+            .to_string(),
+        error_code: None,
+    }
+}
+
+/// The basis status for a `HiGHS` code, which is an error outside 0 to 4.
+fn basis_status(code: HighsInt) -> Result<BasisStatus, SolverError> {
+    BasisStatus::from_highs_code(code).ok_or_else(|| SolverError::InternalError {
+        message: format!("Highs_getBasis returned the unknown basis status code {code}"),
+        error_code: Some(code),
+    })
+}
+
 /// Puts `incoming` in `buffer` without shrinking it, and without allocating: copies when `buffer`
 /// already holds `incoming.len()`, else adopts `incoming`, whose capacity is larger
 fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
@@ -207,8 +223,10 @@ fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
 ///   model: one load per structural change, and the next `solve` starts cold.
 /// - `set_row_bounds`, `set_col_bounds` and `add_rows` are applied to the instance, and the next
 ///   `solve` continues from the basis `HiGHS` kept.
-/// - A basis passed to `solve` is ignored. `get_basis` returns a placeholder (every column `Lower`,
-///   every row `Basic`), not the basis of the last solve.
+/// - A basis passed to `solve` is ignored. `get_basis` reads the basis of the last LP from `HiGHS`
+///   and returns an error when there is none: before the first solve, after a MILP, and after a
+///   change of the model that was not solved yet. A `>=` row is handed to `HiGHS` negated, so its
+///   `Lower` and `Upper` are swapped.
 /// - Duals follow the `SolverInterface` convention (ADR-002, see `SolutionView::dual`): `solve`
 ///   negates the `HiGHS` dual of every `>=` row, which the backend hands to `HiGHS` as
 ///   `-expr <= -rhs`. A model with a binary column is solved as a MILP and publishes zero duals and
@@ -804,12 +822,32 @@ impl SolverInterface for HighsSolver {
         })
     }
 
-    fn get_basis(&mut self, out: &mut Basis) {
-        out.resize(self.num_cols, self.num_rows);
+    fn get_basis(&mut self, out: &mut Basis) -> Result<(), SolverError> {
+        if self.template_cache.is_none() {
+            return Err(no_model());
+        }
+        // HiGHS invalidates the info after a change of the model, which fails this read, and a MILP
+        // leaves 0; in both its basis is not that of an LP solve.
+        if !matches!(self.model.int_info(c"basis_validity"), Ok(1)) {
+            return Err(no_basis());
+        }
 
-        // Placeholder until the backend reads the basis from HiGHS (ticket-072)
-        out.col_status.fill(BasisStatus::Lower);
-        out.row_status.fill(BasisStatus::Basic);
+        let staging = &mut self.staging;
+        staging.integrality.clear();
+        staging.integrality.resize(self.num_cols, 0);
+        staging.set.clear();
+        staging.set.resize(self.num_rows, 0);
+        self.model
+            .basis_codes(&mut staging.integrality, &mut staging.set)?;
+
+        out.resize(self.num_cols, self.num_rows);
+        for (status, &code) in out.col_status.iter_mut().zip(&staging.integrality) {
+            *status = basis_status(code)?;
+        }
+        for (status, &code) in out.row_status.iter_mut().zip(&staging.set) {
+            *status = basis_status(code)?;
+        }
+        Ok(())
     }
 
     fn statistics(&self) -> SolverStatistics {
@@ -1360,10 +1398,94 @@ mod tests {
         let _ = solver.solve(None).unwrap();
 
         let mut basis = Basis::new(0, 0);
-        solver.get_basis(&mut basis);
+        solver.get_basis(&mut basis).unwrap();
 
         assert_eq!(basis.col_status.len(), 2);
         assert_eq!(basis.row_status.len(), 1);
+    }
+
+    #[test]
+    fn get_basis_reads_the_basis_of_the_last_lp() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(two_var_lp()).expect("valid template");
+        solver.solve(None).expect("should solve");
+
+        let mut basis = Basis {
+            col_status: vec![BasisStatus::Upper; 3],
+            row_status: vec![BasisStatus::Basic; 3],
+        };
+        solver
+            .get_basis(&mut basis)
+            .expect("a solved LP has a basis");
+
+        assert_eq!(basis.col_status, [BasisStatus::Basic, BasisStatus::Lower]);
+        // The `>=` row is handed to HiGHS negated, so which bound it sits at is not asserted
+        assert_eq!(basis.row_status.len(), 1);
+        assert_ne!(basis.row_status[0], BasisStatus::Basic);
+    }
+
+    fn assert_no_basis(solver: &mut HighsSolver) {
+        let mut out = Basis::new(3, 4);
+        out.col_status[1] = BasisStatus::Basic;
+        out.row_status[2] = BasisStatus::Upper;
+        let (cols, rows) = (out.col_status.clone(), out.row_status.clone());
+
+        let error = solver
+            .get_basis(&mut out)
+            .expect_err("there is no valid basis");
+
+        assert!(
+            matches!(
+                &error,
+                SolverError::InternalError { message, error_code: None }
+                    if message == "no valid basis: the last solve must be an LP, and the model unchanged since"
+            ),
+            "got {error:?}"
+        );
+        assert_eq!(out.col_status, cols);
+        assert_eq!(out.row_status, rows);
+    }
+
+    #[test]
+    fn get_basis_without_a_valid_basis_is_an_error() {
+        let mut before_solve = HighsSolver::new().unwrap();
+        before_solve
+            .load_model(two_var_lp())
+            .expect("valid template");
+        assert_no_basis(&mut before_solve);
+
+        let mut after_mip = HighsSolver::new().unwrap();
+        after_mip
+            .load_model(mixed_integer_lp())
+            .expect("valid template");
+        after_mip.solve(None).expect("should solve");
+        assert_no_basis(&mut after_mip);
+
+        let mut after_patch = HighsSolver::new().unwrap();
+        after_patch
+            .load_model(two_var_lp())
+            .expect("valid template");
+        after_patch.solve(None).expect("should solve");
+        after_patch
+            .set_col_bounds(&[0], &[0.0], &[5.0])
+            .expect("valid patch");
+        assert_no_basis(&mut after_patch);
+    }
+
+    #[test]
+    fn get_basis_without_a_model_is_an_error() {
+        let error = HighsSolver::new()
+            .unwrap()
+            .get_basis(&mut Basis::new(0, 0))
+            .expect_err("no model is loaded");
+
+        assert!(
+            matches!(
+                &error,
+                SolverError::InternalError { message, error_code: None } if message == "no model loaded"
+            ),
+            "got {error:?}"
+        );
     }
 
     const INF: f64 = f64::INFINITY;

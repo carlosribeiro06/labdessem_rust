@@ -250,6 +250,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The error that `solve` returns does not change, and `HighsSolver::solve` still ignores the basis it is given; the docs of `HighsSolver` and of `solve` say so and no longer name a counter for it
   - No run changes: no production code reads `SolverStatistics`, and every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
   - To migrate, read `success_count` where `first_try_successes` was read and delete the reads of `retry_count`, `basis_offered` and `basis_consistency_failures`; an implementer of `SolverInterface` that measures those events keeps the counters in its own backend; replace `stats.copy_from(&other)` with `stats.clone_from(&other)`
+- **BREAKING**: `SolverInterface::get_basis` returns `Result<(), SolverError>`, and `HighsSolver::get_basis` reads the basis `HiGHS` holds
+  - Before: `get_basis(&mut self, out: &mut Basis)` returned `()`, and `HighsSolver` filled `out` with every column `Lower` and every row `Basic`, whatever the last solve had found, so a caller that kept the result as a warm start began from a point that was not the basis of the solve, with no warning
+  - Now: `get_basis` returns `Result<(), SolverError>`. `HighsSolver` returns the status `HiGHS` gives each column and each row of the last LP, and resizes `out` only then. With no basis it returns `SolverError::InternalError` (`no valid basis: the last solve must be an LP, and the model unchanged since`) and leaves `out` as it was: before the first solve, after a MILP, and after a change of bounds or rows that was not solved yet. With no model loaded it returns `no model loaded`, and a status code outside 0 to 4 is an `InternalError` with the code
+  - The status of a row is the one of the model `HiGHS` holds: `HighsSolver` hands a `>=` row over as `-expr <= -rhs`, so `Lower` and `Upper` appear swapped on it
+  - `HighsSolver::solve` still ignores the basis it is given, and no production code calls `get_basis`, so no run changes: every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
+  - To migrate, handle the returned `Result` (`solver.get_basis(&mut basis)?`); an implementer of `SolverInterface` changes the return type and returns `Ok(())`, or the error when it has no basis to give
 
 ## [0.13.0] - 2026-11-27
 

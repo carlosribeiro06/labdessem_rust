@@ -9,10 +9,10 @@ use std::ptr;
 
 use highs::{HighsModelStatus, Model, RowProblem};
 use highs_sys::{
-    Highs_addRows, Highs_changeColsBoundsBySet, Highs_changeRowsBoundsBySet, Highs_getIntInfoValue,
-    Highs_getModelStatus, Highs_getNumCol, Highs_getNumRow, Highs_getSolution, Highs_passLp,
-    Highs_passMip, Highs_run, MATRIX_FORMAT_COLUMN_WISE, OBJECTIVE_SENSE_MINIMIZE,
-    SOLUTION_STATUS_FEASIBLE, STATUS_OK, STATUS_WARNING,
+    Highs_addRows, Highs_changeColsBoundsBySet, Highs_changeRowsBoundsBySet, Highs_getBasis,
+    Highs_getIntInfoValue, Highs_getModelStatus, Highs_getNumCol, Highs_getNumRow,
+    Highs_getSolution, Highs_passLp, Highs_passMip, Highs_run, MATRIX_FORMAT_COLUMN_WISE,
+    OBJECTIVE_SENSE_MINIMIZE, SOLUTION_STATUS_FEASIBLE, STATUS_OK, STATUS_WARNING,
 };
 
 pub(crate) use highs_sys::HighsInt;
@@ -144,6 +144,45 @@ impl ResidentModel {
             return Err(failed("Highs_getIntInfoValue", status));
         }
         Ok(value)
+    }
+
+    /// Copies the basis status code of every column into `cols` and of every row into `rows`.
+    ///
+    /// The codes are those of the last run only while the info `basis_validity` is 1: `HiGHS`
+    /// answers OK in every other state and writes the codes it holds, which can be stale or unset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SolverError::InternalError`], without writing to any buffer, if `cols` does not
+    /// have one entry per column or `rows` one per row of the model, or if `HiGHS` returns a status
+    /// other than OK.
+    pub(crate) fn basis_codes(
+        &self,
+        cols: &mut [HighsInt],
+        rows: &mut [HighsInt],
+    ) -> Result<(), SolverError> {
+        const FUNCTION: &str = "Highs_getBasis";
+        let handle = self.0.as_ptr();
+        // SAFETY: `handle` is the live HiGHS instance owned by `self`, borrowed for the whole
+        // call. Both getters only read the model dimensions.
+        let (num_col, num_row) = unsafe { (Highs_getNumCol(handle), Highs_getNumRow(handle)) };
+        let num_col = usize::try_from(num_col).map_err(|_| failed("Highs_getNumCol", num_col))?;
+        let num_row = usize::try_from(num_row).map_err(|_| failed("Highs_getNumRow", num_row))?;
+        check_len(FUNCTION, "column status", cols.len(), num_col)?;
+        check_len(FUNCTION, "row status", rows.len(), num_row)?;
+
+        // SAFETY: `handle` is the live HiGHS instance owned by `self`, borrowed for the whole
+        // call, and the call does not retain any pointer. HiGHS copies `basis.col_status.size()`
+        // entries into `cols` and `basis.row_status.size()` entries into `rows`. Those sizes are
+        // the model's column and row counts: every call that changes the model ends in
+        // `returnFromHighs`, which resizes both vectors to them (`forceHighsSolutionBasisSize`,
+        // HiGHS 1.11.0). `cols` is valid for writes of `num_col` entries and `rows` of `num_row`
+        // entries, because the lengths were checked above, and the two are distinct slices.
+        let status = unsafe { Highs_getBasis(handle, cols.as_mut_ptr(), rows.as_mut_ptr()) };
+        if status != STATUS_OK {
+            return Err(failed(FUNCTION, status));
+        }
+        Ok(())
     }
 
     #[cfg(test)]
