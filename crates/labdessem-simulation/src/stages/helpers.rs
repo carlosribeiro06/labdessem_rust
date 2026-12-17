@@ -599,6 +599,7 @@ mod tests {
         OperationalLimit, OperationalLimitTarget, OperationalLimitVariable, System,
     };
     use labdessem_core::test_support::minimal_system_with_hydro;
+    use labdessem_core::test_support::scale::{assert_linear_growth, min_elapsed};
     use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
     use labdessem_io::read_study_from_path;
     use labdessem_model::constraints::{ConstraintSet, LinearTerm};
@@ -892,6 +893,28 @@ mod tests {
         }
     }
 
+    /// The final flows of `system` over its whole horizon, in the order `compute_line_flows`
+    /// returns them: period, then branch.
+    fn final_line_flows_of(system: &System) -> Vec<LineFlowResult> {
+        (1..=system.horizon.periods)
+            .flat_map(|period| {
+                system
+                    .branches
+                    .iter()
+                    .enumerate()
+                    .map(move |(branch_idx, branch)| LineFlowResult {
+                        branch_id: branch.id,
+                        branch_name: branch.name.clone(),
+                        from_bus_name: String::new(),
+                        to_bus_name: String::new(),
+                        period,
+                        flow_mw: final_flow_mw(period, branch_idx),
+                        limit_mw: branch.thermal_limit_mw,
+                    })
+            })
+            .collect()
+    }
+
     fn assert_same_summary(actual: &[AddedFlowCutLineResult], expected: &[AddedFlowCutLineResult]) {
         assert_eq!(actual.len(), expected.len());
         for (actual, expected) in actual.iter().zip(expected) {
@@ -918,23 +941,7 @@ mod tests {
                 line_capacity_factor: 2.0,
             },
         );
-        let final_line_flows: Vec<LineFlowResult> = (1..=FLOW_PERIODS)
-            .flat_map(|period| {
-                system
-                    .branches
-                    .iter()
-                    .enumerate()
-                    .map(move |(branch_idx, branch)| LineFlowResult {
-                        branch_id: branch.id,
-                        branch_name: branch.name.clone(),
-                        from_bus_name: String::new(),
-                        to_bus_name: String::new(),
-                        period,
-                        flow_mw: final_flow_mw(period, branch_idx),
-                        limit_mw: branch.thermal_limit_mw,
-                    })
-            })
-            .collect();
+        let final_line_flows = final_line_flows_of(&system);
         let key = |branch_idx, period| FlowCutKey { branch_idx, period };
         let cut_keys = BTreeSet::from([
             key(0, 0),
@@ -969,6 +976,61 @@ mod tests {
                 .iter()
                 .all(|line| line.flow_mw.to_bits() == 0.0_f64.to_bits())
         );
+    }
+
+    const SCALE_BRANCHES: usize = 200;
+    /// Fixed while the branches scale: growing them with the branches would raise the linear
+    /// ratio to 16.
+    const SCALE_CUT_PERIODS: [usize; 4] = [0, 6, 12, 18];
+
+    /// Every branch cut in each of `SCALE_CUT_PERIODS`.
+    fn summary_input(branches: usize) -> (System, BTreeSet<FlowCutKey>, Vec<LineFlowResult>) {
+        let system = synthetic_system(
+            3,
+            &SyntheticDims {
+                buses: 20,
+                branches,
+                thermals: 2,
+                hydros: 1,
+                submarkets: 2,
+                periods: 24,
+                line_capacity_factor: 2.0,
+            },
+        );
+        let final_line_flows = final_line_flows_of(&system);
+        let cut_keys = (0..branches)
+            .flat_map(|branch_idx| {
+                SCALE_CUT_PERIODS.map(|period| FlowCutKey { branch_idx, period })
+            })
+            .collect();
+        (system, cut_keys, final_line_flows)
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(feature = "slow-tests"),
+        ignore = "slow: run with --features slow-tests"
+    )]
+    fn summarize_added_flow_cut_lines_time_grows_linearly_with_branches() {
+        let (small, small_cuts, small_flows) = summary_input(SCALE_BRANCHES);
+        let (large, large_cuts, large_flows) = summary_input(4 * SCALE_BRANCHES);
+
+        let at_n = min_elapsed(7, || {
+            std::hint::black_box(summarize_added_flow_cut_lines(
+                &small,
+                &small_cuts,
+                &small_flows,
+            ));
+        });
+        let at_4n = min_elapsed(7, || {
+            std::hint::black_box(summarize_added_flow_cut_lines(
+                &large,
+                &large_cuts,
+                &large_flows,
+            ));
+        });
+
+        assert_linear_growth("summarize_added_flow_cut_lines", at_n, at_4n);
     }
 
     #[test]
