@@ -20,7 +20,7 @@ fn row_bounds(constraint: &LinearConstraint) -> (f64, f64) {
 
 fn to_i32(value: usize) -> Result<i32, SolverError> {
     i32::try_from(value).map_err(|_| SolverError::InternalError {
-        message: format!("{value} does not fit the i32 of a row batch"),
+        message: format!("{value} does not fit the i32 of a matrix index"),
         error_code: None,
     })
 }
@@ -33,7 +33,8 @@ fn to_i32(value: usize) -> Result<i32, SolverError> {
 ///
 /// Returns the first of these, checked in this order: [`SolverError::UnknownObjectiveVariable`]
 /// for an objective term whose index is past the end of its family, then
-/// [`SolverError::UnknownVariable`] for a constraint term, in row and term order.
+/// [`SolverError::UnknownVariable`] for a constraint term, in row and term order, then
+/// [`SolverError::InternalError`] for a matrix index that does not fit an `i32`.
 pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
     let layout = ColumnLayout::from_variables(&model.variables);
     let num_cols = layout.num_cols();
@@ -108,33 +109,14 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
     for &(row, col, val) in &coo_entries {
         while current_col < col {
             current_col += 1;
-            // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC column start — payoff: checked conversion (E6, tickets 069-071)
-            #[allow(
-                clippy::cast_possible_wrap,
-                reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 non-zeros"
-            )]
-            {
-                col_starts[current_col] = row_indices.len() as i32;
-            }
+            col_starts[current_col] = to_i32(row_indices.len())?;
         }
-        // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC row index — payoff: checked conversion (E6, tickets 069-071)
-        #[allow(
-            clippy::cast_possible_wrap,
-            reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 rows"
-        )]
-        row_indices.push(row as i32);
+        row_indices.push(to_i32(row)?);
         values.push(val);
     }
     while current_col < num_cols {
         current_col += 1;
-        // DEBT(DEBT-002): usize->i32 cast of HiGHS CSC column start — payoff: checked conversion (E6, tickets 069-071)
-        #[allow(
-            clippy::cast_possible_wrap,
-            reason = "DEBT-002: HiGHS CSC indices are i32 and the model is far below 2^31 non-zeros"
-        )]
-        {
-            col_starts[current_col] = row_indices.len() as i32;
-        }
+        col_starts[current_col] = to_i32(row_indices.len())?;
     }
 
     Ok(LpTemplate {
@@ -604,6 +586,16 @@ mod tests {
                 .collect();
             assert_eq!(terms, template_row_terms(&template, row), "row {row} terms");
         }
+    }
+
+    #[test]
+    fn matrix_index_past_i32_is_an_error() {
+        assert_eq!(to_i32(i32::MAX as usize).unwrap(), i32::MAX);
+        let error = to_i32(i32::MAX as usize + 1).expect_err("one past i32::MAX does not fit");
+        assert_eq!(
+            error.to_string(),
+            "internal solver error: 2147483648 does not fit the i32 of a matrix index"
+        );
     }
 
     #[test]

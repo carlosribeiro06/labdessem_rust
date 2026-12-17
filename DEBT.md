@@ -28,16 +28,7 @@ paid:      the ticket that paid it off (written only on retirement)
 
 ## Open
 
-### DEBT-002
-what:      `#[allow(clippy::cast_possible_wrap)]` on the `usize as i32` casts for HiGHS CSC indices: crates/labdessem-solver/src/conversion.rs `model_to_lp_template` (`col_starts[..] = ..len() as i32` x2, `row_indices.push(row as i32)` x1; 3 sites); the crates/labdessem-solver/src/backends/highs.rs site (`HighsSolver::add_rows`) left with ticket-051d
-why-now:   HiGHS CSC index arrays are `i32` by API contract; replacing the casts with checked conversions adds a new error path (`TryFrom`) in the solver production path, which the clippy-baseline ticket must not introduce; the model is far below 2^31 rows / non-zeros so the cast never wraps in practice
-quadrant:  deliberate x prudent
-interest:  low and non-compounding: a model above i32::MAX non-zeros would wrap silently instead of failing with a typed error; not reachable at current study sizes, and `memory.md` §3 (estimate before the first solve) is the intended guard
-payoff:    replace the casts with checked conversions that surface a typed error (or a size check before the first solve) and remove the `#[allow]` attributes and breadcrumbs, as part of the E6 typed-error work (tickets 069-071 of plan eficiencia-memoria-robustez); E6 absorbs these sites
-trigger:   E6 tickets 069-071 land (or a study dimension approaches 2^31 rows / non-zeros)
-owner:     solver maintainer (hpc-rust-developer, E6 owner)
-blast:     crates/labdessem-solver/src/conversion.rs, crates/labdessem-solver/src/backends/highs.rs; every LpTemplate producer/consumer; tests: `cargo test -p labdessem-solver` (conversion + highs backend + integration), `cargo clippy -p labdessem-solver --no-deps --all-targets --all-features -- -D warnings`
-origin:    plan eficiencia-memoria-robustez, ticket-000e-zerar-clippy-do-solver
+No open debt.
 
 ## Paid
 
@@ -52,3 +43,15 @@ owner:     solver maintainer (hpc-rust-developer, E6 owner)
 blast:     crates/labdessem-solver/src/backends/highs.rs and every `SolverInterface` caller (labdessem-simulation, labdessem-cli, labdessem-uc via the trait); tests: `cargo test -p labdessem-solver`, `cargo clippy -p labdessem-solver --no-deps --all-targets --all-features -- -D warnings`
 origin:    plan eficiencia-memoria-robustez, ticket-000e-zerar-clippy-do-solver
 paid:      plan eficiencia-memoria-robustez: ticket-023 (`load_model` returns `Result`, site gone) and ticket-026 (`add_rows` returns `Result`, last site gone; `grep -rn DEBT-001 crates/` is empty)
+
+### DEBT-002
+what:      `#[allow(clippy::cast_possible_wrap)]` on the `usize as i32` casts for HiGHS CSC indices: crates/labdessem-solver/src/conversion.rs `model_to_lp_template` (`col_starts[..] = ..len() as i32` x2, `row_indices.push(row as i32)` x1; 3 sites); the crates/labdessem-solver/src/backends/highs.rs site (`HighsSolver::add_rows`) left with ticket-051d
+why-now:   HiGHS CSC index arrays are `i32` by API contract; replacing the casts with checked conversions adds a new error path (`TryFrom`) in the solver production path, which the clippy-baseline ticket must not introduce; the model is far below 2^31 rows / non-zeros so the cast never wraps in practice
+quadrant:  deliberate x prudent
+interest:  low and non-compounding: a model above i32::MAX non-zeros would wrap silently instead of failing with a typed error; not reachable at current study sizes, and `memory.md` §3 (estimate before the first solve) is the intended guard
+payoff:    replace the casts with checked conversions that surface a typed error (or a size check before the first solve) and remove the `#[allow]` attributes and breadcrumbs, as part of the E6 typed-error work (tickets 069-071 of plan eficiencia-memoria-robustez); E6 absorbs these sites
+trigger:   E6 tickets 069-071 land (or a study dimension approaches 2^31 rows / non-zeros)
+owner:     solver maintainer (hpc-rust-developer, E6 owner)
+blast:     crates/labdessem-solver/src/conversion.rs, crates/labdessem-solver/src/backends/highs.rs; every LpTemplate producer/consumer; tests: `cargo test -p labdessem-solver` (conversion + highs backend + integration), `cargo clippy -p labdessem-solver --no-deps --all-targets --all-features -- -D warnings`
+origin:    plan eficiencia-memoria-robustez, ticket-000e-zerar-clippy-do-solver
+paid:      plan eficiencia-memoria-robustez: ticket-069a (the three `usize as i32` casts in `model_to_lp_template` are `to_i32(..)?` conversions that return `SolverError::InternalError`; the `add_rows` site was already gone; `grep -rn DEBT-002 crates/` is empty)
