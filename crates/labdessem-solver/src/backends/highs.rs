@@ -212,7 +212,8 @@ fn refill_grow_only(buffer: &mut Vec<f64>, incoming: Vec<f64>) {
 ///   every row `Basic`), not the basis of the last solve (ticket-072).
 /// - Duals follow the `SolverInterface` convention (ADR-002, see `SolutionView::dual`): `solve`
 ///   negates the `HiGHS` dual of every `>=` row, which the backend hands to `HiGHS` as
-///   `-expr <= -rhs`. A model with a binary column is solved as a MILP and publishes zero duals.
+///   `-expr <= -rhs`. A model with a binary column is solved as a MILP and publishes zero duals and
+///   zero reduced costs.
 /// - A range row (two finite, different bounds) or a free row (no finite bound) is rejected with
 ///   [`SolverError::UnsupportedRow`] by `load_model` and `add_rows`, and by `solve` when
 ///   `set_row_bounds` turned a row into one.
@@ -573,9 +574,10 @@ impl HighsSolver {
             self.applied_threads = self.profile.threads;
         }
 
-        // The LP duals go straight into `dual_buffer`; a MILP publishes none.
+        // The LP duals and reduced costs go straight into their buffers; a MILP publishes none.
         let use_binary = cache.has_binary;
         let row_dual = (!use_binary).then_some(self.dual_buffer.as_mut_slice());
+        let reduced_costs = (!use_binary).then_some(self.reduced_cost_buffer.as_mut_slice());
         // The status and the solution are read only after a run that succeeded: after a failed
         // one `HiGHS` still holds those of the previous run.
         let outcome = self
@@ -597,7 +599,13 @@ impl HighsSolver {
                     || simplex_iterations(&self.model),
                 )?;
                 if highs_ffi::primal_solution_feasible(&self.model)? {
-                    highs_ffi::read_solution(&self.model, &mut self.primal_buffer, row_dual)
+                    highs_ffi::read_solution(
+                        &self.model,
+                        &mut self.primal_buffer,
+                        row_dual,
+                        reduced_costs,
+                    )?;
+                    simplex_iterations(&self.model)
                 } else {
                     Err(unexpected_status("NoSolutionFound"))
                 }
@@ -607,7 +615,7 @@ impl HighsSolver {
         self.last_solve_time = elapsed;
         self.statistics.total_solve_time_seconds += elapsed;
 
-        outcome.inspect_err(|_| self.statistics.failure_count += 1)?;
+        let iterations = outcome.inspect_err(|_| self.statistics.failure_count += 1)?;
 
         debug_assert_eq!(self.objective_order.len(), self.num_cols);
         self.last_objective = 0.0
@@ -619,6 +627,7 @@ impl HighsSolver {
 
         if use_binary {
             self.dual_buffer.fill(0.0);
+            self.reduced_cost_buffer.fill(0.0);
         } else {
             for (slot, &negated) in self.dual_buffer.iter_mut().zip(&self.row_dual_negated) {
                 if negated {
@@ -627,9 +636,8 @@ impl HighsSolver {
             }
         }
 
-        // The backend does not read reduced costs or iterations from HiGHS: zeros.
-        self.reduced_cost_buffer.fill(0.0);
-        self.last_iterations = 0;
+        self.last_iterations = iterations;
+        self.statistics.total_iterations += iterations;
         self.statistics.success_count += 1;
         self.statistics.first_try_successes += 1;
 
@@ -969,8 +977,9 @@ mod tests {
 
         let mut short_primal = [SENTINEL; 1];
         let mut row_dual = [SENTINEL; 1];
-        let error = crate::highs_ffi::read_solution(model, &mut short_primal, Some(&mut row_dual))
-            .expect_err("a primal buffer shorter than the column count must be rejected");
+        let error =
+            crate::highs_ffi::read_solution(model, &mut short_primal, Some(&mut row_dual), None)
+                .expect_err("a primal buffer shorter than the column count must be rejected");
         assert!(
             matches!(&error, SolverError::InternalError { message, .. } if message.contains("Highs_getSolution")),
             "expected InternalError naming Highs_getSolution, got {error:?}"
@@ -986,16 +995,45 @@ mod tests {
 
         let mut primal = [SENTINEL; 2];
         let mut long_row_dual = [SENTINEL; 2];
-        crate::highs_ffi::read_solution(model, &mut primal, Some(&mut long_row_dual))
+        crate::highs_ffi::read_solution(model, &mut primal, Some(&mut long_row_dual), None)
             .expect_err("a row dual buffer longer than the row count must be rejected");
         assert_eq!(primal, [SENTINEL; 2]);
 
         let mut row_dual = [SENTINEL; 1];
-        crate::highs_ffi::read_solution(model, &mut primal, Some(&mut row_dual))
-            .expect("buffers of the model size are read");
+        let mut short_reduced_costs = [SENTINEL; 1];
+        let error = crate::highs_ffi::read_solution(
+            model,
+            &mut primal,
+            Some(&mut row_dual),
+            Some(&mut short_reduced_costs),
+        )
+        .expect_err("a reduced cost buffer shorter than the column count must be rejected");
+        assert!(
+            matches!(&error, SolverError::InternalError { message, .. } if message.contains("reduced cost")),
+            "expected InternalError naming the reduced cost buffer, got {error:?}"
+        );
+        assert_eq!(primal, [SENTINEL; 2]);
+        assert_eq!(row_dual, [SENTINEL; 1]);
+        assert_eq!(short_reduced_costs, [SENTINEL; 1]);
+
+        let mut reduced_costs = [SENTINEL; 2];
+        crate::highs_ffi::read_solution(
+            model,
+            &mut primal,
+            Some(&mut row_dual),
+            Some(&mut reduced_costs),
+        )
+        .expect("buffers of the model size are read");
         // Optimal vertex x = 1, y = 0. The row is handed to HiGHS as `-x - y <= -1`, so the dual
-        // `read_solution` returns is -1. Exact up to HiGHS's feasibility tolerance (1e-7).
-        for (got, expected) in [(primal[0], 1.0), (primal[1], 0.0), (row_dual[0], -1.0)] {
+        // `read_solution` returns is -1; the reduced costs are those of the HiGHS model, 0 for the
+        // basic `x` and 2 - 1 = 1 for `y`. Exact up to HiGHS's feasibility tolerance (1e-7).
+        for (got, expected) in [
+            (primal[0], 1.0),
+            (primal[1], 0.0),
+            (row_dual[0], -1.0),
+            (reduced_costs[0], 0.0),
+            (reduced_costs[1], 1.0),
+        ] {
             assert!(
                 (got - expected).abs() < 1e-6,
                 "got {got}, expected {expected}"
@@ -1433,6 +1471,68 @@ mod tests {
         let mut solver = HighsSolver::new().unwrap();
         solver.load_model(template).expect("valid template");
         solver.solve(None).expect("should solve").to_owned()
+    }
+
+    /// `min -x - 2y` with `x + y <= 4`, `x + 3y <= 6` and `0 <= x, y <= 3`: optimum `(3, 1)`, with
+    /// `x` nonbasic at its upper bound.
+    fn upper_bounded_lp() -> LpTemplate {
+        LpTemplate {
+            num_cols: 2,
+            num_rows: 2,
+            num_nz: 4,
+            col_starts: vec![0, 2, 4],
+            row_indices: vec![0, 1, 0, 1],
+            values: vec![1.0, 1.0, 1.0, 3.0],
+            col_lower: vec![0.0, 0.0],
+            col_upper: vec![3.0, 3.0],
+            objective: vec![-1.0, -2.0],
+            row_lower: vec![-INF, -INF],
+            row_upper: vec![4.0, 6.0],
+            col_domains: vec![VariableDomain::Continuous; 2],
+        }
+    }
+
+    #[test]
+    fn lp_iterations_and_reduced_costs_are_measured() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver
+            .load_model(upper_bounded_lp())
+            .expect("valid template");
+
+        let first = solver.solve(None).expect("should solve").to_owned();
+        assert_eq!(first.iterations, 1);
+        // Reduced cost of `x`: -1 - 1 * (-2/3), where -2/3 is the dual of `x + 3y <= 6`.
+        assert_eq!(first.reduced_costs.len(), 2);
+        for (&got, expected) in first.reduced_costs.iter().zip([-1.0 / 3.0, 0.0]) {
+            assert!(
+                (got - expected).abs() < 1e-9,
+                "got {got}, expected {expected}"
+            );
+        }
+
+        let second = solver.solve(None).expect("should solve").to_owned();
+        assert_eq!(second.iterations, 0, "the basis is already optimal");
+        assert_eq!(bits(&second.reduced_costs), bits(&first.reduced_costs));
+        assert_eq!(solver.statistics().total_iterations, 1);
+    }
+
+    #[test]
+    fn milp_publishes_zero_reduced_costs() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver
+            .load_model(upper_bounded_lp())
+            .expect("valid template");
+        let lp = solver.solve(None).expect("should solve").to_owned();
+        assert!(
+            lp.reduced_costs.iter().any(|&cost| cost != 0.0),
+            "the LP must leave reduced costs in the buffer"
+        );
+
+        solver
+            .load_model(mixed_integer_lp())
+            .expect("valid template");
+        let milp = solver.solve(None).expect("should solve").to_owned();
+        assert_eq!(milp.reduced_costs, vec![0.0; 2]);
     }
 
     #[test]

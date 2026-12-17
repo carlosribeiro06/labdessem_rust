@@ -330,9 +330,12 @@ pub struct SolutionView<'a> {
     pub dual: &'a [f64],
 
     /// Reduced costs for variables (length: `num_cols`).
+    ///
+    /// The change of the objective per unit of the active bound of the column. A MILP has no
+    /// reduced costs, and the backend publishes zeros for it, as for the duals.
     pub reduced_costs: &'a [f64],
 
-    /// Number of simplex iterations performed.
+    /// Simplex iterations of this solve. For a MILP, the total of the branch and bound.
     pub iterations: u64,
 
     /// Wall-clock solve time in seconds.
@@ -379,9 +382,12 @@ pub struct LpSolution {
     pub dual: Vec<f64>,
 
     /// Reduced costs for variables (length: `num_cols`).
+    ///
+    /// The change of the objective per unit of the active bound of the column. A MILP has no
+    /// reduced costs, and the backend publishes zeros for it, as for the duals.
     pub reduced_costs: Vec<f64>,
 
-    /// Number of simplex iterations performed.
+    /// Simplex iterations of this solve. For a MILP, the total of the branch and bound.
     pub iterations: u64,
 
     /// Wall-clock solve time in seconds.

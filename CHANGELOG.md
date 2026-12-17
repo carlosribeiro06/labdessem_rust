@@ -240,6 +240,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The `Error: ...` line of `labdessem run` and the first item of `cadeia_erro` in `execucao.partial` gain the `<stage> #<nn>: ` prefix; the second item is still the text of the `SolverError`
   - No run changes: no result file changes, and a run that finishes does not pass through this error (golden comparison without recapture)
   - To migrate, replace `SimulationError::Solver(error)` by `SimulationError::Solver { source, .. }` in `match`es, and where a `?` converted a `SolverError`, build the variant: `.map_err(|source| SimulationError::Solver { stage, iteration, source })?`
+- `HighsSolver` reads the iterations and the reduced costs of a solve from HiGHS, and `SolverStatistics::total_iterations` sums the iterations
+  - Before: `SolutionView::iterations` and `SolutionView::reduced_costs` were always 0, and `total_iterations` was never summed, so a reader could not tell zero iterations from a value that was not measured
+  - Now: `iterations` is the HiGHS simplex iteration count of that solve (a solve that continues from an optimal basis reports 0, and that 0 is measured; for a MILP it is the total of the branch and bound), `reduced_costs` are the ones HiGHS reports for an LP, and `total_iterations` is the sum of the iterations of the solves that returned `Ok`. A MILP has no reduced costs, so it still publishes zeros there, as it does for the duals. A count that HiGHS cannot give, or a reduced cost buffer of the wrong size, makes the `solve` return `SolverError::InternalError`
+  - No run changes: no result file reads these values, and every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
 
 ## [0.13.0] - 2026-11-27
 

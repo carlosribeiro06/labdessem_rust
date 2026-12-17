@@ -343,20 +343,22 @@ pub(crate) fn primal_solution_feasible(model: &ResidentModel) -> Result<bool, So
     Ok(model.int_info(c"primal_solution_status")? == SOLUTION_STATUS_FEASIBLE)
 }
 
-/// Copies the primal solution into `primal` and, when given, the row duals into `row_dual`.
+/// Copies the primal solution into `primal` and, when given, the row duals into `row_dual` and the
+/// reduced costs into `reduced_costs`.
 ///
-/// Both buffers are zeroed first, because `HiGHS` writes nothing when it holds no solution.
+/// Every buffer is zeroed first, because `HiGHS` writes nothing when it holds no solution.
 /// `HiGHS` reports the duals of its own model: the caller applies the sign convention.
 ///
 /// # Errors
 ///
 /// Returns [`SolverError::InternalError`], without writing to any buffer, if a buffer does not
-/// have exactly one entry per column (`primal`) or per row (`row_dual`) of the model, or if
-/// `HiGHS` returns a status other than OK.
+/// have exactly one entry per column (`primal`, `reduced_costs`) or per row (`row_dual`) of the
+/// model, or if `HiGHS` returns a status other than OK.
 pub(crate) fn read_solution(
     model: &ResidentModel,
     primal: &mut [f64],
     row_dual: Option<&mut [f64]>,
+    reduced_costs: Option<&mut [f64]>,
 ) -> Result<(), SolverError> {
     let handle = model.0.as_ptr();
     // SAFETY: `handle` is the live HiGHS instance owned by `model`, which stays borrowed for the
@@ -383,24 +385,39 @@ pub(crate) fn read_solution(
             num_row,
         ));
     }
+    if let Some(costs) = reduced_costs.as_deref()
+        && costs.len() != num_col
+    {
+        return Err(size_mismatch(
+            "Highs_getSolution",
+            "reduced cost",
+            costs.len(),
+            num_col,
+        ));
+    }
 
     primal.fill(0.0);
     let row_dual_ptr = row_dual.map_or(ptr::null_mut(), |dual| {
         dual.fill(0.0);
         dual.as_mut_ptr()
     });
+    let reduced_costs_ptr = reduced_costs.map_or(ptr::null_mut(), |costs| {
+        costs.fill(0.0);
+        costs.as_mut_ptr()
+    });
     // SAFETY: `handle` is the live HiGHS instance owned by `model`, which stays borrowed for the
     // whole call, and the call does not retain any pointer. HiGHS copies at most
-    // `solution.col_value.size()` entries into `col_value` and `solution.row_dual.size()` entries
-    // into `row_dual`, each either 0 (no solution) or the model's column or row count. `primal` is
-    // valid for writes of `num_col` entries and `row_dual_ptr` is valid for writes of `num_row`
-    // entries, because both lengths were checked above. The other two pointers are null, which
-    // HiGHS skips, and the two buffers are distinct slices.
+    // `solution.col_value.size()` entries into `col_value`, `solution.col_dual.size()` entries
+    // into `col_dual` and `solution.row_dual.size()` entries into `row_dual`, each either 0 (no
+    // solution) or the model's column or row count. `primal` and `reduced_costs_ptr` are valid for
+    // writes of `num_col` entries and `row_dual_ptr` is valid for writes of `num_row` entries,
+    // because the lengths were checked above. The row value pointer is null, which HiGHS skips,
+    // and the three buffers are distinct slices.
     let status = unsafe {
         Highs_getSolution(
             handle,
             primal.as_mut_ptr(),
-            ptr::null_mut(),
+            reduced_costs_ptr,
             ptr::null_mut(),
             row_dual_ptr,
         )

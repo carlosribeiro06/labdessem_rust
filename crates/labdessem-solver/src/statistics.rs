@@ -15,7 +15,7 @@ pub struct SolverStatistics {
     /// Solves that returned `Err` (terminal failure).
     pub failure_count: u64,
 
-    /// Total simplex iterations across all solves.
+    /// Simplex iterations summed over the solves that returned `Ok`.
     pub total_iterations: u64,
 
     /// Total retry attempts (for future retry escalation).
