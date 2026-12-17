@@ -12,8 +12,15 @@ use crate::workflow::IterationStage;
 /// Errors that can occur during simulation.
 #[derive(Debug)]
 pub enum SimulationError {
-    /// Error from the optimization solver.
-    Solver(SolverError),
+    /// Error from the optimization solver, with the solve it came from.
+    Solver {
+        /// Stage whose solve failed.
+        stage: IterationStage,
+        /// Iteration of that stage.
+        iteration: usize,
+        /// Error the solver returned.
+        source: SolverError,
+    },
     /// Error from network model construction or computation.
     Network(NetworkError),
     /// Error while building the optimization model.
@@ -64,7 +71,11 @@ pub enum SimulationError {
 impl fmt::Display for SimulationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Solver(error) => write!(f, "{error}"),
+            Self::Solver {
+                stage,
+                iteration,
+                source,
+            } => write!(f, "{} #{iteration:02}: {source}", stage.label()),
             Self::Network(error) => write!(f, "{error}"),
             Self::Model(error) => write!(f, "{error}"),
             Self::IterativeProcess(message) => write!(f, "{message}"),
@@ -99,7 +110,7 @@ impl fmt::Display for SimulationError {
 impl Error for SimulationError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Solver(error) => Some(error),
+            Self::Solver { source, .. } => Some(source),
             Self::Network(error) => Some(error),
             Self::Model(error) => Some(error),
             Self::Geometry(error) => Some(error),
@@ -109,12 +120,6 @@ impl Error for SimulationError {
             | Self::MissingDualRow { .. }
             | Self::FlowCutCountMismatch { .. } => None,
         }
-    }
-}
-
-impl From<SolverError> for SimulationError {
-    fn from(value: SolverError) -> Self {
-        Self::Solver(value)
     }
 }
 

@@ -96,7 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING**: `labdessem_simulation::run_simulation_with_max_swallowing` takes the HiGHS thread count
   - Before: `run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled)`
   - Now: a fifth argument `threads: Option<NonZeroU32>`. `None` keeps HiGHS's automatic default and the previous behaviour; `Some(n)` makes every solve of the run use `n` threads. `run_simulation` and `run_iterative_simulation` keep their signatures and use `None`
-  - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose `Some(n)` differs from that size (the automatic size included) returns `SimulationError::Solver(SolverError::ThreadCountConflict { .. })`; `None` never conflicts. A `Some(n)` above `i32::MAX` makes the solve return `SolverError::InternalError` too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
+  - HiGHS fixes its thread pool on the first solve of each OS thread. A later run on the same OS thread whose `Some(n)` differs from that size (the automatic size included) returns `SimulationError::Solver { source: SolverError::ThreadCountConflict { .. }, .. }`; `None` never conflicts. A `Some(n)` above `i32::MAX` makes the solve return `SolverError::InternalError` too (HiGHS takes an `i32`), and one the system cannot start `n - 1` threads for aborts the process
   - To migrate, pass `None` as the new last argument
 - **BREAKING**: `HighsProfile` has a new public field, `threads: u32`
   - Before: seven fields, so a struct literal that named all of them compiled
@@ -234,6 +234,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The failed solve counts in `failure_count` and in `total_solve_time_seconds`, and `HighsSolver` passes no limit to HiGHS, so no run reaches a limit status today
   - To migrate, handle `TimeLimitExceeded`, `IterationLimit` and `NumericalDifficulty` where `solve` errors are matched; no variant is added, so exhaustive matches on `SolverError` still compile
   - No run changes: every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
+- **BREAKING**: `SimulationError::Solver` carries the stage and the iteration of the solve that failed, and `From<SolverError> for SimulationError` is removed
+  - Before: `SimulationError::Solver(SolverError)` held only the solver error and printed its text, so a run that failed printed `Error: LP is infeasible` without saying which of the models of the run it was; `From<SolverError>` let a `?` build the variant from any `SolverError`
+  - Now: `SimulationError::Solver { stage: IterationStage, iteration: usize, source: SolverError }`, printed as `<stage> #<nn>: <error>`, for example `LP-CALC-CMO #01: LP is infeasible`, with the same `<stage> #<nn>` as the `Process` block and `MaxSwallowingInfeasible`. `source()` still returns the `SolverError`. The error of `model_to_lp_template` carries the stage too, because the model is that of the solve. A failure to create the solver is still `IterativeProcess("Failed to create solver: ..")`, because it happens before the first stage
+  - The `Error: ...` line of `labdessem run` and the first item of `cadeia_erro` in `execucao.partial` gain the `<stage> #<nn>: ` prefix; the second item is still the text of the `SolverError`
+  - No run changes: no result file changes, and a run that finishes does not pass through this error (golden comparison without recapture)
+  - To migrate, replace `SimulationError::Solver(error)` by `SimulationError::Solver { source, .. }` in `match`es, and where a `?` converted a `SolverError`, build the variant: `.map_err(|source| SimulationError::Solver { stage, iteration, source })?`
 
 ## [0.13.0] - 2026-11-27
 

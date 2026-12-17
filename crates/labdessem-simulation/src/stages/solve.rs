@@ -192,23 +192,31 @@ impl RowPatchBuffers {
             upper: Vec::with_capacity(rows),
         }
     }
+
+    /// Sets the bounds of the rows of the patch on the model `solver` holds.
+    ///
+    /// # Errors
+    ///
+    /// The `SolverError` of `set_row_bounds`.
+    pub(super) fn apply(&self, solver: &mut HighsSolver) -> Result<(), SolverError> {
+        solver.set_row_bounds(&self.indices, &self.lower, &self.upper)
+    }
 }
 
-/// Sets the right-hand side of every max swallowing row of `model`, and of the model `solver`
-/// holds, to the bound in `bounds`. The one writer of those right-hand sides once the model is
-/// built (R40): the rows are `<=` rows, so the solver gets `(-inf, rhs)`. `rows` is the layout of
+/// Sets the right-hand side of every max swallowing row of `model` to the bound in `bounds`, and
+/// fills `buffers` with the patch that sets the same bounds on the model the solver holds, for
+/// `RowPatchBuffers::apply`. The one writer of those right-hand sides once the model is built
+/// (R40): the rows are `<=` rows, so the solver gets `(-inf, rhs)`. `rows` is the layout of
 /// `model`.
 ///
 /// # Errors
 ///
-/// `ModelError::MissingMaxSwallowingBound` when `bounds` has no value for a row, and the
-/// `SolverError` of `set_row_bounds` when the solver rejects the patch.
+/// `ModelError::MissingMaxSwallowingBound` when `bounds` has no value for a row.
 pub(super) fn patch_max_swallowing_rows(
     system: &System,
     model: &mut Model,
     rows: &RowLayout,
     bounds: &MaxSwallowingBounds,
-    solver: &mut HighsSolver,
     buffers: &mut RowPatchBuffers,
 ) -> Result<(), SimulationError> {
     buffers.indices.clear();
@@ -238,7 +246,6 @@ pub(super) fn patch_max_swallowing_rows(
         buffers.lower.push(f64::NEG_INFINITY);
         buffers.upper.push(rhs);
     }
-    solver.set_row_bounds(&buffers.indices, &buffers.lower, &buffers.upper)?;
     Ok(())
 }
 
@@ -331,8 +338,8 @@ const MAX_SWALLOWING_EXCEED_TOL_HM3: f64 = 1e-6;
 /// relaxations) once and name the max swallowing rows of `failing_model` its solution exceeds.
 ///
 /// Returns `SimulationError::MaxSwallowingInfeasible` when the max-swallowing-free model is feasible and
-/// some row is exceeded, and `SimulationError::Solver(error)` (the original error,
-/// unchanged) otherwise. `fixes` is the commitment the failing solve fixed, applied to the
+/// some row is exceeded, and `SimulationError::Solver { stage, iteration, source }` (the original
+/// error, unchanged) otherwise. `fixes` is the commitment the failing solve fixed, applied to the
 /// max-swallowing-free model too.
 fn diagnose_max_swallowing_infeasibility(
     solver: &mut HighsSolver,
@@ -342,7 +349,7 @@ fn diagnose_max_swallowing_infeasibility(
     fixes: Option<&CommitmentFixes>,
     stage: IterationStage,
     iteration: usize,
-    error: SolverError,
+    source: SolverError,
 ) -> SimulationError {
     // The error path produces no report, so its phase times are discarded.
     let mut solution = LpSolution::default();
@@ -355,30 +362,50 @@ fn diagnose_max_swallowing_infeasibility(
     )
     .is_err()
     {
-        return SimulationError::Solver(error);
+        return SimulationError::Solver {
+            stage,
+            iteration,
+            source,
+        };
     }
     let layout = ColumnLayout::from_variables(&max_swallowing_free_model.variables);
     let mut rows = Vec::new();
     for row in failing_model.constraints.max_swallowing() {
         let RowRef::MaxSwallowing { plant, period } = row.row else {
-            return SimulationError::Solver(error);
+            return SimulationError::Solver {
+                stage,
+                iteration,
+                source,
+            };
         };
         let mut lhs = 0.0;
         for term in &row.terms {
             if term.var.family != VarFamily::HydroTurbining {
-                return SimulationError::Solver(error);
+                return SimulationError::Solver {
+                    stage,
+                    iteration,
+                    source,
+                };
             }
             let Some(value) = layout
                 .column(term.var)
                 .and_then(|column| solution.primal.get(column))
             else {
-                return SimulationError::Solver(error);
+                return SimulationError::Solver {
+                    stage,
+                    iteration,
+                    source,
+                };
             };
             lhs += term.coefficient * value;
         }
         if lhs - row.rhs > MAX_SWALLOWING_EXCEED_TOL_HM3 {
             let Some(plant) = system.hydro_plants.get(plant as usize) else {
-                return SimulationError::Solver(error);
+                return SimulationError::Solver {
+                    stage,
+                    iteration,
+                    source,
+                };
             };
             rows.push(names::max_swallowing_constraint_name(
                 &plant.name,
@@ -387,7 +414,11 @@ fn diagnose_max_swallowing_infeasibility(
         }
     }
     if rows.is_empty() {
-        SimulationError::Solver(error)
+        SimulationError::Solver {
+            stage,
+            iteration,
+            source,
+        }
     } else {
         SimulationError::MaxSwallowingInfeasible {
             stage,
@@ -600,14 +631,14 @@ fn solve_stage_in(
             patch,
         }) => {
             if let Some(state) = max_swallowing.as_deref() {
-                patch_max_swallowing_rows(
-                    system,
-                    &mut model,
-                    &rows,
-                    state.bounds(),
-                    solver,
-                    patch,
-                )?;
+                patch_max_swallowing_rows(system, &mut model, &rows, state.bounds(), patch)?;
+                patch
+                    .apply(solver)
+                    .map_err(|source| SimulationError::Solver {
+                        stage,
+                        iteration,
+                        source,
+                    })?;
             }
             let first_row = model.constraints.linear_constraints.len();
             add_flow_cuts(&mut model, system, new_keys, dc_network, false);
@@ -671,7 +702,13 @@ fn solve_stage_in(
                         SolverError::Infeasible,
                     ));
                 }
-                Err(error) => return Err(error.into()),
+                Err(source) => {
+                    return Err(SimulationError::Solver {
+                        stage,
+                        iteration,
+                        source,
+                    });
+                }
             }
             network_infeasibilities.extend(collect_network_infeasibilities(
                 system,
@@ -705,7 +742,13 @@ fn solve_stage_in(
                 SolverError::Infeasible,
             ));
         }
-        Err(error) => return Err(error.into()),
+        Err(source) => {
+            return Err(SimulationError::Solver {
+                stage,
+                iteration,
+                source,
+            });
+        }
     };
     let solve_time = started_at.elapsed();
     if let Some(state) = max_swallowing {
@@ -837,7 +880,13 @@ pub(crate) fn solve_stage_without_network(
                         SolverError::Infeasible,
                     ));
                 }
-                Err(error) => return Err(error.into()),
+                Err(source) => {
+                    return Err(SimulationError::Solver {
+                        stage,
+                        iteration,
+                        source,
+                    });
+                }
             }
             operational_limit_infeasibilities.extend(collect_operational_limit_infeasibilities(
                 system,
@@ -863,7 +912,13 @@ pub(crate) fn solve_stage_without_network(
                 SolverError::Infeasible,
             ));
         }
-        Err(error) => return Err(error.into()),
+        Err(source) => {
+            return Err(SimulationError::Solver {
+                stage,
+                iteration,
+                source,
+            });
+        }
     };
     let solve_time = started_at.elapsed();
     if let Some(state) = max_swallowing {
@@ -938,6 +993,7 @@ mod tests {
     use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey};
     use labdessem_solver::{HighsProfile, HighsSolver, LpSolution, SolverError, SolverInterface};
     use std::collections::BTreeSet;
+    use std::error::Error;
 
     /// Max swallowing row `terms <= rhs` of `plant` in `period` (0-based).
     fn engmax_row(plant: u32, period: u32, terms: Vec<LinearTerm>, rhs: f64) -> LinearConstraint {
@@ -983,8 +1039,8 @@ mod tests {
             &failing,
             &free,
             None,
-            IterationStage::LinearProgramming,
-            1,
+            IterationStage::LinearProgrammingWithFixedCommitment,
+            2,
             SolverError::Infeasible,
         );
         (error, solution)
@@ -1047,7 +1103,14 @@ mod tests {
             let (error, _) = diagnose_row_over(&system, var, -1.0);
 
             assert!(
-                matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+                matches!(
+                    error,
+                    SimulationError::Solver {
+                        stage: IterationStage::LinearProgrammingWithFixedCommitment,
+                        iteration: 2,
+                        source: SolverError::Infeasible,
+                    }
+                ),
                 "{var:?}: unexpected error {error:?}"
             );
         }
@@ -1061,7 +1124,14 @@ mod tests {
             diagnose_row_over(&system, VarRef::new(VarFamily::ThermalGeneration, 0), -1.0);
 
         assert!(
-            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            matches!(
+                error,
+                SimulationError::Solver {
+                    stage: IterationStage::LinearProgrammingWithFixedCommitment,
+                    iteration: 2,
+                    source: SolverError::Infeasible,
+                }
+            ),
             "unexpected error {error:?}"
         );
     }
@@ -1109,7 +1179,14 @@ mod tests {
         let (error, _) = diagnose_rows(&system, vec![engmax_row(7, 0, vec![unit_term(var)], -1.0)]);
 
         assert!(
-            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            matches!(
+                error,
+                SimulationError::Solver {
+                    stage: IterationStage::LinearProgrammingWithFixedCommitment,
+                    iteration: 2,
+                    source: SolverError::Infeasible,
+                }
+            ),
             "unexpected error {error:?}"
         );
     }
@@ -1223,7 +1300,14 @@ mod tests {
         let (error, _) = diagnose_rows(&system, vec![engmax_row(0, 0, terms, forward)]);
 
         assert!(
-            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            matches!(
+                error,
+                SimulationError::Solver {
+                    stage: IterationStage::LinearProgrammingWithFixedCommitment,
+                    iteration: 2,
+                    source: SolverError::Infeasible,
+                }
+            ),
             "the row is met exactly in term order: {error:?}"
         );
     }
@@ -1458,6 +1542,60 @@ mod tests {
         .expect("the slack re-solve makes the stage feasible");
 
         assert_eq!(steps[0].phase_times.relaxed_resolves, 1);
+    }
+
+    #[test]
+    fn solver_error_names_stage_and_iteration() {
+        let mut system = with_forced_line_overload(minimal_system_with_hydro());
+        system.submarkets[0].demand_mw = vec![1.0e9; 2];
+        system.buses[1].demand_mw = vec![1.0e9; 2];
+        let dc_network = DcNetworkModel::from_system(&system).expect("BUS-2 is the reference");
+        let mut flow_buffers = FlowBuffers::new(&system, &dc_network);
+        let stage = IterationStage::LinearProgrammingCalculateCmo;
+
+        let with_network = solve_stage(
+            &system,
+            &dc_network,
+            SolveMode::LinearProgramming,
+            &BTreeSet::new(),
+            None,
+            None,
+            stage,
+            1,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut flow_buffers,
+            &mut HighsSolver::new().expect("HiGHS instance"),
+        )
+        .map(|_| ())
+        .expect_err("the demand is out of reach");
+        let without_network = solve_stage_without_network(
+            &system,
+            SolveMode::LinearProgramming,
+            None,
+            None,
+            stage,
+            1,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut HighsSolver::new().expect("HiGHS instance"),
+        )
+        .map(|_| ())
+        .expect_err("the demand is out of reach");
+
+        for error in [with_network, without_network] {
+            assert_eq!(error.to_string(), "LP-CALC-CMO #01: LP is infeasible");
+            assert!(
+                matches!(
+                    error
+                        .source()
+                        .and_then(|source| source.downcast_ref::<SolverError>()),
+                    Some(SolverError::Infeasible)
+                ),
+                "unexpected source of {error:?}"
+            );
+        }
     }
 
     #[test]

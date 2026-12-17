@@ -787,7 +787,14 @@ fn unrelated_infeasibility_keeps_solver_error() {
         let error = run.result.expect_err("stage must fail");
 
         assert!(
-            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            matches!(
+                error,
+                SimulationError::Solver {
+                    stage: IterationStage::LinearProgramming,
+                    iteration: 1,
+                    source: SolverError::Infeasible,
+                }
+            ),
             "network={network}: unexpected error {error:?}"
         );
         assert_eq!(
@@ -807,7 +814,14 @@ fn disabled_max_swallowing_infeasibility_is_unchanged() {
         let control = run_stage(&infeasible_without_max_swallowing_fixture(), network, false);
         let error = control.result.expect_err("control must fail");
         assert!(
-            matches!(error, SimulationError::Solver(SolverError::Infeasible)),
+            matches!(
+                error,
+                SimulationError::Solver {
+                    stage: IterationStage::LinearProgramming,
+                    iteration: 1,
+                    source: SolverError::Infeasible,
+                }
+            ),
             "network={network}: unexpected error {error:?}"
         );
         assert_eq!(
@@ -887,15 +901,12 @@ fn max_swallowing_patch_matches_rebuilt_model() {
     let mut patched_solver = threads_1_solver();
     load(&patched, &mut patched_solver);
     let rhs_a = max_swallowing_rhs_bits(&patched);
-    patch_max_swallowing_rows(
-        &system,
-        &mut patched,
-        &rows,
-        &bounds_b,
-        &mut patched_solver,
-        &mut RowPatchBuffers::with_capacity(0),
-    )
-    .expect("every bound is present");
+    let mut buffers = RowPatchBuffers::with_capacity(0);
+    patch_max_swallowing_rows(&system, &mut patched, &rows, &bounds_b, &mut buffers)
+        .expect("every bound is present");
+    buffers
+        .apply(&mut patched_solver)
+        .expect("the solver accepts the patch");
     let patched_solution = solve_loaded(&mut patched_solver);
 
     let rebuilt = max_swallowing_model(&system, &bounds_b);
@@ -945,8 +956,6 @@ fn max_swallowing_patch_reports_missing_bound() {
     let mut model = max_swallowing_model(&system, &bounds);
     let rows = RowLayout::from_constraints(&model.constraints, system.horizon.periods)
         .expect("the model has a valid row layout");
-    let mut solver = threads_1_solver();
-    load(&model, &mut solver);
     let mut incomplete = MaxSwallowingBounds::default();
     incomplete.set(0, 0, 1.0);
 
@@ -955,7 +964,6 @@ fn max_swallowing_patch_reports_missing_bound() {
         &mut model,
         &rows,
         &incomplete,
-        &mut solver,
         &mut RowPatchBuffers::with_capacity(0),
     )
     .expect_err("the bound of period 1 is missing");
