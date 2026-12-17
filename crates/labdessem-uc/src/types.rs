@@ -20,11 +20,6 @@ impl CommitmentDomain {
             None
         }
     }
-
-    #[must_use]
-    pub fn is_active(&self) -> bool {
-        !matches!(self, Self::Inactive)
-    }
 }
 
 /// A unit commitment variable.
@@ -236,13 +231,6 @@ mod tests {
         assert_eq!(CommitmentDomain::Fixed(1).fixed_value(), Some(1.0));
         assert_eq!(CommitmentDomain::Fixed(0).fixed_value(), Some(0.0));
         assert_eq!(CommitmentDomain::Inactive.fixed_value(), None);
-    }
-
-    #[test]
-    fn commitment_domain_is_active() {
-        assert!(CommitmentDomain::Binary.is_active());
-        assert!(CommitmentDomain::Fixed(1).is_active());
-        assert!(!CommitmentDomain::Inactive.is_active());
     }
 
     #[test]
