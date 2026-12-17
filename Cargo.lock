@@ -926,6 +926,7 @@ dependencies = [
 name = "labdessem-network"
 version = "0.13.0"
 dependencies = [
+ "criterion",
  "dhat",
  "labdessem-core",
  "thiserror",
