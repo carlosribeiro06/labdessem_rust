@@ -54,8 +54,8 @@ validation, diagnostics and output. They never participate in per-term,
 per-row or per-hour work:
 
 - A term of a constraint refers to its variable by a typed offset
-  (`ColumnOffsets` / `ConstraintOffsets` / `Indexing`), resolved **once** at
-  model-construction time.
+  (`VarRef`, mapped by the `ColumnLayout` of the built model; for rows,
+  `RowRef` and `RowLayout`), resolved **once** at model-construction time.
 - No `HashMap<&str, usize>` / `HashMap<String, _>` lookup per term while
   building or patching a model.
 - No `format!`, `to_string`, `clone` of a `String` in a solve loop, except on
