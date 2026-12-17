@@ -9,7 +9,13 @@ copies `examples/24Barras` into a temporary directory, applies the variant's edi
 calls `run_case` (the same composition `labdessem run` executes) and compares the outcome with the
 files of `testdata/golden/<variant>/`. `examples/` is only read.
 
-Reference commit: fc74a1c4edcf424befbf6911dc230b3641d14449
+Reference commit: fc74a1c4edcf424befbf6911dc230b3641d14449, the commit of the first capture, which completed the 11
+variants. The golden files changed after it; the later changes, by commit:
+
+- e7b8c2b: the `lock=` line of all 11 `bits.golden` files lost `good_lp`; no key changed.
+- feaaaec: `v2_laco_de_cortes/bits.golden` was recaptured; the objective of LP #02 and LP #03 of the
+  flow-cut loop moved by 4 ulp (the cut loop patches the max swallowing rows and solves from the
+  basis HiGHS kept).
 
 Debug and release builds give identical bits (ticket-016)
 
@@ -97,7 +103,8 @@ A golden is recaptured only:
 - in a ticket marked `changes_results`, with the operator's approval; or
 - after a toolchain or lock change, as `ARCHITECTURE.md` (Result contract) describes.
 
-Either way the change carries a `CHANGELOG.md` entry. A speed or memory change is never a reason
+Either way the change carries a `CHANGELOG.md` entry, and the recapture commit adds itself to the
+list of later changes under `Reference commit` above. A speed or memory change is never a reason
 to recapture.
 
 ```bash

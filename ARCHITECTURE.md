@@ -122,9 +122,13 @@ and build time by network size, and when a sparse form is worth designing.
 
 **labdessem-model** — Optimization model construction: indexing, variables,
 objective function, and constraints. Transforms `System` into a solvable
-mathematical program. `ConstraintOffsetParams::from_system` derives the row
-offsets of the model for a given solve mode. The crate also owns the hydro
-production physics:
+mathematical program. The model keeps no name and no offset table. A column is
+a `VarRef` (a `VarFamily` and an index inside it) and a row is a `RowRef` (a
+`RowFamily` and the indices that name it). `ColumnLayout` (`layout.rs`) and
+`RowLayout` (`row_layout.rs`) give the position of each family in the column
+and row order, derived from the built model, and `lazy_names.rs` produces the
+name of a column or a row from its typed id when a message or a file needs one.
+The crate also owns the hydro production physics:
 
 - `production` — the FPHA fit. `fit_system` fits every hydro plant with
   generating units and returns typed results (`SystemFit`, `PlantFit`,
@@ -157,7 +161,10 @@ labdessem-model/
 └── src/
     ├── lib.rs             # Public API re-exports
     ├── model.rs           # Model struct and SolveMode enum
-    ├── indexing.rs        # Variable/constraint indexing and row offsets
+    ├── indexing.rs        # Indexing: the entity entries of the model, in model order
+    ├── layout.rs          # VarRef, VarFamily and ColumnLayout: the column order
+    ├── row_layout.rs      # RowRef, RowFamily and RowLayout: the row order
+    ├── lazy_names.rs      # column_name and row_name: names produced on demand
     ├── error.rs           # ModelError
     ├── variables.rs       # Decision variables
     ├── objective.rs       # Objective function
@@ -182,7 +189,10 @@ workflow (LP → MILP → LP-FIXED → LP-CALC-CMO), network cut iterations
 (using `labdessem-network`), dual extraction, and the max swallowing
 bounds, recalculated after every solve with the `swallowing` formula of
 `labdessem-model`. Each run creates one `HighsSolver` and applies the
-optional thread count to it. Result files are written by `labdessem-io`.
+optional thread count to it. Before the first solve it derives a `Sizing` from
+the `System`, the dimensions of every per-run buffer, and prints the
+resident-memory estimate of the run on stderr. Result files are written by
+`labdessem-io`.
 
 ```
 labdessem-simulation/src/
@@ -192,6 +202,7 @@ labdessem-simulation/src/
 │   ├── orchestration.rs # run_simulation and the per-option workflows
 │   ├── solve.rs       # solve_stage, solve_stage_without_network
 │   ├── helpers.rs     # CMB/CMO assembly, cut and violation helpers
+│   ├── sizing.rs      # Sizing: the dimensions of a run and its resident-memory estimate
 │   ├── common.rs      # Shared constants and column helpers
 │   └── max_swallowing_tests.rs # Solver-backed max swallowing tests
 ├── max_swallowing.rs  # MaxSwallowingState: plant-level bounds, recalculated per solve
@@ -274,7 +285,9 @@ dependencies are left out).
      `labdessem-model` copies the workspace lint table with `unsafe_code = "deny"`,
      allows `unsafe` only on the crate-private `hull` module and forbids it on every
      other module, so the FFI stays in one place and `tests/unsafe_scope.rs` fails
-     if that boundary moves.
+     if that boundary moves. `labdessem-solver` follows the same rule:
+     `crates/labdessem-solver/src/highs_ffi.rs`, its raw `highs-sys` calls, is
+     the only module of that crate allowed `unsafe`, and the same test checks it.
    - **Shared `hydro_geometry`**: the FPHA fit and max swallowing read the same
      forebay table, tailrace polynomial and net head, so one definition serves both
      while each consumer keeps its own missing-data policy.
@@ -446,42 +459,26 @@ comparison holds only while the points below stay fixed.
 ## Known follow-ups
 
 Deferred items, recorded but not scheduled, from the move of the FPHA engine into
-`labdessem-model`; each bullet cites its code as `path:line`, and the R and RD ids are
-requirement and decision ids of the relocation plan, which is not tracked.
+`labdessem-model`; each bullet cites its code as `path:line`, or as a file and a symbol
+where a line number would drift, and the RD id is a decision id of the relocation plan, which
+is not tracked.
 
-- `clippy::module_inception` fires on `mod system;` at
-  `crates/labdessem-core/src/system/mod.rs:10` (R30, RD-21), because the module
-  `system` declares a child module of the same name. The relocation left it as
-  found.
-- `display_period` is defined three times in `labdessem-model`, at
-  `crates/labdessem-model/src/names.rs:5`,
-  `crates/labdessem-model/src/variables.rs:428` and
-  `crates/labdessem-model/src/constraints/mod.rs:58`.
-- The error `Display` impls are hand-written: `SimulationError` at
-  `crates/labdessem-simulation/src/error.rs:45` and the cli `FphaComputeError`
-  at `crates/labdessem-cli/src/fpha_integration.rs:49`.
+- The error `Display` impls are hand-written: `impl fmt::Display for SimulationError` in
+  `crates/labdessem-simulation/src/error.rs` and the cli `FphaComputeError` at
+  `crates/labdessem-cli/src/fpha_integration.rs:49`.
 - `docs/mapa_conexoes_codigo.md` describes an older layout. It cites paths that
   no longer exist, for example `crates/labdessem-core/src/system.rs` and
   `crates/labdessem-model/src/constraints.rs`, and it does not name the
   relocated modules `production`, `swallowing`, `hydro_geometry` and `hull`.
-- The `engmax[` row prefix is written in three places (R9, RD-11):
-  `crates/labdessem-model/src/constraints/hydro.rs:466`,
-  `crates/labdessem-model/src/constraints/constraint_set.rs:233` and
-  `crates/labdessem-simulation/src/stages/solve.rs:529`. The tests
-  `extend_with_max_swallowing_adds_plant_rows`,
-  `extend_with_max_swallowing_sums_every_unit_of_the_plant`,
-  `max_swallowing_infeasible_display_lists_rows` and
-  `max_swallowing_infeasibility_names_exceeded_rows` pin the prefix, so a single
-  definition removes a duplicated literal and closes no coverage gap.
 - Schema drift (RD-24): `schemas/study_config.schema.json` is maintained by
   hand and already differs from the output of `generate_study_config_schema()`
-  at `crates/labdessem-io/src/study.rs:251`, which the example
+  in `crates/labdessem-io/src/study.rs`, which the example
   `crates/labdessem-io/examples/generate_schema.rs` writes to that file. The
   file gives `EngMax` as `"enum": [0, 1]` and `FPHA` as a string enum; the
   generator gives `EngMax` `format: uint8` and `minimum: 0.0`, and gives `FPHA`
   an `allOf` `$ref` to `definitions.FphaOption`. No test compares the generated
-  schema with the file: `generates_valid_json_schema` at
-  `crates/labdessem-io/src/study.rs:344` only checks that the output is valid
+  schema with the file: `generates_valid_json_schema` in
+  `crates/labdessem-io/src/study.rs` only checks that the output is valid
   JSON with `$schema` and `properties`.
 - The FPHA long-term mean inflow (MLT) is the mean of the incremental inflow,
   not DESSEM's total natural inflow per posto (`mlt.dat`); see
@@ -521,8 +518,8 @@ requirement and decision ids of the relocation plan, which is not tracked.
   `HydroPlant` literal, while the `assembly.rs` tests start from `minimal_hydro`
   (for example at `crates/labdessem-model/src/production/assembly.rs:349`). The
   follow-up is one shared fixture home.
-- The cli probe's test-only `fit_contexts` at
-  `crates/labdessem-cli/src/fpha_integration/probe.rs:436` repeats the
+- The cli probe's test-only `fit_contexts` in
+  `crates/labdessem-cli/src/fpha_integration/probe.rs` repeats the
   per-plant assembly of `fit_system` at
   `crates/labdessem-model/src/production/assembly.rs:82`: the mean inflow
   table, the `read_fpha_config` overrides, `build_fit_params` and `fit_context`.
@@ -532,8 +529,8 @@ requirement and decision ids of the relocation plan, which is not tracked.
 - `use super::*` remains in test modules: the nine files `alpha.rs`,
   `deviation.rs`, `function.rs`, `grid.rs`, `hull_fit.rs`, `pipeline.rs`,
   `reduction.rs`, `secant.rs` and `selection.rs` of
-  `crates/labdessem-model/src/production/`, the io test module at
-  `crates/labdessem-io/src/readers/fpha_geometry.rs:373`, and other test modules
+  `crates/labdessem-model/src/production/`, the io test module of
+  `crates/labdessem-io/src/readers/fpha_geometry.rs`, and other test modules
   of the workspace. The newer test modules (`assembly.rs` and the cli
   `fpha_integration.rs` tests) import items by name.
 - Three branches have no test that would fail if they changed: the negative
@@ -544,7 +541,3 @@ requirement and decision ids of the relocation plan, which is not tracked.
   `ignored_volume_window` directly); and the strict `>` tie-break of the secant
   search at `crates/labdessem-model/src/production/secant.rs:44`, which keeps
   the first grid point of equal generation (a flip to `>=` passes the suite).
-- Three broken links in `docs/design/network-cuts.md`: the Key Files links at
-  `docs/design/network-cuts.md:111` and the next two lines point to
-  `crates/labdessem-simulation/src/network/{mod,ptdf,flow}.rs`, which do not
-  exist. The network code is in `crates/labdessem-network`.
