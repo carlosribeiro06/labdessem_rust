@@ -400,6 +400,10 @@ files in `testdata/golden/`. A plain `cargo test` runs the fast variant, and
 `cargo test -p labdessem-cli --features slow-tests golden` runs all 11. The rule for recapturing a
 golden is in `testdata/golden/README.md`.
 
+`docs/perf/profiling.md` describes how to measure a run: the named cases, the phase timers, the
+benches, the heap profile and the allocation ceiling, the scale tests and CPU profiling on the
+reference machine.
+
 ## Building
 
 ```bash

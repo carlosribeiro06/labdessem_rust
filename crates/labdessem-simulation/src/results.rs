@@ -15,15 +15,18 @@ pub use labdessem_network::{
     AddedFlowCutLineResult, CmbRecord, FlowCutMapping, FlowViolation, LineFlowResult,
 };
 
-/// Wall time of the phases of one stage solve. `solver` covers `load_model` (presenting the LP
-/// to HiGHS on the resident instance) and `solve` (HiGHS solving it), as in ADR-020.
+/// Wall time of the phases of one stage solve, summed over the solves of the stage, the relaxed
+/// re-solve included.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PhaseTimes {
-    /// `build_model` calls (stage model + flow cuts + slacks).
+    /// Assembling the stage model with its flow cuts, or the relaxed model with its slacks. On the
+    /// resident model: patching the max-swallowing rows, in the model and in the solver, and
+    /// adding the new flow cuts.
     pub model_build: Duration,
-    /// `model_to_lp_template`.
+    /// `model_to_lp_template` of a model loaded whole, or `rows_to_row_batch` of the appended rows.
     pub template: Duration,
-    /// `load_model` + `solve`.
+    /// `load_model`, the commitment fixings and `solve` for a model loaded whole, or `add_rows` and
+    /// `solve` for appended rows.
     pub solver: Duration,
     /// `SolutionView::copy_into` into the caller's buffer.
     pub extraction: Duration,
