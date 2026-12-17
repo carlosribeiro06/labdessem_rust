@@ -10,7 +10,7 @@ use labdessem_core::test_support::{
     derived_case::{CsvRow, DerivedCase},
     golden::{
         CsvBundle, GoldenCapture, GoldenHeader, GoldenRecord, bless_requested,
-        check_or_bless_capture, fnv1a64, golden_path,
+        check_or_bless_capture, compare, compare_bundle, fnv1a64, golden_path, render_bundle,
     },
 };
 
@@ -792,11 +792,15 @@ fn capture(spec: &VariantSpec) -> GoldenCapture {
     }
 }
 
-fn check_variant(id: &str) {
-    let spec = VARIANTS
+fn variant(id: &str) -> &'static VariantSpec {
+    VARIANTS
         .iter()
         .find(|spec| spec.id == id)
-        .unwrap_or_else(|| panic!("variant {id} is not in VARIANTS"));
+        .unwrap_or_else(|| panic!("variant {id} is not in VARIANTS"))
+}
+
+fn check_variant(id: &str) {
+    let spec = variant(id);
     assert!(
         matches!(spec.tier, Tier::Fast) || cfg!(feature = "slow-tests"),
         "variant {id} is Slow and ran without the slow-tests feature: pass --features slow-tests \
@@ -901,6 +905,41 @@ fn golden_g6_erro_engolimento() {
 )]
 fn golden_g8_familias() {
     check_variant("g8_familias");
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+fn golden_run_to_run_reproducible() {
+    let spec = variant("v2_laco_de_cortes");
+    let first = capture(spec);
+    let second = capture(spec);
+    assert!(
+        !first.record.is_empty(),
+        "run-to-run {}: the record is empty",
+        spec.id
+    );
+    assert!(
+        !render_bundle(&first.csv).is_empty(),
+        "run-to-run {}: there are no CSV files",
+        spec.id
+    );
+    let failures: Vec<String> = [
+        compare(&first.record, &second.record).err(),
+        compare_bundle(&first.csv, &second.csv).err(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|failure| failure.to_string())
+    .collect();
+    assert!(
+        failures.is_empty(),
+        "run-to-run {}:\n{}",
+        spec.id,
+        failures.join("\n")
+    );
 }
 
 #[test]
