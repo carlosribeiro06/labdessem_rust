@@ -294,7 +294,7 @@ Two JSON files in `RESULTADOS/` say whether the run finished:
 
 To tell whether a run finished:
 
-- With `execucao_completa.json` present the run finished and wrote every file listed in `arquivos`, even if `execucao.partial` is there too (the process was stopped between the two last steps).
+- With `execucao_completa.json` present a run finished and wrote every file listed in `arquivos`, even if `execucao.partial` is there too. Both are there when that run did not get to delete `execucao.partial` at the end (it was killed, or the deletion failed), or when a later run stopped before it deleted anything: the files are then still those of the run that finished.
 - With only `execucao.partial` present the run did not finish. `em_andamento` also covers a killed process or a power loss, so it does not mean the run is still going.
 - A file in `RESULTADOS/` that is not in `arquivos` is not from this run.
 - Read `versao_formato` first. With a value other than `1`, do not read the other fields; the two rules above still hold. Ignore fields you do not know.

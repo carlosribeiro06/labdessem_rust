@@ -209,8 +209,8 @@ parsing dependency and rejects unknown options before the case is read. Installs
 by default, `RUST_LOG` overrides the level. Prints the banner and the run
 summary, including the max swallowing consistency line, on stderr.
 
-With `FPHA="computed"`, `fpha_integration.rs` runs these steps before the
-solve:
+With `FPHA="computed"`, `run.rs` runs these steps before the solve, the first
+four through `fpha_integration.rs`:
 
 1. `compute_fpha` reads the overrides with `labdessem-io` `read_fpha_config`,
    keyed by `HydroPlantId`.
@@ -223,7 +223,7 @@ solve:
 5. `labdessem-io` `write_fpha_computed` writes `resultado_fpha_computed.csv`
    from the `System` and the fit results.
 
-A failure exits with code 1 before any result is written.
+A failure exits with code 1 before the solve.
 
 ## Dependency Graph
 

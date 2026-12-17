@@ -674,7 +674,7 @@ O padrão usado hoje é:
 1. acrescentar a variante em `OutputFile` e a condição em `OutputPlan` (`catalog.rs`);
 2. criar `write_..._csv` num módulo de `crates/labdessem-io/src/output/`;
 3. escrever cabeçalho e linhas com `write_csv_header` e `writeln!`, dentro de `write_atomic`;
-4. chamar a função em `write_all_results`.
+4. chamar a função em `write_all_results`. A exceção é `write_fpha_computed`, que `run.rs` chama antes do solve, com o resultado do ajuste da FPHA.
 
 ### 11.1 Boas práticas para saída
 

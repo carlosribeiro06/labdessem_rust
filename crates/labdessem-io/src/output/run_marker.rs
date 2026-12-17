@@ -57,8 +57,10 @@
 //!
 //! ## Rule for the reader of `RESULTADOS`
 //!
-//! - With [`RUN_COMPLETE_MARKER`] present the run finished and wrote every file of `arquivos`, even
-//!   if `execucao.partial` is there too (the run was killed between the two steps of the end).
+//! - With [`RUN_COMPLETE_MARKER`] present a run finished and wrote every file of `arquivos`, even
+//!   if `execucao.partial` is there too. Both are there when that run did not get to delete
+//!   `execucao.partial` at the end (it was killed, or the deletion failed), or when a later run
+//!   stopped before it deleted anything: the files are then still those of the run that finished.
 //! - With only `execucao.partial` the run started and did not finish.
 //! - Read `versao_formato` first. With a value other than 1, do not interpret the other fields; the
 //!   two presence rules above still hold.

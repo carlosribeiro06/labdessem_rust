@@ -33,9 +33,9 @@ rules here change *how* files are written, never *what* they contain.
 ## 2. Stream, do not materialize
 
 - Output rows are written through a `BufWriter` as they are produced. Building
-  the whole file as one `String` (`csv_with_header(..) -> String` followed by
-  `fs::write`) doubles peak memory and scales with output size; it is
-  acceptable only for outputs bounded by a small constant.
+  the whole file as one `String` and then writing it doubles peak memory and
+  scales with output size; it is acceptable only for outputs bounded by a small
+  constant.
 - Inputs are parsed record by record with a reused record buffer
   (`csv::StringRecord` / `ByteRecord` with `read_record`), not collected into
   `Vec<Vec<String>>` and then converted.

@@ -8,8 +8,8 @@
 //!
 //! [`OutputFile`] declares every result file by name, and [`OutputPlan`] gives the files a study
 //! writes, from its `study_config.json`. [`RUN_COMPLETE_MARKER`] and [`RUN_PARTIAL_MARKER`] name
-//! the two run markers, and [`prepare_output_dir`] and [`remove_partial_marker`] write and remove
-//! the in-progress one.
+//! the two run markers: [`prepare_output_dir`], [`record_failure`], [`write_complete_marker`] and
+//! [`remove_partial_marker`] write and remove them.
 //!
 //! ## Individual Writers
 //!

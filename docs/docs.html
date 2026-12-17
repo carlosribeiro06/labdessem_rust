@@ -220,7 +220,7 @@ labdessem run --help</code></pre>
         </ul>
         <p>To tell whether a run finished:</p>
         <ul>
-          <li>With <code>execucao_completa.json</code> present the run finished and wrote every file listed in <code>arquivos</code>, even if <code>execucao.partial</code> is there too (the process was stopped between the two last steps).</li>
+          <li>With <code>execucao_completa.json</code> present a run finished and wrote every file listed in <code>arquivos</code>, even if <code>execucao.partial</code> is there too. Both are there when that run did not get to delete <code>execucao.partial</code> at the end (it was killed, or the deletion failed), or when a later run stopped before it deleted anything: the files are then still those of the run that finished.</li>
           <li>With only <code>execucao.partial</code> present the run did not finish. <code>em_andamento</code> also covers a killed process or a power loss, so it does not mean the run is still going.</li>
           <li>A file in <code>RESULTADOS/</code> that is not in <code>arquivos</code> is not from this run.</li>
           <li>Read <code>versao_formato</code> first. With a value other than <code>1</code>, do not read the other fields; the two rules above still hold. Ignore fields you do not know.</li>

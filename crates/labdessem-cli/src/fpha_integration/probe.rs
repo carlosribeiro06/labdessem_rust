@@ -51,7 +51,7 @@ pub(crate) fn fast_case(fpha_mode: &str) -> io::Result<DerivedCase> {
     Ok(case)
 }
 
-/// Runs the computed-FPHA sequence of `run_and_print` in `main.rs` (`compute_fpha`,
+/// Runs the computed-FPHA sequence of `execute` in `run.rs` (`compute_fpha`,
 /// `finalize_fpha_injection`). `write_fpha_computed` is not called.
 pub(super) fn computed_system(case: &Path) -> Result<(System, FphaComputeResult), Box<dyn Error>> {
     let mut system = read_study_from_path(case)?;
