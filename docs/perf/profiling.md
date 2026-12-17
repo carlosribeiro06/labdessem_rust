@@ -104,7 +104,7 @@ The fit stays serial. Fitting plant by plant in parallel pays only when the medi
 
 ## Heap profile
 
-`heap_profile` (`crates/labdessem-simulation/tests/heap_profile.rs`) is a test binary that runs one case per process under dhat. It is `harness = false` and does nothing without the `slow-tests` feature. It takes the case name as an argument and runs any of the five named cases. It prints:
+`heap_profile` (`crates/labdessem-simulation/tests/heap_profile.rs`) is a test binary that runs one case per process under dhat. It is `harness = false` and does nothing without the `slow-tests` feature. It takes the case name as an argument and runs any of the five named cases whose `Used by` cell lists `heap_profile`. It prints:
 
 - `heap_at_start_bytes=`: the heap in use once the `System` is loaded or generated, before the run;
 - one `step=` line per solve, with `rows=`, `cols=`, `status=`, `solve_s=` and the phase fields of the previous section;
