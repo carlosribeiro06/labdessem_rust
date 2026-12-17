@@ -1,4 +1,5 @@
 use std::{
+    error::Error,
     fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -7,7 +8,11 @@ use std::{
 #[cfg(test)]
 use labdessem_core::system::System;
 use labdessem_io::{
-    output::{prepare_output_dir, remove_partial_marker, write_all_results, write_fpha_computed},
+    StudyConfig,
+    output::{
+        prepare_output_dir, record_failure, remove_partial_marker, write_all_results,
+        write_fpha_computed,
+    },
     read_study_config, read_study_from_path,
 };
 use labdessem_simulation::{
@@ -27,10 +32,13 @@ pub(crate) struct RunOutcome {
 
 /// The composition `labdessem run` executes: configuration, study, computed FPHA, solve, conversion,
 /// variables and duals, and the result CSVs. The golden harness (ADR-004) calls this same function.
+///
+/// A failure after the output directory check is recorded in `execucao.partial` and the original
+/// error is returned.
 pub(crate) fn run_case(
     case_dir: &Path,
     threads: Option<NonZeroU32>,
-) -> Result<RunOutcome, Box<dyn std::error::Error>> {
+) -> Result<RunOutcome, Box<dyn Error>> {
     let config_path = case_dir.join("study_config.json");
 
     if !config_path.exists() {
@@ -62,8 +70,24 @@ pub(crate) fn run_case(
     });
 
     let output_dir = case_dir.join("RESULTADOS");
-    prepare_output_dir(&output_dir)?;
+    let outcome = prepare_output_dir(&output_dir)
+        .map_err(Box::<dyn Error>::from)
+        .and_then(|()| execute(case_dir, &config, execution_option, threads, &output_dir));
+    if let Err(error) = &outcome
+        && let Err(marker_error) = record_failure(&output_dir, error.as_ref())
+    {
+        eprintln!("Warning: {marker_error}");
+    }
+    outcome
+}
 
+fn execute(
+    case_dir: &Path,
+    config: &StudyConfig,
+    execution_option: ExecutionOption,
+    threads: Option<NonZeroU32>,
+    output_dir: &Path,
+) -> Result<RunOutcome, Box<dyn Error>> {
     eprintln!("Reading input data...");
     let mut system = read_study_from_path(case_dir)?;
 
@@ -78,7 +102,7 @@ pub(crate) fn run_case(
         eprintln!("Computing FPHA hyperplanes from VHA geometry...");
         let fpha_result = fpha_integration::compute_fpha(case_dir, &system)?;
         fpha_integration::finalize_fpha_injection(&mut system, &fpha_result.plant_results)?;
-        write_fpha_computed(&output_dir, &system, &fpha_result.plant_results)?;
+        write_fpha_computed(output_dir, &system, &fpha_result.plant_results)?;
         eprintln!(
             "  Processed {} plants, {} skipped",
             fpha_result.plants_processed, fpha_result.plants_skipped
@@ -109,12 +133,12 @@ pub(crate) fn run_case(
         &output_data,
         &variable_values,
         &constraint_duals,
-        &output_dir,
+        output_dir,
         network_enabled,
         result.max_swallowing.as_ref().map(|outcome| &outcome.used),
     )?;
 
-    if let Err(error) = remove_partial_marker(&output_dir) {
+    if let Err(error) = remove_partial_marker(output_dir) {
         eprintln!("Warning: {error}");
     }
 
@@ -122,6 +146,6 @@ pub(crate) fn run_case(
         #[cfg(test)]
         system,
         result,
-        output_dir,
+        output_dir: output_dir.to_path_buf(),
     })
 }

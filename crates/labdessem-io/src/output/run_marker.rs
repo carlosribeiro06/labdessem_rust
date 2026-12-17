@@ -5,7 +5,8 @@
 //!
 //! [`prepare_output_dir`] writes [`RUN_PARTIAL_MARKER`] with status `em_andamento` before the case
 //! is read, and [`remove_partial_marker`] deletes it once every result file is written. A
-//! `labdessem run` that fails leaves it behind.
+//! `labdessem run` that fails leaves it behind, and [`record_failure`] rewrites it with status
+//! `falhou` and the chain of the error.
 //!
 //! ## Format of `execucao.partial`, version 1
 //!
@@ -39,6 +40,7 @@
 //!   process is alive.
 
 use std::{
+    error::Error,
     fs,
     io::{self, Write},
     path::Path,
@@ -118,6 +120,30 @@ pub fn remove_partial_marker(results_dir: &Path) -> Result<(), IoError> {
     remove_if_present(&results_dir.join(RUN_PARTIAL_MARKER))
 }
 
+/// Rewrite `execucao.partial` with status `falhou` and the chain of `error`, through the atomic
+/// writer.
+///
+/// `cadeia_erro` holds the `Display` of `error` and then of each `source()` below it, from the outer
+/// error to the root cause. Nothing is joined or deduplicated: an outer `Display` that embeds its
+/// cause repeats that text in the next item, and an error without a `source()` gives one item.
+///
+/// # Errors
+/// Returns [`IoError::WriteFailed`] with the path of `execucao.partial`.
+pub fn record_failure(results_dir: &Path, error: &(dyn Error + 'static)) -> Result<(), IoError> {
+    let chain: Vec<String> = std::iter::successors(Some(error), |&error| error.source())
+        .map(ToString::to_string)
+        .collect();
+    write_atomic(&results_dir.join(RUN_PARTIAL_MARKER), |writer| {
+        let marker = PartialMarker {
+            versao_formato: FORMAT_VERSION,
+            status: "falhou",
+            cadeia_erro: &chain,
+        };
+        serde_json::to_writer_pretty(&mut *writer, &marker)?;
+        writer.write_all(b"\n")
+    })
+}
+
 fn remove_if_present(path: &Path) -> Result<(), IoError> {
     match fs::remove_file(path) {
         Err(source) if source.kind() != io::ErrorKind::NotFound => Err(IoError::WriteFailed {
@@ -131,11 +157,14 @@ fn remove_if_present(path: &Path) -> Result<(), IoError> {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::{
+        fs, io,
+        path::{Path, PathBuf},
+    };
 
     use tempfile::TempDir;
 
-    use super::{prepare_output_dir, remove_partial_marker};
+    use super::{prepare_output_dir, record_failure, remove_partial_marker};
     use crate::{
         error::IoError,
         output::{OutputFile, RUN_COMPLETE_MARKER, RUN_PARTIAL_MARKER, common::tmp_path},
@@ -269,5 +298,38 @@ mod tests {
 
         assert_eq!(names_in(dir.path()), [OutputFile::Hydro.file_name()]);
         assert_eq!(fs::read(&csv).unwrap(), b"rows");
+    }
+
+    #[test]
+    fn failed_marker_v1_is_pinned() {
+        let dir = TempDir::new().expect("create temp dir");
+        let error = IoError::WriteFailed {
+            path: PathBuf::from("out"),
+            source: io::Error::other("bad \"name\" in C:\\dir\nline 2 \u{e9}"),
+        };
+
+        record_failure(dir.path(), &error).expect("record the failure");
+
+        assert_eq!(
+            fs::read(dir.path().join(RUN_PARTIAL_MARKER)).unwrap(),
+            "{\n  \"versao_formato\": 1,\n  \"status\": \"falhou\",\n  \"cadeia_erro\": [\n    \
+             \"failed to write out: bad \\\"name\\\" in C:\\\\dir\\nline 2 \u{e9}\",\n    \
+             \"bad \\\"name\\\" in C:\\\\dir\\nline 2 \u{e9}\"\n  ]\n}\n"
+                .as_bytes()
+        );
+    }
+
+    #[test]
+    fn record_failure_replaces_the_running_marker() {
+        let dir = TempDir::new().expect("create temp dir");
+        prepare_output_dir(dir.path()).expect("prepare the directory");
+
+        record_failure(dir.path(), &IoError::invalid_data("no cause")).expect("record the failure");
+
+        let marker = fs::read_to_string(dir.path().join(RUN_PARTIAL_MARKER)).unwrap();
+        assert!(marker.contains("\"status\": \"falhou\""), "{marker}");
+        assert!(!marker.contains("em_andamento"), "{marker}");
+        assert!(marker.contains("\"no cause\""), "{marker}");
+        assert_eq!(names_in(dir.path()), [RUN_PARTIAL_MARKER]);
     }
 }

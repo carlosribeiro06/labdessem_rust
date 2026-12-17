@@ -737,6 +737,20 @@ fn capture(spec: &VariantSpec) -> GoldenCapture {
             let record = record_of_error(&*error)
                 .unwrap_or_else(|reason| panic!("coverage: {}: {reason}", spec.id));
             let output_dir = case.path().join("RESULTADOS");
+            let partial =
+                fs::read_to_string(output_dir.join(RUN_PARTIAL_MARKER)).unwrap_or_else(|error| {
+                    panic!("coverage: {}: {RUN_PARTIAL_MARKER}: {error}", spec.id)
+                });
+            assert!(
+                partial.contains("\"status\": \"falhou\""),
+                "coverage: {}: {RUN_PARTIAL_MARKER} is not marked falhou:\n{partial}",
+                spec.id
+            );
+            assert!(
+                !output_dir.join(RUN_COMPLETE_MARKER).exists(),
+                "coverage: {}: a failed run wrote {RUN_COMPLETE_MARKER}",
+                spec.id
+            );
             let csv = if output_dir.is_dir() {
                 csv_bundle(&output_dir)
             } else {

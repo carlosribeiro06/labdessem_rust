@@ -78,3 +78,29 @@ fn a_run_replaces_the_previous_results() {
         b"my notes"
     );
 }
+
+#[test]
+fn a_failed_run_records_its_error() {
+    let case = derived_case();
+    case.remove_file("OPER/OPER_DURACAO.csv")
+        .expect("remove a required input");
+    let results = case.path().join("RESULTADOS");
+
+    let (output, stderr) = run(&case);
+
+    assert_eq!(output.status.code(), Some(1), "stderr:\n{stderr}");
+    assert!(!stderr.contains("Solving..."), "stderr:\n{stderr}");
+    let message = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("Error: "))
+        .expect("an Error line on stderr");
+    let marker = fs::read_to_string(results.join("execucao.partial")).expect("read the marker");
+    assert!(
+        marker.starts_with(&format!(
+            "{{\n  \"versao_formato\": 1,\n  \"status\": \"falhou\",\n  \"cadeia_erro\": [\n    \"{}\"",
+            message.replace('\\', "\\\\")
+        )),
+        "marker:\n{marker}\nstderr:\n{stderr}"
+    );
+    assert!(!results.join("execucao_completa.json").exists());
+}
