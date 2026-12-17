@@ -334,7 +334,9 @@ fn computed_csv_round_trip_reproduces_segments() -> Result<(), Box<dyn Error>> {
     // Arrange
     let computed_case = fast_case("computed")?;
     let (system, result) = computed_system(computed_case.path())?;
-    write_fpha_computed(computed_case.path(), &system, &result.plant_results)?;
+    let results_dir = computed_case.path().join("RESULTADOS");
+    fs::create_dir_all(&results_dir)?;
+    write_fpha_computed(&results_dir, &system, &result.plant_results)?;
     let contexts = fit_contexts(computed_case.path(), &system)?;
     let precomputed_case = fast_case("precomputed")?;
     write_oper_fpha_from_csv(computed_case.path(), precomputed_case.path())?;

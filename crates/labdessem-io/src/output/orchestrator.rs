@@ -19,6 +19,8 @@ use super::{
 ///
 /// Calls all individual writers in sequence, conditional on system flags.
 ///
+/// `output_dir` must exist: [`prepare_output_dir`](super::prepare_output_dir) creates it.
+///
 /// # Arguments
 /// * `system` - The system definition
 /// * `data` - Aggregated output data from the simulation
@@ -30,7 +32,8 @@ use super::{
 ///   written on the hydro `99;99` rows; `None` when max swallowing is disabled
 ///
 /// # Errors
-/// Returns `IoError` if any writer fails.
+/// Returns `IoError` if any writer fails. A missing `output_dir` fails the first writer with
+/// [`IoError::WriteFailed`].
 pub fn write_all_results(
     system: &System,
     data: &OutputData,
@@ -41,7 +44,6 @@ pub fn write_all_results(
     max_swallowing_bounds: Option<&MaxSwallowingBounds>,
 ) -> Result<(), IoError> {
     let output_dir = output_dir.as_ref();
-    std::fs::create_dir_all(output_dir)?;
 
     write_hydro_csv(
         system,
@@ -80,10 +82,11 @@ pub fn write_all_results(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
-    use super::write_all_results;
+    use super::{IoError, write_all_results};
     use crate::output::types::OutputData;
     use labdessem_core::system::{StudyHorizon, System};
     use std::collections::HashMap;
+    use std::fs;
     use tempfile::TempDir;
 
     fn minimal_system() -> System {
@@ -117,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn write_all_results_creates_output_directory() {
+    fn write_all_results_fails_when_the_directory_is_missing() {
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let output_dir = temp_dir.path().join("output");
 
@@ -127,7 +130,7 @@ mod tests {
         let variable_values = HashMap::new();
         let constraint_duals = HashMap::new();
 
-        write_all_results(
+        let error = write_all_results(
             &system,
             &data,
             &variable_values,
@@ -136,15 +139,21 @@ mod tests {
             false,
             None,
         )
-        .expect("write_all_results should succeed");
+        .expect_err("write_all_results should fail");
 
-        assert!(output_dir.exists());
+        let expected = output_dir.join("resultado_hidreletricas.csv");
+        assert!(
+            matches!(&error, IoError::WriteFailed { path, .. } if *path == expected),
+            "{error:?}"
+        );
+        assert!(!output_dir.exists());
     }
 
     #[test]
     fn write_all_results_creates_core_files() {
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let output_dir = temp_dir.path().join("output");
+        fs::create_dir(&output_dir).expect("failed to create output dir");
 
         let system = minimal_system();
 
@@ -177,6 +186,7 @@ mod tests {
     fn write_all_results_creates_network_files_when_enabled() {
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let output_dir = temp_dir.path().join("output");
+        fs::create_dir(&output_dir).expect("failed to create output dir");
 
         let system = minimal_system();
 
@@ -205,6 +215,7 @@ mod tests {
     fn write_all_results_skips_network_files_when_disabled() {
         let temp_dir = TempDir::new().expect("failed to create temp dir");
         let output_dir = temp_dir.path().join("output");
+        fs::create_dir(&output_dir).expect("failed to create output dir");
 
         let system = minimal_system();
 

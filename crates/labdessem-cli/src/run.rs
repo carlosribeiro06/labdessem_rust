@@ -78,7 +78,7 @@ pub(crate) fn run_case(
         eprintln!("Computing FPHA hyperplanes from VHA geometry...");
         let fpha_result = fpha_integration::compute_fpha(case_dir, &system)?;
         fpha_integration::finalize_fpha_injection(&mut system, &fpha_result.plant_results)?;
-        write_fpha_computed(case_dir, &system, &fpha_result.plant_results)?;
+        write_fpha_computed(&output_dir, &system, &fpha_result.plant_results)?;
         eprintln!(
             "  Processed {} plants, {} skipped",
             fpha_result.plants_processed, fpha_result.plants_skipped

@@ -455,10 +455,6 @@ requirement and decision ids of the relocation plan, which is not tracked.
 - The error `Display` impls are hand-written: `SimulationError` at
   `crates/labdessem-simulation/src/error.rs:45` and the cli `FphaComputeError`
   at `crates/labdessem-cli/src/fpha_integration.rs:49`.
-- The `RESULTADOS/` directory is created in three places: `write_fpha_computed`
-  at `crates/labdessem-io/src/output/fpha_computed.rs:26`, `write_all_results`
-  at `crates/labdessem-io/src/output/orchestrator.rs:44` and the cli at
-  `crates/labdessem-cli/src/main.rs:187`.
 - `docs/mapa_conexoes_codigo.md` describes an older layout. It cites paths that
   no longer exist, for example `crates/labdessem-core/src/system.rs` and
   `crates/labdessem-model/src/constraints.rs`, and it does not name the
