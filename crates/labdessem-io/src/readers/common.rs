@@ -1,6 +1,7 @@
 //! Common utilities for CSV readers.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -11,13 +12,25 @@ use serde::de::DeserializeOwned;
 
 use crate::error::IoError;
 
-/// Read a CSV file with semicolon delimiter into a vector of deserialized rows.
-pub fn read_csv<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, IoError> {
+/// Open a semicolon-delimited CSV file with a header row, logging its name first.
+///
+/// The error names `path`, which the `csv` crate's own `from_path` does not.
+pub(crate) fn open_csv(path: &Path, flexible: bool) -> Result<csv::Reader<File>, IoError> {
     log_read_file(path);
-    let mut reader = ReaderBuilder::new()
+    let file = File::open(path).map_err(|source| IoError::ReadFailed {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(ReaderBuilder::new()
         .delimiter(b';')
         .has_headers(true)
-        .from_path(path)?;
+        .flexible(flexible)
+        .from_reader(file))
+}
+
+/// Read a CSV file with semicolon delimiter into a vector of deserialized rows.
+pub fn read_csv<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, IoError> {
+    let mut reader = open_csv(path, false)?;
 
     let mut rows = Vec::new();
     for record in reader.deserialize() {
@@ -126,4 +139,29 @@ pub fn bus_id_or_dummy(
 /// Convert flow from m3/s to hm3 over a period.
 pub fn flow_m3s_to_hm3(flow_m3s: f64, period_duration_hours: f64) -> f64 {
     flow_m3s * period_duration_hours * 0.0036
+}
+
+#[cfg(test)]
+// Rationale: Tests use expect() for cleaner failure messages
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::open_csv;
+    use crate::error::IoError;
+    use std::error::Error;
+    use std::io;
+
+    #[test]
+    fn open_csv_error_names_the_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("OPER_DURACAO.csv");
+
+        let error = open_csv(&path, false).expect_err("a missing file must fail");
+
+        assert!(matches!(&error, IoError::ReadFailed { path: p, .. } if *p == path));
+        let cause = error
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("the cause is an io::Error");
+        assert_eq!(cause.kind(), io::ErrorKind::NotFound);
+    }
 }

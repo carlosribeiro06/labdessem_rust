@@ -3,12 +3,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use csv::ReaderBuilder;
 use labdessem_core::ids::HydroPlantId;
 use labdessem_model::production::FphaConfigOverrides;
 use serde::Deserialize;
 
-use super::common::log_read_file;
+use super::common::open_csv;
 use crate::error::IoError;
 
 /// A single point in the Volume-Height-Area table.
@@ -92,12 +91,7 @@ pub(crate) fn read_vha_geometry(
         return Ok(HashMap::new());
     }
 
-    log_read_file(&file_path);
-
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(&file_path)?;
+    let mut reader = open_csv(&file_path, false)?;
 
     let mut grouped: BTreeMap<u32, Vec<(usize, VhaPoint)>> = BTreeMap::new();
 
@@ -182,13 +176,7 @@ pub(crate) fn read_tailrace(case_path: &Path) -> Result<HashMap<u32, TailraceDat
         return Ok(HashMap::new());
     }
 
-    log_read_file(&file_path);
-
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .flexible(true)
-        .from_path(&file_path)?;
+    let mut reader = open_csv(&file_path, true)?;
 
     let mut result = HashMap::new();
     let mut first_lines: HashMap<u32, usize> = HashMap::new();
@@ -256,13 +244,7 @@ pub fn read_fpha_config(
         return Ok(HashMap::new());
     }
 
-    log_read_file(&file_path);
-
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .flexible(true)
-        .from_path(&file_path)?;
+    let mut reader = open_csv(&file_path, true)?;
 
     let mut result = HashMap::new();
     let mut first_lines: HashMap<u32, usize> = HashMap::new();

@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The standard error text and the exit code of a successful run do not change
 
 ### Changed
+- The error of an input CSV that is missing or cannot be read names the file: `Error: failed to read <case>/OPER/OPER_DURACAO.csv: No such file or directory (os error 2)`, where it used to print only `No such file or directory (os error 2)`; every CSV reader opens its file through one function, and the `Lendo arquivo:` lines are unchanged
 - The error of an invalid `study_config.json` names the file: `Error: failed to parse study config <path>: <cause> at line N column M`, where it used to print only the `serde_json` text
 - A run that fails no longer leaves the result files of the previous run next to `execucao.partial`: `labdessem run` deletes them before it reads the case
   - Before: `RESULTADOS/` kept the CSVs of the last successful run until a run overwrote each one, so a run that failed early left files that looked like its own

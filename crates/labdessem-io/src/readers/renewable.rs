@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use csv::{ReaderBuilder, StringRecord};
+use csv::StringRecord;
 use labdessem_core::entities::{RenewablePlant, Submarket};
 use labdessem_core::ids::{BusId, RenewablePlantId};
 use labdessem_core::system::StudyHorizon;
 
 use crate::error::IoError;
-use crate::readers::common::{bus_id_or_dummy, log_read_file, submarket_id_by_name};
+use crate::readers::common::{bus_id_or_dummy, open_csv, submarket_id_by_name};
 
 /// Read renewable plants from CAD_REN.csv and OPER_REN.csv.
 pub fn read_renewable_plants(
@@ -77,11 +77,7 @@ fn read_renewable_catalog_table(
     path: impl AsRef<Path>,
 ) -> Result<Vec<RenewableCatalogRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
+    let mut reader = open_csv(path, false)?;
 
     let headers = reader
         .headers()
@@ -139,11 +135,7 @@ fn read_renewable_operation_table(
     path: impl AsRef<Path>,
 ) -> Result<Vec<RenewableOperationRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
+    let mut reader = open_csv(path, false)?;
 
     let headers = reader
         .headers()

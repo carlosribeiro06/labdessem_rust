@@ -2,15 +2,13 @@
 
 use std::path::Path;
 
-use csv::{ReaderBuilder, StringRecord};
+use csv::StringRecord;
 use labdessem_core::entities::{HydroPlant, Submarket};
 use labdessem_core::ids::{BusId, PumpingPlantId};
 use labdessem_core::system::PumpingPlant;
 
 use crate::error::IoError;
-use crate::readers::common::{
-    bus_id_or_dummy, flow_m3s_to_hm3, log_read_file, submarket_id_by_name,
-};
+use crate::readers::common::{bus_id_or_dummy, flow_m3s_to_hm3, open_csv, submarket_id_by_name};
 
 /// Read pumping plants from CAD_USIE.csv.
 pub fn read_pumping_plants(
@@ -85,11 +83,7 @@ fn build_pumping_plants(
 
 fn read_pumping_table(path: impl AsRef<Path>) -> Result<Vec<PumpingPlantRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
+    let mut reader = open_csv(path, false)?;
 
     let headers = reader
         .headers()

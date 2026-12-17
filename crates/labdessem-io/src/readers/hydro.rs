@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use csv::{ReaderBuilder, StringRecord};
+use csv::StringRecord;
 use labdessem_core::entities::{
     HydroFphaSegment, HydroGroup, HydroInitialCondition, HydroPlant, HydroUnit, Reservoir,
     Submarket, TurbineType,
@@ -14,8 +14,8 @@ use serde::Deserialize;
 
 use crate::error::IoError;
 use crate::readers::common::{
-    bus_id_or_dummy, flow_m3s_to_hm3, hours_to_periods, log_read_file, normalize_max_bound,
-    read_csv, submarket_id_by_name,
+    bus_id_or_dummy, flow_m3s_to_hm3, hours_to_periods, normalize_max_bound, open_csv, read_csv,
+    submarket_id_by_name,
 };
 use crate::readers::fpha_geometry::{
     TailraceData, VhaGeometryData, read_tailrace, read_vha_geometry,
@@ -60,11 +60,7 @@ pub fn read_hydro_plants(
 
 fn read_fpha_table(path: impl AsRef<Path>) -> Result<Vec<HydroFphaRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
+    let mut reader = open_csv(path, false)?;
 
     let headers = reader
         .headers()
