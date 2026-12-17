@@ -1,15 +1,31 @@
 //! Operational limits result writer.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+    path::Path,
+};
 
 use labdessem_core::system::{OperationalLimitTarget, System};
 
 use crate::error::IoError;
-use crate::output::{csv_with_header, operational_limit_variable_label, write_csv_file};
+use crate::output::{
+    OutputFile,
+    common::{write_atomic, write_csv_header},
+    operational_limit_variable_label,
+};
 
 /// Write operational limits configuration to CSV.
 pub fn write_operational_limits_csv(system: &System, output_dir: &Path) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::OperationalLimits.file_name());
+    write_atomic(&path, |writer| {
+        write_operational_limits_rows(writer, system)
+    })
+}
+
+fn write_operational_limits_rows<W: Write>(writer: &mut W, system: &System) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "TipoUsina;CodigoUsina;NomeUsina;Variavel;Periodo;Linf;Lsup",
         &[
             ("TipoUsina", "tipo da usina associada ao limite"),
@@ -20,7 +36,7 @@ pub fn write_operational_limits_csv(system: &System, output_dir: &Path) -> Resul
             ("Linf", "limite inferior informado"),
             ("Lsup", "limite superior informado"),
         ],
-    );
+    )?;
 
     for limit in &system.operational_limits {
         let (plant_type, plant_code) = match limit.target {
@@ -47,8 +63,9 @@ pub fn write_operational_limits_csv(system: &System, output_dir: &Path) -> Resul
                 .upper_bound
                 .map_or_default(|value| format!("{value:.6}"));
 
-            csv.push_str(&format!(
-                "{};{};{};{};{};{};{}\n",
+            writeln!(
+                writer,
+                "{};{};{};{};{};{};{}",
                 plant_type,
                 plant_code,
                 limit.plant_name,
@@ -56,10 +73,9 @@ pub fn write_operational_limits_csv(system: &System, output_dir: &Path) -> Resul
                 period,
                 lower_bound,
                 upper_bound
-            ));
+            )?;
         }
     }
 
-    write_csv_file(output_dir.join("resultado_rest_lim.csv"), csv)?;
     Ok(())
 }

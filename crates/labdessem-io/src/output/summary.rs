@@ -1,6 +1,10 @@
 //! Summary and auxiliary result writers.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    path::Path,
+};
 
 use labdessem_core::ids::SubmarketId;
 use labdessem_core::system::System;
@@ -8,9 +12,9 @@ use labdessem_model::names::demand_balance_constraint_name;
 
 use crate::error::IoError;
 use crate::output::{
-    csv_with_header,
+    OutputFile,
+    common::{write_atomic, write_csv_header},
     helpers::{average_internal_values, original_period_internal_indices},
-    write_csv_file,
 };
 
 /// Write marginal operating cost (CMO) results to CSV.
@@ -23,7 +27,20 @@ pub fn write_cmosist_csv(
     cmo_values: Option<&HashMap<(SubmarketId, usize), f64>>,
     output_dir: &Path,
 ) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::Cmosist.file_name());
+    write_atomic(&path, |writer| {
+        write_cmosist_rows(writer, system, constraint_duals, cmo_values)
+    })
+}
+
+fn write_cmosist_rows<W: Write>(
+    writer: &mut W,
+    system: &System,
+    constraint_duals: &HashMap<String, f64>,
+    cmo_values: Option<&HashMap<(SubmarketId, usize), f64>>,
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "Periodo;Submercado;PiDemanda;CMO",
         &[
             ("Periodo", "periodo do horizonte de estudo"),
@@ -37,7 +54,7 @@ pub fn write_cmosist_csv(
                 "custo marginal de operacao do submercado em R$/MWh (media ponderada dos CMBs quando rede=1, igual a PiDemanda quando rede=0)",
             ),
         ],
-    );
+    )?;
 
     for original_period in 1..=system.horizon.original_periods {
         let internal_periods = original_period_internal_indices(system, original_period);
@@ -62,20 +79,26 @@ pub fn write_cmosist_csv(
                 None => pi_demand,
             };
 
-            csv.push_str(&format!(
-                "{};{};{:.6};{:.6}\n",
+            writeln!(
+                writer,
+                "{};{};{:.6};{:.6}",
                 original_period, submarket.name, pi_demand, cmo
-            ));
+            )?;
         }
     }
 
-    write_csv_file(output_dir.join("resultado_cmosist.csv"), csv)?;
     Ok(())
 }
 
 /// Write future cost function economic data to CSV.
 pub fn write_future_cost_eco_csv(system: &System, output_dir: &Path) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::FutureCostEco.file_name());
+    write_atomic(&path, |writer| write_future_cost_eco_rows(writer, system))
+}
+
+fn write_future_cost_eco_rows<W: Write>(writer: &mut W, system: &System) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "Estagio;Corte;Slot;Iteracao;ForwardPass;Ativo;CodigoUsina;Usina;CoefLinear;CoefAngular",
         &[
             (
@@ -92,13 +115,14 @@ pub fn write_future_cost_eco_csv(system: &System, output_dir: &Path) -> Result<(
             ("CoefLinear", "coeficiente linear comum do corte"),
             ("CoefAngular", "coeficiente angular da usina no corte"),
         ],
-    );
+    )?;
 
     for cut in &system.future_cost_cuts {
         for (plant_idx, plant) in system.hydro_plants.iter().enumerate() {
             let coefficient = cut.coefficients.get(plant_idx).copied().unwrap_or(0.0);
-            csv.push_str(&format!(
-                "{};{};{};{};{};{};{};{};{:.6};{:.6}\n",
+            writeln!(
+                writer,
+                "{};{};{};{};{};{};{};{};{:.6};{:.6}",
                 cut.stage_id,
                 cut.cut_id,
                 cut.slot_index,
@@ -109,10 +133,9 @@ pub fn write_future_cost_eco_csv(system: &System, output_dir: &Path) -> Result<(
                 plant.name,
                 cut.intercept,
                 coefficient
-            ));
+            )?;
         }
     }
 
-    write_csv_file(output_dir.join("resultado_fcf_eco.csv"), csv)?;
     Ok(())
 }

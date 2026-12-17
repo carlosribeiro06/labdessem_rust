@@ -9,7 +9,7 @@ use labdessem_core::system::System;
 use crate::error::IoError;
 use crate::output::common::write_atomic;
 use crate::output::{
-    AddedFlowCutLineDto, CmbRecordDto, LineFlowResultDto, average_internal_values,
+    AddedFlowCutLineDto, CmbRecordDto, LineFlowResultDto, OutputFile, average_internal_values,
     original_period_internal_indices,
 };
 
@@ -21,7 +21,7 @@ pub fn write_network_csv(
     line_flows: &[LineFlowResultDto],
     output_dir: impl AsRef<Path>,
 ) -> Result<(), IoError> {
-    let path = output_dir.as_ref().join("resultado_rede.csv");
+    let path = output_dir.as_ref().join(OutputFile::Network.file_name());
     write_atomic(&path, |writer| {
         writeln!(
             writer,
@@ -54,7 +54,9 @@ pub fn write_added_flow_cut_lines_csv(
     added_lines: &[AddedFlowCutLineDto],
     output_dir: impl AsRef<Path>,
 ) -> Result<(), IoError> {
-    let path = output_dir.as_ref().join("resultado_linhas_adicionadas.csv");
+    let path = output_dir
+        .as_ref()
+        .join(OutputFile::AddedFlowCutLines.file_name());
     write_atomic(&path, |writer| {
         writeln!(
             writer,
@@ -132,7 +134,7 @@ pub fn write_cmb_csv(
         published.push((position, first));
     }
 
-    let path = output_dir.as_ref().join("resultado_cmobar.csv");
+    let path = output_dir.as_ref().join(OutputFile::Cmb.file_name());
     write_atomic(&path, |writer| {
         writeln!(writer, "Periodo;CodigoBarra;NomeBarra;Submercado;CMB")?;
 
