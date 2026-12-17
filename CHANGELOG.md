@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `labdessem_model::lazy_names` with `column_name(&Model, &System, VarRef)` and `row_name(&Model, &System, RowRef)`, which return the name a builder stores for a column or a row, generated from its typed id (`None` when the id is past the end of its family or names an entity that is not in the system); the model stores no names, so this is where a name comes from (see the BREAKING entry on `Variable` and `LinearConstraint`)
 - `labdessem_model::names` has one function per name format, so that the builders and `lazy_names` share them: `future_cost_name`, `interchange_name`, `network_flow_slack_name`, the row names `interchange_limit_constraint_name`, `hydro_turbining_limit_constraint_name`, `hydro_spillage_nonnegative_constraint_name`, `hydro_fpha_constraint_name`, `hydro_generation_turbining_coupling_constraint_name`, `hydro_productivity_constraint_name`, `future_cost_cut_constraint_name`, `network_flow_cuts_marker_name`, `unit_commitment_marker_name`, `thermal_unit_constraint_name`, `hydro_unit_constraint_name`, `operational_limit_constraint_name`, with `uc_row_label` for the prefix of a UC row; and the slack name of an operational limit, `operational_limit_slack_name`, and the label of its variable, `operational_limit_variable_label`, which now live there too
 - `labdessem_model::names::max_swallowing_constraint_name(plant_name, period)` names a max swallowing row (`engmax[p=..,t=..]`, period counted from 0 and written from 1); the max swallowing diagnosis of `labdessem-simulation` builds the name with it, only for the rows that exceed the bound
+- `labdessem run` prints to standard error, before the first solve, one line with the estimated resident memory of the run besides the loaded system: the total in MiB, then the 15 terms it is made of
+  - The estimate covers what the run adds to the case data already in memory, not the resident set of the process: on `examples/24Barras` it is 37.5 MiB against a process of 41.7 MiB, whose case data holds 6.0 MiB. There is no memory limit to set, and no result file changes
+  - 14 terms are formulas on the case dimensions. The last one (the work area of HiGHS and the process) is fitted on measured runs, with one real MILP among them, so a larger MILP can exceed the estimate; `docs/perf/e4-results.md` has the measurements and the limits
+- `labdessem_simulation::Sizing` gives the largest row, column, term and flow-cut counts of a run and its estimated memory (`from_system`, `resident_terms`, `estimate_resident_bytes`)
+- `HighsSolver::with_capacity(rows, cols, nnz)` reserves the buffers of the backend once for the largest model of a run; `HighsSolver::new` still reserves nothing
+- `SolutionView::copy_into(&mut LpSolution)` copies a solution into an existing buffer, the reusing form of `to_owned`
+- `FlowCutInput::entry_count()` gives the largest number of terms one flow cut can have
 
 ### Changed
 - **BREAKING**: `resultado_cmobar.csv` and the `CMO` column of `resultado_cmosist.csv` have the right sign when the lower flow limit of a line binds
@@ -152,6 +159,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A warm solve may stop at a different optimal vertex than a cold one. With a bound that binds, the objective of the last iteration matches a cold solve with the same cuts and bounds to 1e-9 relative, and two runs on fresh solvers give the same bits
   - On `examples/24Barras` (EngMax on) the wall time did not change beyond run-to-run noise (five runs each, ranges overlap); the allocation-ceiling case runs with EngMax off and its count is unchanged
   - To migrate, compare the per-iteration objectives of an EngMax run with a tolerance (1e-9 relative) instead of bit for bit, and recapture a golden of a run with EngMax on
+- **BREAKING**: `labdessem_network::build_flow_cut_terms` writes the terms to a caller-owned buffer
+  - Before: `build_flow_cut_terms(dc_network, branch_idx, input)` returned a new `Vec<NetworkTerm<K>>`
+  - Now: a fourth argument `out: &mut Vec<NetworkTerm<K>>` is cleared and filled with the same terms in the same order, and the function returns nothing. It allocates nothing when `out` has room for `input.entry_count()` terms
+  - To migrate, pass `&mut Vec::new()`, or one buffer reused across calls
+- A run reserves the solver and flow-cut loop buffers once, from the largest model it can build, and makes fewer heap allocations (45545 blocks instead of 70362 on the synthetic case of `docs/perf/e4-results.md`). The peak of the Rust heap rises on that case from 59.2 MB to 92.3 MB and the resident set of the process by 2.5 %; every result is bit-identical (golden comparison without recapture)
 
 ## [0.13.0] - 2026-11-27
 

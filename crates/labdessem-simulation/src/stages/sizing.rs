@@ -368,8 +368,9 @@ impl Sizing {
         ]
     }
 
-    /// Estimated resident bytes of a run: the saturated sum of [`Self::resident_terms`]. The one
-    /// place of the estimate (`memory.md` section 3).
+    /// Estimated resident bytes of a run besides the loaded `System`: the saturated sum of
+    /// [`Self::resident_terms`]. The one place of the estimate (`memory.md` section 3). The estimate
+    /// plus the `System` bounds the resident set of the process, so that set can be above this value.
     pub fn estimate_resident_bytes(&self) -> u64 {
         sum(&self.resident_terms().map(|(_, bytes)| bytes))
     }
@@ -382,7 +383,7 @@ impl Sizing {
             .map(|(name, bytes)| format!("{name} {:.1} MiB", mib(bytes)))
             .join(", ");
         format!(
-            "Estimated resident memory: {:.1} MiB ({terms})",
+            "Estimated resident memory besides the loaded system: {:.1} MiB ({terms})",
             mib(self.estimate_resident_bytes())
         )
     }
@@ -743,7 +744,7 @@ mod tests {
         let line = sizing.estimate_line();
 
         let mut rest = line
-            .strip_prefix("Estimated resident memory: ")
+            .strip_prefix("Estimated resident memory besides the loaded system: ")
             .expect("the line starts with the label");
         for (name, _) in sizing.resident_terms() {
             let at = rest.find(&format!("{name} ")).expect(name);
