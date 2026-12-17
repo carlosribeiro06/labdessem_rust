@@ -171,7 +171,8 @@ impl<'a> SolutionAccessor<'a> {
     #[must_use]
     pub fn hydro_commitment(&self, unit_idx: usize, period: usize) -> f64 {
         debug_assert!(period < self.horizon);
-        // DEBT(DEBT-003): without hydro commitment columns this reads the position where they would sit
+        // DEBT(DEBT-003): without hydro commitment columns this reads the network-flow slack at
+        // `unit * horizon + period`, or 0.0 past the end of the solution
         let start = self.columns.range(VarFamily::HydroCommitment).start;
         let idx = start + unit_idx * self.horizon + period;
         self.solution.primal.get(idx).copied().unwrap_or(0.0)
@@ -412,6 +413,17 @@ mod tests {
         }
         assert_eq!(accessor.objective(), 42.0);
         assert_eq!(accessor.primal_slice().len(), columns.num_cols());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "ThermalGeneration has 6 columns, not 6")]
+    fn primal_accessor_past_its_family_panics_in_a_debug_build() {
+        let columns = ColumnLayout::from_variables(&variables_of_every_family());
+        let solution = test_solution(columns.num_cols(), 0);
+
+        let _ = SolutionAccessor::new(&solution, &columns, HORIZON)
+            .thermal_generation(THERMAL_UNITS, 0);
     }
 
     /// With hydro unit commitment off the model has no hydro commitment columns, and, without

@@ -40,7 +40,6 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
     let num_cols = layout.num_cols();
     let num_rows = model.constraints.linear_constraints.len();
 
-    // Build column bounds and domains
     let mut col_lower = Vec::with_capacity(num_cols);
     let mut col_upper = Vec::with_capacity(num_cols);
     let mut col_domains = Vec::with_capacity(num_cols);
@@ -55,16 +54,14 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
             col_lower.push(lb);
             col_upper.push(ub);
 
-            let domain = match var.domain {
+            col_domains.push(match var.domain {
                 ModelVariableDomain::Continuous => VariableDomain::Continuous,
                 ModelVariableDomain::Binary => VariableDomain::Binary,
-            };
-            col_domains.push(domain);
+            });
         }
     }
     debug_assert_eq!(col_lower.len(), num_cols);
 
-    // Fill objective coefficients
     for term in &model.objective.terms {
         let Some(col) = layout.column(term.var) else {
             return Err(SolverError::UnknownObjectiveVariable { var: term.var });
@@ -72,7 +69,6 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
         objective[col] = term.coefficient;
     }
 
-    // Build row bounds from constraints
     let mut row_lower = Vec::with_capacity(num_rows);
     let mut row_upper = Vec::with_capacity(num_rows);
 
@@ -82,7 +78,6 @@ pub fn model_to_lp_template(model: &Model) -> Result<LpTemplate, SolverError> {
         row_upper.push(ub);
     }
 
-    // Build constraint matrix in COO format then convert to CSC
     let mut coo_entries: Vec<(usize, usize, f64)> = Vec::new();
 
     for (row_idx, constraint) in model.constraints.linear_constraints.iter().enumerate() {

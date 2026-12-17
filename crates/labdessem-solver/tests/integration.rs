@@ -357,11 +357,18 @@ fn profile_threads_reach_highs() {
             );
         }
 
+        let before = solver.statistics();
         solver.apply_profile(&HighsProfile { threads: 3 });
         let rejected = solver
             .solve(None)
             .map(|_| ())
             .expect_err("a different thread count on the same OS thread must be rejected");
+        let after = solver.statistics();
+        assert_eq!(after.failure_count, before.failure_count + 1);
+        assert!(
+            after.total_solve_time_seconds > before.total_solve_time_seconds,
+            "the rejected run is timed"
+        );
 
         solver.apply_profile(&HighsProfile { threads: 2 });
         let objective = solver

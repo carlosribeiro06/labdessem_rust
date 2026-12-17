@@ -109,7 +109,7 @@ pub trait SolverInterface: Send {
     /// Returns `SolverError` on terminal failure conditions:
     /// - `Infeasible`: No feasible solution exists
     /// - `Unbounded`: Objective is unbounded
-    /// - `NumericalDifficulty`: Solver encountered numerical issues
+    /// - `NumericalDifficulty`: The solver ended without being able to prove the result
     /// - `TimeLimitExceeded`: Wall-clock time limit exceeded
     /// - `IterationLimit`: Simplex iteration limit exceeded
     /// - `InternalError`: Unexpected solver error

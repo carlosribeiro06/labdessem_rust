@@ -26,13 +26,6 @@ fn failed(function: &str, status: HighsInt) -> SolverError {
     }
 }
 
-fn size_mismatch(function: &str, buffer: &str, got: usize, expected: usize) -> SolverError {
-    SolverError::InternalError {
-        message: format!("{function}: {buffer} buffer has {got} entries, the model has {expected}"),
-        error_code: None,
-    }
-}
-
 /// Converts a size or an index to the `HiGHS` integer type.
 pub(crate) fn to_int(value: usize) -> Result<HighsInt, SolverError> {
     HighsInt::try_from(value).map_err(|_| SolverError::InternalError {
@@ -57,7 +50,12 @@ fn check_len(function: &str, buffer: &str, got: usize, expected: usize) -> Resul
     if got == expected {
         Ok(())
     } else {
-        Err(size_mismatch(function, buffer, got, expected))
+        Err(SolverError::InternalError {
+            message: format!(
+                "{function}: {buffer} buffer has {got} entries, the model has {expected}"
+            ),
+            error_code: None,
+        })
     }
 }
 
@@ -174,7 +172,7 @@ impl ResidentModel {
         // SAFETY: `handle` is the live HiGHS instance owned by `self`, borrowed for the whole
         // call, and the call does not retain any pointer. HiGHS copies `basis.col_status.size()`
         // entries into `cols` and `basis.row_status.size()` entries into `rows`. Those sizes are
-        // the model's column and row counts: every call that changes the model ends in
+        // at most the model's column and row counts: every call that changes the model ends in
         // `returnFromHighs`, which resizes both vectors to them (`forceHighsSolutionBasisSize`,
         // HiGHS 1.11.0). `cols` is valid for writes of `num_col` entries and `rows` of `num_row`
         // entries, because the lengths were checked above, and the two are distinct slices.
@@ -406,33 +404,12 @@ pub(crate) fn read_solution(
     let num_col = usize::try_from(num_col).map_err(|_| failed("Highs_getNumCol", num_col))?;
     let num_row = usize::try_from(num_row).map_err(|_| failed("Highs_getNumRow", num_row))?;
 
-    if primal.len() != num_col {
-        return Err(size_mismatch(
-            "Highs_getSolution",
-            "primal",
-            primal.len(),
-            num_col,
-        ));
+    check_len("Highs_getSolution", "primal", primal.len(), num_col)?;
+    if let Some(dual) = row_dual.as_deref() {
+        check_len("Highs_getSolution", "row dual", dual.len(), num_row)?;
     }
-    if let Some(dual) = row_dual.as_deref()
-        && dual.len() != num_row
-    {
-        return Err(size_mismatch(
-            "Highs_getSolution",
-            "row dual",
-            dual.len(),
-            num_row,
-        ));
-    }
-    if let Some(costs) = reduced_costs.as_deref()
-        && costs.len() != num_col
-    {
-        return Err(size_mismatch(
-            "Highs_getSolution",
-            "reduced cost",
-            costs.len(),
-            num_col,
-        ));
+    if let Some(costs) = reduced_costs.as_deref() {
+        check_len("Highs_getSolution", "reduced cost", costs.len(), num_col)?;
     }
 
     primal.fill(0.0);

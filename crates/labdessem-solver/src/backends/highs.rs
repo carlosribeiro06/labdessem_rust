@@ -146,9 +146,7 @@ fn status_outcome(
             iterations: iterations()?,
         }),
         HighsModelStatus::Unknown => Err(SolverError::NumericalDifficulty {
-            message: "HiGHS ended without proving the result: the solution does not meet its \
-                      tolerances"
-                .to_string(),
+            message: "HiGHS stopped without proving the result".to_string(),
         }),
         other => Err(unexpected_status(&format!("{other:?}"))),
     }
@@ -836,6 +834,10 @@ impl SolverInterface for HighsSolver {
         self.model
             .basis_codes(&mut staging.integrality, &mut staging.set)?;
 
+        for &code in staging.integrality.iter().chain(&staging.set) {
+            basis_status(code)?;
+        }
+
         out.resize(self.num_cols, self.num_rows);
         for (status, &code) in out.col_status.iter_mut().zip(&staging.integrality) {
             *status = basis_status(code)?;
@@ -1420,6 +1422,26 @@ mod tests {
         assert_ne!(basis.row_status[0], BasisStatus::Basic);
     }
 
+    #[test]
+    fn get_basis_follows_the_rows_added_after_a_solve() {
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(base_lp()).expect("valid template");
+        solver.solve(None).expect("first solve");
+        let mut basis = Basis::new(0, 0);
+        solver
+            .get_basis(&mut basis)
+            .expect("a solved LP has a basis");
+        assert_eq!((basis.col_status.len(), basis.row_status.len()), (3, 3));
+
+        solver.add_rows(&base_batch()).expect("valid batch");
+        solver.solve(None).expect("solve after add_rows");
+        solver
+            .get_basis(&mut basis)
+            .expect("the solve after add_rows has a basis");
+
+        assert_eq!((basis.col_status.len(), basis.row_status.len()), (3, 6));
+    }
+
     fn assert_no_basis(solver: &mut HighsSolver) {
         let mut out = Basis::new(3, 4);
         out.col_status[1] = BasisStatus::Basic;
@@ -1799,6 +1821,24 @@ mod tests {
     }
 
     #[test]
+    fn row_patch_failure_in_highs_keeps_the_declared_row_bounds() {
+        let template = base_lp();
+        let mut solver = HighsSolver::new().unwrap();
+        solver.load_model(template.clone()).expect("valid template");
+
+        let error = solver
+            .set_row_bounds(&[1, 1], &[0.0, 0.0], &[5.0, 5.0])
+            .expect_err("HiGHS rejects a repeated row index");
+        assert!(
+            matches!(&error, SolverError::InternalError { message, .. } if message.contains("Highs_changeRowsBoundsBySet")),
+            "expected InternalError naming Highs_changeRowsBoundsBySet, got {error:?}"
+        );
+
+        assert_eq!(solver.declared_row_lower, template.row_lower);
+        assert_eq!(solver.declared_row_upper, template.row_upper);
+    }
+
+    #[test]
     fn every_highs_status_has_an_outcome() {
         use std::cell::Cell;
 
@@ -1894,29 +1934,11 @@ mod tests {
         assert!(matches!(unreadable, Err(SolverError::BasisInconsistent)));
     }
 
-    /// `min -x - 2y` s.t. `x + y <= 4`, `x + 3y <= 6`, `0 <= x, y <= 3`: optimum `(3, 1)`, `-5`.
-    fn iteration_limit_lp() -> LpTemplate {
-        LpTemplate {
-            num_cols: 2,
-            num_rows: 2,
-            num_nz: 4,
-            col_starts: vec![0, 2, 4],
-            row_indices: vec![0, 1, 0, 1],
-            values: vec![1.0, 1.0, 1.0, 3.0],
-            col_lower: vec![0.0, 0.0],
-            col_upper: vec![3.0, 3.0],
-            objective: vec![-1.0, -2.0],
-            row_lower: vec![-INF, -INF],
-            row_upper: vec![4.0, 6.0],
-            col_domains: vec![VariableDomain::Continuous; 2],
-        }
-    }
-
     #[test]
     fn iteration_limit_is_an_error_even_with_a_feasible_point() {
         let mut solver = HighsSolver::new().unwrap();
         solver
-            .load_model(iteration_limit_lp())
+            .load_model(upper_bounded_lp())
             .expect("valid template");
         solver.model.set_str_option("presolve", "off");
         solver.model.set_int_option("simplex_iteration_limit", 1);
@@ -1930,7 +1952,9 @@ mod tests {
             matches!(error, SolverError::IterationLimit { iterations: 1 }),
             "expected IterationLimit {{ iterations: 1 }}, got {error:?}"
         );
-        assert_eq!(solver.statistics().failure_count, 1);
+        let statistics = solver.statistics();
+        assert_eq!(statistics.failure_count, 1);
+        assert!(statistics.total_solve_time_seconds > 0.0);
     }
 
     #[test]

@@ -84,14 +84,12 @@ impl LpTemplate {
         }
 
         // col_starts terminal value
-        if !self.col_starts.is_empty() {
-            let terminal = self.col_starts[self.num_cols] as usize;
-            if terminal != self.num_nz {
-                return Err(format!(
-                    "col_starts[num_cols] ({terminal}) != num_nz ({})",
-                    self.num_nz
-                ));
-            }
+        let terminal = self.col_starts[self.num_cols] as usize;
+        if terminal != self.num_nz {
+            return Err(format!(
+                "col_starts[num_cols] ({terminal}) != num_nz ({})",
+                self.num_nz
+            ));
         }
 
         // row_indices length
@@ -246,13 +244,11 @@ impl RowBatch {
 
         // row_starts terminal value
         let num_nz = self.num_nz();
-        if !self.row_starts.is_empty() {
-            let terminal = self.row_starts[self.num_rows] as usize;
-            if terminal != num_nz {
-                return Err(format!(
-                    "row_starts[num_rows] ({terminal}) != num_nz ({num_nz})"
-                ));
-            }
+        let terminal = self.row_starts[self.num_rows] as usize;
+        if terminal != num_nz {
+            return Err(format!(
+                "row_starts[num_rows] ({terminal}) != num_nz ({num_nz})"
+            ));
         }
 
         // col_indices length

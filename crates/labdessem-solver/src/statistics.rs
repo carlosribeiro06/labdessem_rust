@@ -27,7 +27,7 @@ pub struct SolverStatistics {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::SolverStatistics;
 
     #[test]
     fn statistics_default_is_zero() {

@@ -51,13 +51,8 @@ pub struct Indexing {
     pub submarket_ids: Vec<SubmarketId>,
     pub thermal_units: usize,
     pub hydro_units: usize,
-    pub renewable_plants: usize,
-    pub pumping_plants: usize,
     pub buses: usize,
     pub submarkets: usize,
-    pub future_cost_enabled: bool,
-    pub thermal_unit_commitment_enabled: bool,
-    pub hydro_unit_commitment_enabled: bool,
 }
 
 impl Indexing {
@@ -157,13 +152,8 @@ impl Indexing {
         Self {
             thermal_units: thermal_unit_entries.len(),
             hydro_units: hydro_unit_entries.len(),
-            renewable_plants: renewable_plant_entries.len(),
-            pumping_plants: pumping_plant_entries.len(),
             buses: system.buses.len(),
             submarkets: system.submarkets.len(),
-            future_cost_enabled: system.future_cost_enabled,
-            thermal_unit_commitment_enabled: system.thermal_unit_commitment_enabled,
-            hydro_unit_commitment_enabled: system.hydro_unit_commitment_enabled,
             hydro_plant_entries,
             thermal_unit_entries,
             hydro_unit_entries,
