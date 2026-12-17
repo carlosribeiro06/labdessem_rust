@@ -86,7 +86,7 @@ labdessem-io/src/
 ├── output/
 │   ├── mod.rs         # Output module exports
 │   ├── catalog.rs     # OutputFile, OutputPlan: the result files of a run, and the run marker names
-│   ├── common.rs      # csv_with_header(), write_csv_file()
+│   ├── common.rs      # write_csv_header(), write_atomic()
 │   ├── helpers.rs     # Period conversion utilities
 │   ├── orchestrator.rs # write_all_results
 │   ├── hydro.rs       # Hydro results, including the max swallowing columns
@@ -452,7 +452,7 @@ requirement and decision ids of the relocation plan, which is not tracked.
   `crates/labdessem-simulation/src/error.rs:45` and the cli `FphaComputeError`
   at `crates/labdessem-cli/src/fpha_integration.rs:49`.
 - The `RESULTADOS/` directory is created in three places: `write_fpha_computed`
-  at `crates/labdessem-io/src/output/fpha_computed.rs:23`, `write_all_results`
+  at `crates/labdessem-io/src/output/fpha_computed.rs:26`, `write_all_results`
   at `crates/labdessem-io/src/output/orchestrator.rs:44` and the cli at
   `crates/labdessem-cli/src/main.rs:187`.
 - `docs/mapa_conexoes_codigo.md` describes an older layout. It cites paths that

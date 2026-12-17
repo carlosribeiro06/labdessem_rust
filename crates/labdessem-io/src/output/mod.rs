@@ -27,6 +27,7 @@
 //! | [`write_added_flow_cut_lines_csv`] | resultado_linhas_adicionadas.csv |
 //! | [`write_network_infeasibility_csv`] | resultado_inviabilidade_rede.csv |
 //! | [`write_cmb_csv`] | resultado_cmobar.csv |
+//! | [`write_fpha_computed`] | resultado_fpha_computed.csv |
 
 pub mod catalog;
 pub mod common;
@@ -45,7 +46,7 @@ pub mod thermal;
 pub mod types;
 
 pub use catalog::{OutputFile, OutputPlan, RUN_COMPLETE_MARKER, RUN_PARTIAL_MARKER};
-pub use common::{csv_with_header, volume_hm3_to_flow_m3s, write_csv_file};
+pub use common::volume_hm3_to_flow_m3s;
 pub use fpha_computed::write_fpha_computed;
 pub use helpers::{
     average_internal_values, hydro_generation_max_at_point_mw, hydro_pumping_out_hm3,

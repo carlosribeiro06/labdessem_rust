@@ -667,15 +667,14 @@ Exemplos no projeto:
 
 Os arquivos de saída ficam em:
 
-- [labdessem-simulation/src/lib.rs](C:/Users/carlo/OneDrive/Documentos/git/labdessem_rust/crates/labdessem-simulation/src/lib.rs)
+- `crates/labdessem-io/src/output/`
 
 O padrão usado hoje é:
 
-1. criar uma função `write_..._csv`;
-2. usar `csv_with_header(...)`;
-3. montar as linhas com `format!`;
-4. chamar `write_csv_file(...)`;
-5. registrar a escrita dentro de `write_results_csvs`.
+1. acrescentar a variante em `OutputFile` e a condição em `OutputPlan` (`catalog.rs`);
+2. criar `write_..._csv` num módulo de `crates/labdessem-io/src/output/`;
+3. escrever cabeçalho e linhas com `write_csv_header` e `writeln!`, dentro de `write_atomic`;
+4. chamar a função em `write_all_results`.
 
 ### 11.1 Boas práticas para saída
 

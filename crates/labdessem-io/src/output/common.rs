@@ -8,21 +8,8 @@ use std::{
 
 use crate::error::IoError;
 
-/// Generate a CSV header with ONS branding and column descriptions.
-pub fn csv_with_header(columns: &str, column_descriptions: &[(&str, &str)]) -> String {
-    let mut header = String::from(
-        "ONS - Operador Nacional do Sistema Eletrico\nLabDessem\n\nDescricao das colunas:\n",
-    );
-    for (column, description) in column_descriptions {
-        header.push_str(&format!("{column}: {description}\n"));
-    }
-    header.push('\n');
-    header.push_str(columns);
-    header.push('\n');
-    header
-}
-
-/// Write the same CSV header as [`csv_with_header`] to `writer`.
+/// Write the CSV header of a result file to `writer`: the ONS branding, one `column: description`
+/// line per column, a blank line and the `columns` line.
 pub(crate) fn write_csv_header<W: Write>(
     writer: &mut W,
     columns: &str,
@@ -36,17 +23,6 @@ pub(crate) fn write_csv_header<W: Write>(
     }
     writeln!(writer)?;
     writeln!(writer, "{columns}")
-}
-
-/// Write CSV contents to a file through [`write_atomic`].
-///
-/// # Errors
-/// Returns [`IoError::WriteFailed`] when the file cannot be created, written, synced or renamed.
-#[allow(clippy::needless_pass_by_value)] // every caller hands over an owned `String`
-pub fn write_csv_file(path: impl AsRef<Path>, contents: String) -> Result<(), IoError> {
-    write_atomic(path.as_ref(), |writer| {
-        writer.write_all(contents.as_bytes())
-    })
 }
 
 /// The scratch path `write_atomic` writes to: `path` with `.tmp` appended to the whole name.

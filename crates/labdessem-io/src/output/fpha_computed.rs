@@ -1,12 +1,15 @@
 //! Writer for computed FPHA results.
 
+use std::io::{self, Write};
 use std::path::Path;
 
+use labdessem_core::entities::HydroPlant;
 use labdessem_core::system::System;
 use labdessem_model::production::FphaPlantResult;
 
 use crate::error::IoError;
-use crate::output::{csv_with_header, write_csv_file};
+use crate::output::OutputFile;
+use crate::output::common::{write_atomic, write_csv_header};
 
 /// Write computed FPHA planes to `RESULTADOS/resultado_fpha_computed.csv`: one row per plane, in
 /// `fits` order then plane order, named after the plant of `system` that has the fit's id.
@@ -27,7 +30,35 @@ pub fn write_fpha_computed(
         ))
     })?;
 
-    let mut csv = csv_with_header(
+    let fits_with_plants = fits
+        .iter()
+        .map(|fit| {
+            system
+                .hydro_plants
+                .iter()
+                .find(|plant| plant.id == fit.id)
+                .map(|plant| (fit, plant))
+                .ok_or_else(|| {
+                    IoError::invalid_data(format!(
+                        "computed FPHA for hydro plant {} that is not in the system",
+                        fit.id.0
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let path = results_dir.join(OutputFile::FphaComputed.file_name());
+    write_atomic(&path, |writer| {
+        write_fpha_computed_rows(writer, &fits_with_plants)
+    })
+}
+
+fn write_fpha_computed_rows<W: Write>(
+    writer: &mut W,
+    fits_with_plants: &[(&FphaPlantResult, &HydroPlant)],
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "codigo_usina;nome_usina;plane_index;gamma_0;gamma_v;gamma_q;gamma_s;alpha;max_deviation_mw;mean_deviation_mw;rms_deviation_mw",
         &[
             (
@@ -69,23 +100,14 @@ pub fn write_fpha_computed(
                 "raiz do erro quadratico medio da aproximacao (MW) de alpha x plano em relacao a FPH",
             ),
         ],
-    );
+    )?;
 
-    for fit in fits {
-        let plant = system
-            .hydro_plants
-            .iter()
-            .find(|plant| plant.id == fit.id)
-            .ok_or_else(|| {
-                IoError::invalid_data(format!(
-                    "computed FPHA for hydro plant {} that is not in the system",
-                    fit.id.0
-                ))
-            })?;
+    for (fit, plant) in fits_with_plants {
         let deviation = &fit.deviation;
         for (plane_index, plane) in fit.planes.iter().enumerate() {
-            csv.push_str(&format!(
-                "{};{};{};{:.6};{:.9};{:.6};{:.9};{:.6};{:.3};{:.3};{:.3}\n",
+            writeln!(
+                writer,
+                "{};{};{};{:.6};{:.9};{:.6};{:.9};{:.6};{:.3};{:.3};{:.3}",
                 fit.id.0,
                 plant.name,
                 plane_index,
@@ -97,12 +119,9 @@ pub fn write_fpha_computed(
                 deviation.max_abs_mw,
                 deviation.mean_abs_mw,
                 deviation.rms_mw,
-            ));
+            )?;
         }
     }
-
-    let file_path = results_dir.join("resultado_fpha_computed.csv");
-    write_csv_file(&file_path, csv)?;
 
     Ok(())
 }
@@ -341,6 +360,11 @@ codigo_usina;nome_usina;plane_index;gamma_0;gamma_v;gamma_q;gamma_s;alpha;max_de
         assert!(
             !dir.path()
                 .join("RESULTADOS/resultado_fpha_computed.csv")
+                .exists()
+        );
+        assert!(
+            !dir.path()
+                .join("RESULTADOS/resultado_fpha_computed.csv.tmp")
                 .exists()
         );
     }
