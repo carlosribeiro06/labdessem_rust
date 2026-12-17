@@ -28,6 +28,79 @@ pub struct SyntheticDims {
     pub line_capacity_factor: f64,
 }
 
+/// A named synthetic measurement case.
+///
+/// The measurement reports and the tests cite a case by its `name`. Changing `seed` or `dims`
+/// changes the `System` and invalidates every number already measured on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntheticCase {
+    pub name: &'static str,
+    pub seed: u64,
+    pub dims: SyntheticDims,
+}
+
+/// The case of the measurement reports.
+pub const SYNTHETIC: SyntheticCase = SyntheticCase {
+    name: "synthetic",
+    seed: 2026,
+    dims: SyntheticDims {
+        buses: 150,
+        branches: 250,
+        thermals: 60,
+        hydros: 20,
+        submarkets: 4,
+        periods: 24,
+        line_capacity_factor: 4.0,
+    },
+};
+
+/// The small case of the allocation ceiling test.
+pub const SYNTHETIC_SMALL: SyntheticCase = SyntheticCase {
+    name: "synthetic-small",
+    seed: 19,
+    dims: SyntheticDims {
+        buses: 30,
+        branches: 45,
+        thermals: 10,
+        hydros: 4,
+        submarkets: 2,
+        periods: 24,
+        line_capacity_factor: 2.0,
+    },
+};
+
+/// More of everything than `SYNTHETIC`, over two days; validates the memory estimate outside its
+/// calibration.
+pub const SYNTHETIC_LARGE: SyntheticCase = SyntheticCase {
+    name: "synthetic-large",
+    seed: 2026,
+    dims: SyntheticDims {
+        buses: 250,
+        branches: 400,
+        thermals: 120,
+        hydros: 40,
+        submarkets: 4,
+        periods: 48,
+        line_capacity_factor: 4.0,
+    },
+};
+
+/// Many buses and branches with few units, so few injections per bus; validates the memory
+/// estimate outside its calibration.
+pub const SYNTHETIC_LOW_INJECTION: SyntheticCase = SyntheticCase {
+    name: "synthetic-low-injection",
+    seed: 2026,
+    dims: SyntheticDims {
+        buses: 200,
+        branches: 400,
+        thermals: 15,
+        hydros: 5,
+        submarkets: 4,
+        periods: 24,
+        line_capacity_factor: 4.0,
+    },
+};
+
 struct SplitMix64(u64);
 
 impl SplitMix64 {

@@ -5,7 +5,7 @@
 use std::hint::black_box;
 use std::num::NonZeroU32;
 
-use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
+use labdessem_core::test_support::synthetic::{SYNTHETIC_SMALL, synthetic_system};
 use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 
 #[global_allocator]
@@ -94,17 +94,6 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// in `add_flow_cuts`, 2232 blocks together.
 const ALLOC_BLOCK_CEILING: u64 = 9_428;
 
-const SEED: u64 = 19;
-const DIMS: SyntheticDims = SyntheticDims {
-    buses: 30,
-    branches: 45,
-    thermals: 10,
-    hydros: 4,
-    submarkets: 2,
-    periods: 24,
-    line_capacity_factor: 2.0,
-};
-
 fn blocks_during<T>(f: impl FnOnce() -> T) -> (T, u64) {
     let before = dhat::HeapStats::get().total_blocks;
     let out = f();
@@ -129,7 +118,7 @@ fn main() {
         .build();
     canary_counts_one_allocation();
 
-    let system = synthetic_system(SEED, &DIMS);
+    let system = synthetic_system(SYNTHETIC_SMALL.seed, &SYNTHETIC_SMALL.dims);
     let (result, blocks) = blocks_during(|| {
         run_simulation_with_max_swallowing(
             &system,

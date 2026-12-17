@@ -2,10 +2,11 @@
 //!
 //! A measurement binary, not a gate: it runs one case per process and prints the heap peak, the
 //! allocation counts and the `Sizing` estimate of the run. The cases are `24barras`, `synthetic` (the
-//! E0 report case), `synthetic-small` (the case of `alloc_ceiling`) and the two cases that validate the
-//! estimate outside its calibration, `synthetic-large` and `synthetic-low-injection`. It does nothing
-//! without the `slow-tests` feature, so `cargo test --workspace` does not run it. Arguments it does not
-//! know, such as the filters `cargo test` forwards, are ignored.
+//! case of the measurement reports), `synthetic-small` (the case of `alloc_ceiling`) and the two cases
+//! that validate the estimate outside its calibration, `synthetic-large` and `synthetic-low-injection`.
+//! The four synthetic cases are the constants of `labdessem_core::test_support::synthetic`. It does
+//! nothing without the `slow-tests` feature, so `cargo test --workspace` does not run it. Arguments it
+//! does not know, such as the filters `cargo test` forwards, are ignored.
 //!
 //! ```bash
 //! cargo test --profile profiling -p labdessem-simulation --features slow-tests --test heap_profile -- synthetic
@@ -31,7 +32,10 @@ use std::num::NonZeroU32;
 use std::time::Instant;
 
 use labdessem_core::system::System;
-use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
+use labdessem_core::test_support::synthetic::{
+    SYNTHETIC, SYNTHETIC_LARGE, SYNTHETIC_LOW_INJECTION, SYNTHETIC_SMALL, SyntheticCase,
+    synthetic_system,
+};
 use labdessem_io::{read_study_config, read_study_from_path};
 use labdessem_simulation::{ExecutionOption, Sizing, run_simulation_with_max_swallowing};
 
@@ -40,58 +44,12 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 const CASE_24BARRAS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/24Barras");
 
-/// Synthetic case of the E0 report (ticket-022) and of the E1..E4 before/after tables.
-const E0_REPORT_SEED: u64 = 2026;
-const E0_REPORT_DIMS: SyntheticDims = SyntheticDims {
-    buses: 150,
-    branches: 250,
-    thermals: 60,
-    hydros: 20,
-    submarkets: 4,
-    periods: 24,
-    line_capacity_factor: 4.0,
-};
-
-/// Small synthetic case of `alloc_ceiling`.
-const ALLOC_CEILING_SEED: u64 = 19;
-const ALLOC_CEILING_DIMS: SyntheticDims = SyntheticDims {
-    buses: 30,
-    branches: 45,
-    thermals: 10,
-    hydros: 4,
-    submarkets: 2,
-    periods: 24,
-    line_capacity_factor: 2.0,
-};
-
-/// Large synthetic case: more of everything than the E0 report case, over two days.
-const LARGE_DIMS: SyntheticDims = SyntheticDims {
-    buses: 250,
-    branches: 400,
-    thermals: 120,
-    hydros: 40,
-    submarkets: 4,
-    periods: 48,
-    line_capacity_factor: 4.0,
-};
-
-/// Synthetic case with few injections per bus: many buses and branches, few units.
-const LOW_INJECTION_DIMS: SyntheticDims = SyntheticDims {
-    buses: 200,
-    branches: 400,
-    thermals: 15,
-    hydros: 5,
-    submarkets: 4,
-    periods: 24,
-    line_capacity_factor: 4.0,
-};
-
 const CASES: [&str; 5] = [
     "24barras",
-    "synthetic",
-    "synthetic-small",
-    "synthetic-large",
-    "synthetic-low-injection",
+    SYNTHETIC.name,
+    SYNTHETIC_SMALL.name,
+    SYNTHETIC_LARGE.name,
+    SYNTHETIC_LOW_INJECTION.name,
 ];
 
 struct Case {
@@ -101,7 +59,8 @@ struct Case {
     max_swallowing_enabled: bool,
 }
 
-fn synthetic_case(name: &str, seed: u64, dims: &SyntheticDims) -> Case {
+fn synthetic_case(case: &SyntheticCase) -> Case {
+    let SyntheticCase { name, seed, dims } = *case;
     println!(
         "heap_profile case={name} seed={seed} dims=buses:{},branches:{},thermals:{},hydros:{},submarkets:{},periods:{},factor:{:?}",
         dims.buses,
@@ -113,7 +72,7 @@ fn synthetic_case(name: &str, seed: u64, dims: &SyntheticDims) -> Case {
         dims.line_capacity_factor
     );
     Case {
-        system: synthetic_system(seed, dims),
+        system: synthetic_system(seed, &dims),
         network_enabled: true,
         execution_option: ExecutionOption::Iterative,
         max_swallowing_enabled: false,
@@ -135,10 +94,10 @@ fn load_case(case: &str) -> Case {
                 max_swallowing_enabled: config.max_swallowing != 0,
             }
         }
-        "synthetic-small" => synthetic_case(case, ALLOC_CEILING_SEED, &ALLOC_CEILING_DIMS),
-        "synthetic-large" => synthetic_case(case, E0_REPORT_SEED, &LARGE_DIMS),
-        "synthetic-low-injection" => synthetic_case(case, E0_REPORT_SEED, &LOW_INJECTION_DIMS),
-        _ => synthetic_case(case, E0_REPORT_SEED, &E0_REPORT_DIMS),
+        "synthetic-small" => synthetic_case(&SYNTHETIC_SMALL),
+        "synthetic-large" => synthetic_case(&SYNTHETIC_LARGE),
+        "synthetic-low-injection" => synthetic_case(&SYNTHETIC_LOW_INJECTION),
+        _ => synthetic_case(&SYNTHETIC),
     }
 }
 
