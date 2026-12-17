@@ -117,6 +117,8 @@ commitment with its channeling constraints. Used by `labdessem-model`.
 susceptance matrices, PTDF computation, line flow evaluation, violation
 detection, flow cut constraints, and CMB/CMO dual extraction. Solution
 values arrive as plain slices, so the crate has no solver dependency.
+The matrices are dense; `docs/perf/dense-network.md` records their memory
+and build time by network size, and when a sparse form is worth designing.
 
 **labdessem-model** — Optimization model construction: indexing, variables,
 objective function, and constraints. Transforms `System` into a solvable
