@@ -7,7 +7,7 @@ use labdessem_core::ids::HydroPlantId;
 use labdessem_model::production::FphaConfigOverrides;
 use serde::Deserialize;
 
-use super::common::open_csv;
+use super::common::{csv_error, open_csv};
 use crate::error::IoError;
 
 /// A single point in the Volume-Height-Area table.
@@ -91,17 +91,12 @@ pub(crate) fn read_vha_geometry(
         return Ok(HashMap::new());
     }
 
-    let mut reader = open_csv(&file_path, false)?;
+    let (mut reader, headers) = open_csv(&file_path, false)?;
 
     let mut grouped: BTreeMap<u32, Vec<(usize, VhaPoint)>> = BTreeMap::new();
 
     for (line_idx, record) in reader.deserialize().enumerate() {
-        let row: VhaRow = record.map_err(|e| {
-            IoError::invalid_data(format!(
-                "failed to parse CAD_GEOMETRIA_UHE.csv at line {}: {e}",
-                line_idx + 2
-            ))
-        })?;
+        let row: VhaRow = record.map_err(|e| csv_error(&file_path, Some(&headers), e))?;
 
         for (column, value) in [
             ("volume.hm3", row.volume_hm3),
@@ -176,18 +171,13 @@ pub(crate) fn read_tailrace(case_path: &Path) -> Result<HashMap<u32, TailraceDat
         return Ok(HashMap::new());
     }
 
-    let mut reader = open_csv(&file_path, true)?;
+    let (mut reader, headers) = open_csv(&file_path, true)?;
 
     let mut result = HashMap::new();
     let mut first_lines: HashMap<u32, usize> = HashMap::new();
 
     for (line_idx, record) in reader.deserialize().enumerate() {
-        let row: TailraceRow = record.map_err(|e| {
-            IoError::invalid_data(format!(
-                "failed to parse CAD_TAILRACE.csv at line {}: {e}",
-                line_idx + 2
-            ))
-        })?;
+        let row: TailraceRow = record.map_err(|e| csv_error(&file_path, Some(&headers), e))?;
 
         let coefficients = [row.a0, row.a1, row.a2, row.a3, row.a4];
         for (column, value) in TAILRACE_COLUMNS.into_iter().zip(coefficients) {
@@ -244,18 +234,13 @@ pub fn read_fpha_config(
         return Ok(HashMap::new());
     }
 
-    let mut reader = open_csv(&file_path, true)?;
+    let (mut reader, headers) = open_csv(&file_path, true)?;
 
     let mut result = HashMap::new();
     let mut first_lines: HashMap<u32, usize> = HashMap::new();
 
     for (line_idx, record) in reader.deserialize().enumerate() {
-        let row: FphaConfigRow = record.map_err(|e| {
-            IoError::invalid_data(format!(
-                "failed to parse CAD_FPHA_CONFIG.csv at line {}: {e}",
-                line_idx + 2
-            ))
-        })?;
+        let row: FphaConfigRow = record.map_err(|e| csv_error(&file_path, Some(&headers), e))?;
 
         for (column, value) in [
             ("tolerance", row.tolerance),
@@ -480,17 +465,6 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    #[test]
-    fn read_tailrace_malformed_csv_error() {
-        let content = "codigo_usina;a0.m;a1.m/m3s;a2.m/m3s2;a3.m/m3s3;a4.m/m3s4\n1;120.5;invalid;-0.00001;0.0;0.0";
-        let dir = create_test_case(None, Some(content));
-
-        let result = read_tailrace(dir.path());
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("CAD_TAILRACE.csv"));
-    }
-
     fn create_config_test_case(config_content: Option<&str>) -> TempDir {
         let dir = TempDir::new().unwrap();
         let cad_dir = dir.path().join("CAD");
@@ -582,6 +556,8 @@ mod tests {
         let err_msg = result.unwrap_err().to_string();
         assert!(err_msg.contains("max_volume_pct"));
     }
+
+    type Read = fn(&Path) -> Result<(), IoError>;
 
     fn error_message<T>(result: Result<T, IoError>) -> Result<String, Box<dyn std::error::Error>> {
         Ok(result.err().ok_or("expected an error")?.to_string())
@@ -709,6 +685,108 @@ mod tests {
         let result = read_tailrace(dir.path())?;
 
         assert_eq!(result[&1].coefficients, [120.5, 0.0, 0.0, 0.0, 0.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn read_tailrace_accepts_a_delimiter_left_at_the_end_of_a_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let content = "codigo_usina;a0.m;a1.m/m3s\n1;120.5;0.5;";
+        let dir = create_test_case(None, Some(content));
+
+        let result = read_tailrace(dir.path())?;
+
+        assert_eq!(result[&1].coefficients, [120.5, 0.5, 0.0, 0.0, 0.0]);
+        Ok(())
+    }
+
+    #[test]
+    fn read_fpha_config_row_shorter_than_the_header_leaves_the_rest_unset()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let content = "codigo_usina;num_planes;tolerance;min_volume_pct;max_volume_pct\n1;7";
+        let dir = create_config_test_case(Some(content));
+
+        let result = read_fpha_config(dir.path())?;
+
+        let config = &result[&HydroPlantId(1)];
+        assert_eq!(config.max_planes, Some(7));
+        assert_eq!(config.tolerance_deg, None);
+        assert_eq!(config.min_volume_fraction, None);
+        assert_eq!(config.max_volume_fraction, None);
+        Ok(())
+    }
+
+    /// The columns are out of order, so a reader that fell back to filling the fields by position
+    /// would swap the values instead of failing.
+    #[test]
+    fn header_that_is_not_utf8_names_the_file() -> Result<(), Box<dyn std::error::Error>> {
+        let cases: [(&str, &[u8], Read); 3] = [
+            (
+                "CAD_GEOMETRIA_UHE.csv",
+                b"codigo_usina;cota.m;volume.hm3;area.km2;observa\xE7\xE3o\r\n1;250;1000;50;x\r\n",
+                |dir| read_vha_geometry(dir).map(|_| ()),
+            ),
+            (
+                "CAD_TAILRACE.csv",
+                b"codigo_usina;a1.m/m3s;a0.m;observa\xE7\xE3o\r\n1;0.5;120.5;x\r\n",
+                |dir| read_tailrace(dir).map(|_| ()),
+            ),
+            (
+                "CAD_FPHA_CONFIG.csv",
+                b"codigo_usina;num_planes;max_volume_pct;observa\xE7\xE3o\r\n1;7;0.5;x\r\n",
+                |dir| read_fpha_config(dir).map(|_| ()),
+            ),
+        ];
+        for (file, contents, read) in cases {
+            let dir = create_test_case(None, None);
+            let path = dir.path().join("CAD").join(file);
+            std::fs::write(&path, contents)?;
+
+            let message = error_message(read(dir.path()))?;
+
+            let start = format!("failed to parse {}: line 1: invalid utf-8", path.display());
+            assert!(message.starts_with(&start), "{message}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parse_error_names_the_file_line_and_column() -> Result<(), Box<dyn std::error::Error>> {
+        let cases: [(&str, &str, &str, Read); 3] = [
+            (
+                "CAD_GEOMETRIA_UHE.csv",
+                "codigo_usina;volume.hm3;cota.m;area.km2\r\n1;1000;250;50\r\n\r\n1;2000;abc;75\r\n",
+                "cota.m",
+                |dir| read_vha_geometry(dir).map(|_| ()),
+            ),
+            (
+                "CAD_TAILRACE.csv",
+                "codigo_usina;a0.m;a1.m/m3s\r\n1;120.5;0.5\r\n\r\n2;120.5;abc\r\n",
+                "a1.m/m3s",
+                |dir| read_tailrace(dir).map(|_| ()),
+            ),
+            (
+                "CAD_FPHA_CONFIG.csv",
+                "codigo_usina;num_planes;tolerance\r\n1;7;0.5\r\n\r\n2;7;abc\r\n",
+                "tolerance",
+                |dir| read_fpha_config(dir).map(|_| ()),
+            ),
+        ];
+        for (file, contents, column, read) in cases {
+            let dir = create_test_case(None, None);
+            let path = dir.path().join("CAD").join(file);
+            std::fs::write(&path, contents)?;
+
+            let message = error_message(read(dir.path()))?;
+
+            assert_eq!(
+                message,
+                format!(
+                    "failed to parse {}: line 4: column '{column}': invalid float literal",
+                    path.display()
+                )
+            );
+        }
         Ok(())
     }
 

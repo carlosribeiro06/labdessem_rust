@@ -85,12 +85,7 @@ fn build_pumping_plants(
 
 fn read_pumping_table(path: impl AsRef<Path>) -> Result<Vec<PumpingPlantRow>, IoError> {
     let path = path.as_ref();
-    let mut reader = open_csv(path, false)?;
-
-    let header_record = reader
-        .headers()
-        .map_err(|error| csv_error(path, None, error))?
-        .clone();
+    let (mut reader, header_record) = open_csv(path, false)?;
     let headers = header_record
         .iter()
         .map(normalize_column_name)

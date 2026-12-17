@@ -13,29 +13,34 @@ use serde::de::DeserializeOwned;
 
 use crate::error::IoError;
 
-/// Open a semicolon-delimited CSV file with a header row, logging its name first.
+/// Open a semicolon-delimited CSV file and read its header row, logging the file name first.
 ///
-/// The error names `path`, which the `csv` crate's own `from_path` does not.
-pub(crate) fn open_csv(path: &Path, flexible: bool) -> Result<csv::Reader<File>, IoError> {
+/// The header is read here because `deserialize` ignores one that is not UTF-8 and then fills the
+/// fields by position. The errors name `path`, which the `csv` crate's own `from_path` does not.
+pub(crate) fn open_csv(
+    path: &Path,
+    flexible: bool,
+) -> Result<(csv::Reader<File>, StringRecord), IoError> {
     log_read_file(path);
     let file = File::open(path).map_err(|source| IoError::ReadFailed {
         path: path.to_path_buf(),
         source,
     })?;
-    Ok(ReaderBuilder::new()
+    let mut reader = ReaderBuilder::new()
         .delimiter(b';')
         .has_headers(true)
         .flexible(flexible)
-        .from_reader(file))
-}
-
-/// Read a CSV file with semicolon delimiter into a vector of deserialized rows.
-pub fn read_csv<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, IoError> {
-    let mut reader = open_csv(path, false)?;
+        .from_reader(file);
     let headers = reader
         .headers()
         .map_err(|error| csv_error(path, None, error))?
         .clone();
+    Ok((reader, headers))
+}
+
+/// Read a CSV file with semicolon delimiter into a vector of deserialized rows.
+pub fn read_csv<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, IoError> {
+    let (mut reader, headers) = open_csv(path, false)?;
 
     let mut rows = Vec::new();
     for record in reader.deserialize() {

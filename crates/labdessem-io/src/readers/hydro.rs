@@ -59,12 +59,7 @@ pub fn read_hydro_plants(
 
 fn read_fpha_table(path: impl AsRef<Path>) -> Result<Vec<HydroFphaRow>, IoError> {
     let path = path.as_ref();
-    let mut reader = open_csv(path, false)?;
-
-    let header_record = reader
-        .headers()
-        .map_err(|error| csv_error(path, None, error))?
-        .clone();
+    let (mut reader, header_record) = open_csv(path, false)?;
     let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())

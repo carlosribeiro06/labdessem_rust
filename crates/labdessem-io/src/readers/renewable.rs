@@ -78,12 +78,7 @@ fn read_renewable_catalog_table(
     path: impl AsRef<Path>,
 ) -> Result<Vec<RenewableCatalogRow>, IoError> {
     let path = path.as_ref();
-    let mut reader = open_csv(path, false)?;
-
-    let header_record = reader
-        .headers()
-        .map_err(|error| csv_error(path, None, error))?
-        .clone();
+    let (mut reader, header_record) = open_csv(path, false)?;
     let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())
@@ -138,12 +133,7 @@ fn read_renewable_operation_table(
     path: impl AsRef<Path>,
 ) -> Result<Vec<RenewableOperationRow>, IoError> {
     let path = path.as_ref();
-    let mut reader = open_csv(path, false)?;
-
-    let header_record = reader
-        .headers()
-        .map_err(|error| csv_error(path, None, error))?
-        .clone();
+    let (mut reader, header_record) = open_csv(path, false)?;
     let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())
@@ -211,4 +201,43 @@ struct RenewableOperationRow {
     codigo: usize,
     _nome: String,
     ger_prog: f64,
+}
+
+#[cfg(test)]
+// Rationale: Tests use expect() for cleaner failure messages
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::read_renewable_catalog_table;
+
+    #[test]
+    fn empty_or_dash_bus_is_absent_and_other_text_names_the_column() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("CAD_REN.csv");
+        let header = "Codigo;Nome;Barra;Submercado";
+
+        std::fs::write(
+            &path,
+            format!("{header}\r\n1;A;-;SE\r\n2;B;;SE\r\n3;C;7;SE\r\n"),
+        )
+        .expect("write the csv");
+        let buses = read_renewable_catalog_table(&path)
+            .expect("empty and '-' are absent")
+            .iter()
+            .map(|row| row.barra)
+            .collect::<Vec<_>>();
+        assert_eq!(buses, [None, None, Some(7)]);
+
+        std::fs::write(&path, format!("{header}\r\n1;A;-;SE\r\n2;B;x;SE\r\n"))
+            .expect("write the csv");
+        let error = read_renewable_catalog_table(&path)
+            .map(|rows| rows.len())
+            .expect_err("'x' is not a bus");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "failed to parse {}: line 3: column 'Barra': invalid value 'x'",
+                path.display()
+            )
+        );
+    }
 }
