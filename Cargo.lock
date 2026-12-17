@@ -936,6 +936,7 @@ dependencies = [
 name = "labdessem-simulation"
 version = "0.13.0"
 dependencies = [
+ "criterion",
  "dhat",
  "labdessem-core",
  "labdessem-io",

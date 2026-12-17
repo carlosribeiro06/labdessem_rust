@@ -14,6 +14,7 @@ labdessem-solver = { path = "../labdessem-solver" }
 tracing = "0.1"
 
 [dev-dependencies]
+criterion = { version = "0.8.2", default-features = false }
 dhat = "0.3"
 labdessem-core = { path = "../labdessem-core", features = ["test-support"] }
 labdessem-io = { path = "../labdessem-io" }
@@ -27,6 +28,10 @@ harness = false
 
 [[test]]
 name = "alloc_ceiling"
+harness = false
+
+[[bench]]
+name = "simulation_run"
 harness = false
 
 [lints]
