@@ -7,7 +7,7 @@ use std::{
 #[cfg(test)]
 use labdessem_core::system::System;
 use labdessem_io::{
-    output::{write_all_results, write_fpha_computed},
+    output::{prepare_output_dir, remove_partial_marker, write_all_results, write_fpha_computed},
     read_study_config, read_study_from_path,
 };
 use labdessem_simulation::{
@@ -61,6 +61,9 @@ pub(crate) fn run_case(
         threads,
     });
 
+    let output_dir = case_dir.join("RESULTADOS");
+    prepare_output_dir(&output_dir)?;
+
     eprintln!("Reading input data...");
     let mut system = read_study_from_path(case_dir)?;
 
@@ -95,9 +98,6 @@ pub(crate) fn run_case(
 
     let output_data = conversions::convert_to_output_data(&system, &result);
 
-    let output_dir = case_dir.join("RESULTADOS");
-    fs::create_dir_all(&output_dir)?;
-
     eprintln!("Writing output files...");
 
     let variable_values = output_prep::build_variable_values(&system, &result.cmo_solution);
@@ -113,6 +113,10 @@ pub(crate) fn run_case(
         network_enabled,
         result.max_swallowing.as_ref().map(|outcome| &outcome.used),
     )?;
+
+    if let Err(error) = remove_partial_marker(&output_dir) {
+        eprintln!("Warning: {error}");
+    }
 
     Ok(RunOutcome {
         #[cfg(test)]

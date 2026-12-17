@@ -64,7 +64,10 @@ Principle 7).
 `study_config.json`, CSV files from `CAD/` and `OPER/` and the optional
 `inflow_history.parquet`, builds `System` via entity readers. Writes the
 result CSVs to `RESULTADOS/` through `write_all_results`, and
-`resultado_fpha_computed.csv` through `write_fpha_computed`.
+`resultado_fpha_computed.csv` through `write_fpha_computed`. Before the case is
+read, `prepare_output_dir` creates `RESULTADOS/`, proves it accepts writes by
+writing `execucao.partial`, and deletes the result files of the previous run;
+`remove_partial_marker` deletes the marker when the run has written every file.
 
 ```
 labdessem-io/src/
@@ -89,6 +92,7 @@ labdessem-io/src/
 │   ├── common.rs      # write_csv_header(), write_atomic()
 │   ├── helpers.rs     # Period conversion utilities
 │   ├── orchestrator.rs # write_all_results
+│   ├── run_marker.rs  # prepare_output_dir, remove_partial_marker: the execucao.partial marker
 │   ├── hydro.rs       # Hydro results, including the max swallowing columns
 │   ├── thermal.rs     # Thermal results writer
 │   ├── renewable.rs   # Renewable results writer

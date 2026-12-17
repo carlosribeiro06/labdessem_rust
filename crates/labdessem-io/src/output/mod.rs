@@ -8,7 +8,8 @@
 //!
 //! [`OutputFile`] declares every result file by name, and [`OutputPlan`] gives the files a study
 //! writes, from its `study_config.json`. [`RUN_COMPLETE_MARKER`] and [`RUN_PARTIAL_MARKER`] name
-//! the two run markers.
+//! the two run markers, and [`prepare_output_dir`] and [`remove_partial_marker`] write and remove
+//! the in-progress one.
 //!
 //! ## Individual Writers
 //!
@@ -41,6 +42,7 @@ pub mod orchestrator;
 pub mod process;
 pub mod pumping;
 pub mod renewable;
+pub mod run_marker;
 pub mod summary;
 pub mod thermal;
 pub mod types;
@@ -64,6 +66,7 @@ pub use orchestrator::write_all_results;
 pub use process::write_process_iterations_csv;
 pub use pumping::write_pumping_csv;
 pub use renewable::write_renewable_csv;
+pub use run_marker::*;
 pub use summary::{write_cmosist_csv, write_future_cost_eco_csv};
 pub use thermal::write_thermal_csv;
 pub use types::*;
