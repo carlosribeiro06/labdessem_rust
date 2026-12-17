@@ -113,14 +113,17 @@ pub struct StudyConfig {
 
 pub fn read_study_config(config_path: impl AsRef<Path>) -> Result<StudyConfig, IoError> {
     let config_path = config_path.as_ref();
-    let contents = fs::read_to_string(config_path).map_err(|error| {
-        IoError::invalid_data(format!(
-            "failed to read study config {}: {error}",
-            config_path.display()
-        ))
+    let contents = fs::read_to_string(config_path).map_err(|source| IoError::ReadFailed {
+        path: config_path.to_path_buf(),
+        source,
     })?;
 
-    Ok(serde_json::from_str(&contents)?)
+    serde_json::from_str(&contents).map_err(|error| {
+        IoError::invalid_data(format!(
+            "failed to parse study config {}: {error}",
+            config_path.display()
+        ))
+    })
 }
 
 pub fn read_study_from_path(case_path: impl AsRef<Path>) -> Result<System, IoError> {
@@ -259,7 +262,10 @@ pub fn generate_study_config_schema() -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{generate_study_config_schema, read_study_config, read_study_from_path};
+    use crate::error::IoError;
+    use std::error::Error;
     use std::path::PathBuf;
+    use std::{fs, io};
 
     fn examples_24barras_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras")
@@ -309,6 +315,35 @@ mod tests {
         let error_message = result.unwrap_err().to_string();
         assert!(error_message.contains("Configuration file not found"));
         assert!(error_message.contains("study_config.json"));
+    }
+
+    #[test]
+    fn invalid_config_error_names_the_file_and_the_line() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("study_config.json");
+        fs::write(&path, "{\n  \"Rede\": 1,\n  \"UCT\": 0,,\n}\n").expect("write config");
+
+        let message = read_study_config(&path)
+            .expect_err("a stray comma must fail")
+            .to_string();
+
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("line 3"), "{message}");
+    }
+
+    #[test]
+    fn missing_config_is_a_read_failure() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("study_config.json");
+
+        let error = read_study_config(&path).expect_err("a missing config must fail");
+
+        assert!(matches!(&error, IoError::ReadFailed { path: p, .. } if *p == path));
+        let cause = error
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("the cause is an io::Error");
+        assert_eq!(cause.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

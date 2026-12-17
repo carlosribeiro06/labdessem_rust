@@ -6,11 +6,9 @@ use crate::error::IoError;
 
 pub fn read_future_cost_cuts(path: impl AsRef<Path>) -> Result<Vec<FutureCostCut>, IoError> {
     let path = path.as_ref();
-    let bytes = fs::read(path).map_err(|error| {
-        IoError::invalid_data(format!(
-            "failed to read future cost binary {}: {error}",
-            path.display()
-        ))
+    let bytes = fs::read(path).map_err(|source| IoError::ReadFailed {
+        path: path.to_path_buf(),
+        source,
     })?;
     if bytes.len() < 8 {
         return Err(IoError::invalid_data(format!(
