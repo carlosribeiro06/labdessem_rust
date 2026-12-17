@@ -11,7 +11,8 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 9439 (9450 measured by ticket-061,
+/// Heap blocks the whole run allocates, exactly, with no slack: 9428 (9439 measured with the
+/// commitment columns read from the layout, 9450 measured by ticket-061,
 /// 9448 by ticket-060, 9457 by ticket-059, 9546 by ticket-059a, 11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by
 /// ticket-051d, 28993 by ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by
 /// ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by
@@ -22,6 +23,11 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// to 9439 blocks, the 11-block drop: the 11 blocks the dhat profile attributed to that `Indexing`,
 /// built once per MILP solution. The site list below was read before this change and was not read
 /// again.
+/// The line flows of the final LP-CALC-CMO solution are computed from the `InjectionColumns` that
+/// `injection_columns` takes from the `ColumnLayout` the stage returns with its solution, instead of
+/// from the column offsets of an `Indexing` built for that call. The run goes from 9439 to 9428
+/// blocks, the 11-block drop: the 11 blocks of that `Indexing`, built once per run. The site list
+/// below was read before this change and was not read again.
 /// Ticket-061 adds the 15th term to the estimate line logged at the start of the run: its `String`
 /// is the 2-block rise.
 /// Ticket-060 copies the solution of each LP solve of the cut loop into one `LpSolution` reserved
@@ -110,7 +116,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 ///   `build_hydro_balance_constraints` (`hydro.rs:38`), 576 for `demand_balance_terms`
 ///   (`demand.rs:75`), 384 on each of four hydro sites (`hydro.rs:153`, `164`, `191` and `346`);
 /// - 2243: `add_flow_cuts`, whose largest sites are the two rows of each of the 1116 cut keys
-///   (`helpers.rs:145` and `146`, 2232 blocks together);
+///   (`helpers.rs:155` and `156`, 2232 blocks together);
 /// - 748 on the rest: the duals and `all_flow_constraints` of the network crate 262
 ///   (`compute_cmo_from_cmb` 144, `all_flow_constraints` 108), `FlowCutInput::with_capacity` 164,
 ///   other network sites 118 (`detect_flow_violations` 90), the solver 96 (`HighsSolver` 25,
@@ -145,8 +151,8 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `branch.name.clone()`, `computation.rs:38`). The follow-up that moves those names out of the run
 /// (PD-4 of the E4 refinement report: `LineFlowResult` carries ids, resolved to names in the CLI
 /// conversions) lowers this ceiling by about that many blocks and reviews the next site, the two rows
-/// of each cut key in `add_flow_cuts` (`helpers.rs:145` and `146`, 2232 blocks together).
-const ALLOC_BLOCK_CEILING: u64 = 9_439;
+/// of each cut key in `add_flow_cuts` (`helpers.rs:155` and `156`, 2232 blocks together).
+const ALLOC_BLOCK_CEILING: u64 = 9_428;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

@@ -256,6 +256,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The status of a row is the one of the model `HiGHS` holds: `HighsSolver` hands a `>=` row over as `-expr <= -rhs`, so `Lower` and `Upper` appear swapped on it
   - `HighsSolver::solve` still ignores the basis it is given, and no production code calls `get_basis`, so no run changes: every result file and objective is bit-identical (golden comparison without recapture), and the allocation ceiling is the same
   - To migrate, handle the returned `Result` (`solver.get_basis(&mut basis)?`); an implementer of `SolverInterface` changes the return type and returns `Ok(())`, or the error when it has no basis to give
+- **BREAKING**: `compute_line_flows` and `detect_flow_violations` take their injection columns as `InjectionColumns` instead of `&ColumnOffsets`
+  - Before: both took `col_offsets: &ColumnOffsets`, the 17 column positions that `Indexing::compute_column_offsets` calculates by hand from the system sizes, and read four of them
+  - Now: both take `columns: InjectionColumns`, a new `Copy` struct of `labdessem_network` with the four starts they read: `thermal_generation`, `hydro_generation`, `renewable_generation` and `pumping`. Each is the first column of its family in the model that produced the solution, and the family runs by entity and then by period. The four fields are required and there is no `Default`. `labdessem-simulation` takes them from the `ColumnLayout` that the stage returns with its solution, so they are the columns of the model that was solved (the relaxed one when it was needed), and `labdessem-network` does not depend on `labdessem-model`
+  - No run changes: the flows are summed in the same order over the same columns (golden comparison without recapture), and the allocation ceiling of the network run falls by 11 heap blocks, from 9439 to 9428, the `Indexing` that the run built to find those columns
+  - To migrate, build the struct with the four starts, or from a `ColumnLayout` with `layout.range(family).start` for `VarFamily::ThermalGeneration`, `HydroGeneration`, `RenewableGeneration` and `Pumping`
 
 ## [0.13.0] - 2026-11-27
 

@@ -26,5 +26,5 @@ pub use topology::{
 };
 pub use types::{
     AddedFlowCutLineResult, ConstraintSense, FlowBuffers, FlowCutMapping, FlowViolation,
-    LineFlowResult, NetworkConstraint, NetworkTerm,
+    InjectionColumns, LineFlowResult, NetworkConstraint, NetworkTerm,
 };

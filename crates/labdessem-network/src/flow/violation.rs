@@ -1,10 +1,10 @@
 //! Flow violation detection.
 
-use labdessem_core::{ColumnOffsets, system::System};
+use labdessem_core::system::System;
 
 use crate::linalg::round_to_digits;
 use crate::topology::model::DcNetworkModel;
-use crate::types::{FlowBuffers, FlowViolation};
+use crate::types::{FlowBuffers, FlowViolation, InjectionColumns};
 
 use super::computation::compute_flow_values;
 
@@ -18,12 +18,12 @@ pub fn detect_flow_violations(
     system: &System,
     dc_network: &DcNetworkModel,
     primal_values: &[f64],
-    col_offsets: &ColumnOffsets,
+    columns: InjectionColumns,
     buffers: &mut FlowBuffers,
     out: &mut Vec<FlowViolation>,
 ) {
     out.clear();
-    compute_flow_values(system, dc_network, primal_values, col_offsets, buffers);
+    compute_flow_values(system, dc_network, primal_values, columns, buffers);
 
     let branch_count = system.branches.len();
     for period in 0..system.horizon.periods {
@@ -50,9 +50,8 @@ mod tests {
     use crate::flow::compute_line_flows;
     use crate::linalg::{dot, round_to_digits};
     use crate::topology::model::DcNetworkModel;
-    use crate::types::{FlowBuffers, LineFlowResult};
+    use crate::types::{FlowBuffers, InjectionColumns, LineFlowResult};
     use labdessem_core::{
-        ColumnOffsets,
         entities::{PumpingPlant, RenewablePlant},
         ids::{BusId, HydroPlantId, PumpingPlantId, RenewablePlantId, SubmarketId},
         system::System,
@@ -77,7 +76,7 @@ mod tests {
         system: &System,
         dc_network: &DcNetworkModel,
         primal_values: &[f64],
-        col_offsets: &ColumnOffsets,
+        columns: InjectionColumns,
     ) -> Vec<PeriodRow> {
         let horizon = system.horizon.periods;
         let bus_count = dc_network.non_slack_bus_ids.len();
@@ -89,8 +88,7 @@ mod tests {
             for _unit in &plant.units {
                 if let Some(&bus_pos) = bus_pos {
                     for (period, period_injections) in injections.iter_mut().enumerate() {
-                        let idx =
-                            col_offsets.thermal_generation + thermal_unit_idx * horizon + period;
+                        let idx = columns.thermal_generation + thermal_unit_idx * horizon + period;
                         period_injections[bus_pos] += primal_values[idx];
                     }
                 }
@@ -105,8 +103,7 @@ mod tests {
                 for _unit in &group.units {
                     if let Some(&bus_pos) = bus_pos {
                         for (period, period_injections) in injections.iter_mut().enumerate() {
-                            let idx =
-                                col_offsets.hydro_generation + hydro_unit_idx * horizon + period;
+                            let idx = columns.hydro_generation + hydro_unit_idx * horizon + period;
                             period_injections[bus_pos] += primal_values[idx];
                         }
                     }
@@ -120,7 +117,7 @@ mod tests {
                 continue;
             };
             for (period, period_injections) in injections.iter_mut().enumerate() {
-                let idx = col_offsets.renewable_generation + plant_idx * horizon + period;
+                let idx = columns.renewable_generation + plant_idx * horizon + period;
                 period_injections[bus_pos] += primal_values[idx];
             }
         }
@@ -131,7 +128,7 @@ mod tests {
                 continue;
             };
             for (period, period_injections) in injections.iter_mut().enumerate() {
-                let idx = col_offsets.pumping + plant_idx * horizon + period;
+                let idx = columns.pumping + plant_idx * horizon + period;
                 let pumping_hm3 = primal_values[idx];
                 let consumption_mw =
                     pumping_hm3 * plant.specific_consumption_mw_per_m3s / flow_conversion;
@@ -160,10 +157,9 @@ mod tests {
         system: &System,
         dc_network: &DcNetworkModel,
         primal_values: &[f64],
-        col_offsets: &ColumnOffsets,
+        columns: InjectionColumns,
     ) -> Vec<LineFlowResult> {
-        let injections =
-            reference_injections_by_period(system, dc_network, primal_values, col_offsets);
+        let injections = reference_injections_by_period(system, dc_network, primal_values, columns);
         let mut line_flows = Vec::with_capacity(system.horizon.periods * system.branches.len());
 
         for (period, period_injections) in injections.iter().enumerate() {
@@ -193,9 +189,9 @@ mod tests {
         system: &System,
         dc_network: &DcNetworkModel,
         primal_values: &[f64],
-        col_offsets: &ColumnOffsets,
+        columns: InjectionColumns,
     ) -> Vec<LineFlowResult> {
-        reference_line_flows(system, dc_network, primal_values, col_offsets)
+        reference_line_flows(system, dc_network, primal_values, columns)
             .into_iter()
             .filter(|line_flow| round_to_digits(line_flow.flow_mw, 4).abs() > line_flow.limit_mw)
             .collect()
@@ -204,7 +200,7 @@ mod tests {
     struct Case {
         system: System,
         dc_network: DcNetworkModel,
-        col_offsets: ColumnOffsets,
+        columns: InjectionColumns,
         primal: Vec<f64>,
     }
 
@@ -288,12 +284,11 @@ mod tests {
             .sum();
         let renewable_plants = system.renewable_plants.len();
         let pumping_plants = system.pumping_plants.len();
-        let col_offsets = ColumnOffsets {
+        let columns = InjectionColumns {
             thermal_generation: 0,
             hydro_generation: thermal_units * periods,
             renewable_generation: (thermal_units + hydro_units) * periods,
             pumping: (thermal_units + hydro_units + renewable_plants) * periods,
-            ..ColumnOffsets::default()
         };
         let total = (thermal_units + hydro_units + renewable_plants + pumping_plants) * periods;
         let mut primal = seeded_values(seed, total);
@@ -301,14 +296,10 @@ mod tests {
         // added before or after a large one rounds differently, so the order of the five sums on
         // one bus shows in the bits.
         for (start, end, scale) in [
-            (0, col_offsets.hydro_generation, 3.0),
-            (
-                col_offsets.hydro_generation,
-                col_offsets.renewable_generation,
-                2e16,
-            ),
-            (col_offsets.renewable_generation, col_offsets.pumping, 3.0),
-            (col_offsets.pumping, total, 2e16),
+            (0, columns.hydro_generation, 3.0),
+            (columns.hydro_generation, columns.renewable_generation, 2e16),
+            (columns.renewable_generation, columns.pumping, 3.0),
+            (columns.pumping, total, 2e16),
         ] {
             for value in &mut primal[start..end] {
                 *value *= scale;
@@ -317,7 +308,7 @@ mod tests {
 
         // Each limit is the mean |flow| of its branch over the periods, so some branches are
         // above it in one period and below it in another.
-        let flows = reference_line_flows(&system, &dc_network, &primal, &col_offsets);
+        let flows = reference_line_flows(&system, &dc_network, &primal, columns);
         for branch in &mut system.branches {
             let total_flow: f64 = flows
                 .iter()
@@ -330,7 +321,7 @@ mod tests {
         Case {
             system,
             dc_network,
-            col_offsets,
+            columns,
             primal,
         }
     }
@@ -360,12 +351,12 @@ mod tests {
         for Case {
             system,
             dc_network,
-            col_offsets,
+            columns,
             primal,
         } in cases()
         {
-            let expected_flows = reference_line_flows(&system, &dc_network, &primal, &col_offsets);
-            let flows = compute_line_flows(&system, &dc_network, &primal, &col_offsets);
+            let expected_flows = reference_line_flows(&system, &dc_network, &primal, columns);
+            let flows = compute_line_flows(&system, &dc_network, &primal, columns);
             assert_eq!(flows.len(), expected_flows.len());
             for (actual, expected) in flows.iter().zip(&expected_flows) {
                 assert_same_line_flow(actual, expected);
@@ -396,9 +387,8 @@ mod tests {
             }
             without_reference.buses.retain(|bus| !bus.angle_reference);
             let expected_flows =
-                reference_line_flows(&without_reference, &reference_last, &primal, &col_offsets);
-            let flows =
-                compute_line_flows(&without_reference, &reference_last, &primal, &col_offsets);
+                reference_line_flows(&without_reference, &reference_last, &primal, columns);
+            let flows = compute_line_flows(&without_reference, &reference_last, &primal, columns);
             assert!(
                 flows
                     .iter()
@@ -410,19 +400,19 @@ mod tests {
                 assert_same_line_flow(actual, expected);
             }
 
-            let expected = reference_violations(&system, &dc_network, &primal, &col_offsets);
+            let expected = reference_violations(&system, &dc_network, &primal, columns);
             let mut buffers = FlowBuffers::new(&system, &dc_network);
             let mut violations = Vec::new();
             detect_flow_violations(
                 &system,
                 &dc_network,
                 &primal,
-                &col_offsets,
+                columns,
                 &mut buffers,
                 &mut violations,
             );
             let expected_injections =
-                reference_injections_by_period(&system, &dc_network, &primal, &col_offsets);
+                reference_injections_by_period(&system, &dc_network, &primal, columns);
             let bus_count = dc_network.bus_count();
             assert_eq!(
                 buffers.injections.len(),
@@ -463,7 +453,7 @@ mod tests {
         for Case {
             system,
             dc_network,
-            col_offsets,
+            columns,
             primal,
         } in cases()
         {
@@ -473,7 +463,7 @@ mod tests {
                 &system,
                 &dc_network,
                 &primal,
-                &col_offsets,
+                columns,
                 &mut buffers,
                 &mut out,
             );
@@ -490,7 +480,7 @@ mod tests {
                 &system,
                 &dc_network,
                 &primal,
-                &col_offsets,
+                columns,
                 &mut buffers,
                 &mut out,
             );
@@ -515,7 +505,7 @@ mod tests {
                 &system,
                 &dc_network,
                 &other,
-                &col_offsets,
+                columns,
                 &mut buffers,
                 &mut out,
             );
@@ -525,7 +515,7 @@ mod tests {
                 &system,
                 &dc_network,
                 &other,
-                &col_offsets,
+                columns,
                 &mut fresh_buffers,
                 &mut fresh_out,
             );

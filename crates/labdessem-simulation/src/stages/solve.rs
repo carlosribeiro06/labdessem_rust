@@ -28,7 +28,7 @@ use crate::workflow::IterationStage;
 use super::common::model_dimensions;
 use super::helpers::{
     add_flow_cuts, add_operational_limit_slacks, collect_network_infeasibilities,
-    collect_operational_limit_infeasibilities, extend_cut_set,
+    collect_operational_limit_infeasibilities, extend_cut_set, injection_columns,
 };
 use super::sizing::Sizing;
 
@@ -606,7 +606,6 @@ fn solve_stage_in(
     io::stdout().flush().ok();
 
     let indexing = Indexing::from_system(system);
-    let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
 
     let build_model =
         |bounds: Option<&MaxSwallowingBounds>, relaxed: bool| -> Result<Model, SimulationError> {
@@ -757,7 +756,7 @@ fn solve_stage_in(
         system,
         dc_network,
         &summary.primal,
-        &col_offsets,
+        injection_columns(&columns),
         flow_buffers,
         &mut violations,
     );

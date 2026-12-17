@@ -17,8 +17,8 @@ use labdessem_model::{
     variables::{Variable, VariableDomain, Variables},
 };
 use labdessem_network::{
-    CmbRecord, DcNetworkModel, FlowCutKey, compute_cmb_per_bus, compute_cmo_from_cmb,
-    constant_load_shift,
+    CmbRecord, DcNetworkModel, FlowCutKey, InjectionColumns, compute_cmb_per_bus,
+    compute_cmo_from_cmb, constant_load_shift,
     constraints::{FlowCutInput, GeneratorEntry, PumpingEntry, build_flow_cut_terms},
     extract_flow_duals,
 };
@@ -33,6 +33,16 @@ use crate::results::{
 use crate::workflow::IterationStage;
 
 use super::common::NETWORK_FLOW_SLACK_PENALTY_PER_MW;
+
+/// The injection columns of the solution of the model that `columns` describes.
+pub(super) fn injection_columns(columns: &ColumnLayout) -> InjectionColumns {
+    InjectionColumns {
+        thermal_generation: columns.range(VarFamily::ThermalGeneration).start,
+        hydro_generation: columns.range(VarFamily::HydroGeneration).start,
+        renewable_generation: columns.range(VarFamily::RenewableGeneration).start,
+        pumping: columns.range(VarFamily::Pumping).start,
+    }
+}
 
 /// Adapt Model/System to the FlowCutInput of `period`, shared by every cut of that period.
 fn flow_cut_input(model: &Model, system: &System, period: usize) -> FlowCutInput<VarRef> {
@@ -572,7 +582,7 @@ mod tests {
     use super::{
         NETWORK_FLOW_SLACK_PENALTY_PER_MW, add_flow_cuts, add_network_flow_slack_variable,
         add_operational_limit_slacks, collect_operational_limit_infeasibilities,
-        compute_cmb_cmo_data, extend_cut_set, flow_cut_input, flow_cut_mapping,
+        compute_cmb_cmo_data, extend_cut_set, flow_cut_input, flow_cut_mapping, injection_columns,
         summarize_added_flow_cut_lines,
     };
     use crate::error::SimulationError;
@@ -1787,6 +1797,36 @@ mod tests {
                 VarFamily::Pumping,
             ])
         );
+    }
+
+    #[test]
+    fn injection_columns_are_the_family_starts_of_the_layout() {
+        let system = case_24_barras_with_renewable_and_pumping();
+        let model = Model::from_system(&system, SolveMode::LinearProgramming);
+        let layout = ColumnLayout::from_variables(&model.variables);
+
+        let columns = injection_columns(&layout);
+
+        assert_eq!(
+            columns.thermal_generation,
+            layout.range(VarFamily::ThermalGeneration).start
+        );
+        assert_eq!(
+            columns.hydro_generation,
+            layout.range(VarFamily::HydroGeneration).start
+        );
+        assert_eq!(
+            columns.renewable_generation,
+            layout.range(VarFamily::RenewableGeneration).start
+        );
+        assert_eq!(columns.pumping, layout.range(VarFamily::Pumping).start);
+        let starts = BTreeSet::from([
+            columns.thermal_generation,
+            columns.hydro_generation,
+            columns.renewable_generation,
+            columns.pumping,
+        ]);
+        assert_eq!(starts.len(), 4, "the four families start at four columns");
     }
 
     #[test]

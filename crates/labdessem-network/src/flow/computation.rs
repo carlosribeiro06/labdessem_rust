@@ -2,21 +2,21 @@
 
 use std::collections::HashMap;
 
-use labdessem_core::{ColumnOffsets, ids::BusId, system::System};
+use labdessem_core::{ids::BusId, system::System};
 
 use crate::linalg::dot;
 use crate::topology::model::DcNetworkModel;
-use crate::types::{FlowBuffers, LineFlowResult};
+use crate::types::{FlowBuffers, InjectionColumns, LineFlowResult};
 
 /// Compute line flows for all branches and periods.
 pub fn compute_line_flows(
     system: &System,
     dc_network: &DcNetworkModel,
     primal_values: &[f64],
-    col_offsets: &ColumnOffsets,
+    columns: InjectionColumns,
 ) -> Vec<LineFlowResult> {
     let mut buffers = FlowBuffers::new(system, dc_network);
-    compute_flow_values(system, dc_network, primal_values, col_offsets, &mut buffers);
+    compute_flow_values(system, dc_network, primal_values, columns, &mut buffers);
 
     let bus_names: HashMap<BusId, &str> = system
         .buses
@@ -52,7 +52,7 @@ pub(crate) fn compute_flow_values(
     system: &System,
     dc_network: &DcNetworkModel,
     primal_values: &[f64],
-    col_offsets: &ColumnOffsets,
+    columns: InjectionColumns,
     buffers: &mut FlowBuffers,
 ) {
     let horizon = system.horizon.periods;
@@ -74,7 +74,7 @@ pub(crate) fn compute_flow_values(
         for _unit in &plant.units {
             if let Some(&bus_pos) = bus_pos {
                 for period in 0..horizon {
-                    let idx = col_offsets.thermal_generation + thermal_unit_idx * horizon + period;
+                    let idx = columns.thermal_generation + thermal_unit_idx * horizon + period;
                     injections[period * bus_count + bus_pos] += primal_values[idx];
                 }
             }
@@ -90,7 +90,7 @@ pub(crate) fn compute_flow_values(
             for _unit in &group.units {
                 if let Some(&bus_pos) = bus_pos {
                     for period in 0..horizon {
-                        let idx = col_offsets.hydro_generation + hydro_unit_idx * horizon + period;
+                        let idx = columns.hydro_generation + hydro_unit_idx * horizon + period;
                         injections[period * bus_count + bus_pos] += primal_values[idx];
                     }
                 }
@@ -105,7 +105,7 @@ pub(crate) fn compute_flow_values(
             continue;
         };
         for period in 0..horizon {
-            let idx = col_offsets.renewable_generation + plant_idx * horizon + period;
+            let idx = columns.renewable_generation + plant_idx * horizon + period;
             injections[period * bus_count + bus_pos] += primal_values[idx];
         }
     }
@@ -117,7 +117,7 @@ pub(crate) fn compute_flow_values(
             continue;
         };
         for period in 0..horizon {
-            let idx = col_offsets.pumping + plant_idx * horizon + period;
+            let idx = columns.pumping + plant_idx * horizon + period;
             let pumping_hm3 = primal_values[idx];
             let consumption_mw =
                 pumping_hm3 * plant.specific_consumption_mw_per_m3s / flow_conversion;

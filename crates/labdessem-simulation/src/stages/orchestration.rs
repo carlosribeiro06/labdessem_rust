@@ -15,7 +15,9 @@ use crate::max_swallowing::MaxSwallowingState;
 use crate::results::IterativeSimulationResult;
 use crate::workflow::{ExecutionOption, IterationStage};
 
-use super::helpers::{compute_cmb_cmo_data, extend_cut_set, summarize_added_flow_cut_lines};
+use super::helpers::{
+    compute_cmb_cmo_data, extend_cut_set, injection_columns, summarize_added_flow_cut_lines,
+};
 use super::sizing::Sizing;
 use super::solve::{
     CommitmentFixes, StageSolution, run_lp_cut_loop, solve_stage, solve_stage_without_network,
@@ -153,6 +155,7 @@ fn run_iterative_simulation_strategy(
         let StageSolution {
             solution: cmo_solution,
             rows: cmo_rows,
+            columns: cmo_columns,
             constraints: cmo_constraints,
             ..
         } = solve_stage(
@@ -171,10 +174,12 @@ fn run_iterative_simulation_strategy(
             solver,
         )?;
 
-        let indexing = labdessem_model::indexing::Indexing::from_system(system);
-        let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
-        let final_line_flows =
-            compute_line_flows(system, &dc_network, &cmo_solution.primal, &col_offsets);
+        let final_line_flows = compute_line_flows(
+            system,
+            &dc_network,
+            &cmo_solution.primal,
+            injection_columns(&cmo_columns),
+        );
         let added_flow_cut_lines =
             summarize_added_flow_cut_lines(system, &accumulated_cuts, &final_line_flows);
 
@@ -253,6 +258,7 @@ fn run_iterative_simulation_strategy(
     let StageSolution {
         solution: cmo_solution,
         rows: cmo_rows,
+        columns: cmo_columns,
         constraints: cmo_constraints,
         ..
     } = solve_stage(
@@ -271,10 +277,12 @@ fn run_iterative_simulation_strategy(
         solver,
     )?;
 
-    let indexing = labdessem_model::indexing::Indexing::from_system(system);
-    let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
-    let final_line_flows =
-        compute_line_flows(system, &dc_network, &cmo_solution.primal, &col_offsets);
+    let final_line_flows = compute_line_flows(
+        system,
+        &dc_network,
+        &cmo_solution.primal,
+        injection_columns(&cmo_columns),
+    );
     let added_flow_cut_lines =
         summarize_added_flow_cut_lines(system, &accumulated_cuts, &final_line_flows);
 
@@ -343,6 +351,7 @@ fn run_single_milp_simulation(
         let StageSolution {
             solution: cmo_solution,
             rows: cmo_rows,
+            columns: cmo_columns,
             constraints: cmo_constraints,
             ..
         } = solve_stage(
@@ -361,10 +370,12 @@ fn run_single_milp_simulation(
             solver,
         )?;
 
-        let indexing = labdessem_model::indexing::Indexing::from_system(system);
-        let col_offsets = indexing.compute_column_offsets(system.horizon.periods);
-        let final_line_flows =
-            compute_line_flows(system, &dc_network, &cmo_solution.primal, &col_offsets);
+        let final_line_flows = compute_line_flows(
+            system,
+            &dc_network,
+            &cmo_solution.primal,
+            injection_columns(&cmo_columns),
+        );
         let added_flow_cut_lines =
             summarize_added_flow_cut_lines(system, &accumulated_cuts, &final_line_flows);
 

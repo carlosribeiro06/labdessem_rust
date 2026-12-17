@@ -9,12 +9,12 @@
 use std::hint::black_box;
 
 use labdessem_core::{
-    ColumnOffsets,
     system::System,
     test_support::synthetic::{SyntheticDims, synthetic_system},
 };
 use labdessem_network::{
-    DcNetworkModel, FlowBuffers, FlowViolation, constant_load_shift, detect_flow_violations,
+    DcNetworkModel, FlowBuffers, FlowViolation, InjectionColumns, constant_load_shift,
+    detect_flow_violations,
 };
 
 #[global_allocator]
@@ -28,7 +28,7 @@ struct Fixture {
     within_limits: System,
     over_limits: System,
     dc_network: DcNetworkModel,
-    col_offsets: ColumnOffsets,
+    columns: InjectionColumns,
     primal: Vec<f64>,
     buffers: FlowBuffers,
     out: Vec<FlowViolation>,
@@ -45,7 +45,7 @@ impl Fixture {
             system,
             &self.dc_network,
             &self.primal,
-            &self.col_offsets,
+            self.columns,
             &mut self.buffers,
             &mut self.out,
         );
@@ -82,15 +82,14 @@ fn fixture() -> Fixture {
         .sum();
     let renewable_plants = system.renewable_plants.len();
     let pumping_plants = system.pumping_plants.len();
-    let col_offsets = ColumnOffsets {
+    let columns = InjectionColumns {
         thermal_generation: 0,
         hydro_generation: thermal_units * periods,
         renewable_generation: (thermal_units + hydro_units) * periods,
         pumping: (thermal_units + hydro_units + renewable_plants) * periods,
-        ..ColumnOffsets::default()
     };
-    let columns = (thermal_units + hydro_units + renewable_plants + pumping_plants) * periods;
-    let primal = (0..columns)
+    let total = (thermal_units + hydro_units + renewable_plants + pumping_plants) * periods;
+    let primal = (0..total)
         .map(|column| 1.0 + (column * 37 % 101) as f64 * 0.5)
         .collect();
 
@@ -107,7 +106,7 @@ fn fixture() -> Fixture {
         buffers: FlowBuffers::new(&system, &dc_network),
         out: Vec::new(),
         dc_network,
-        col_offsets,
+        columns,
         primal,
     };
     fixture.detect(true);

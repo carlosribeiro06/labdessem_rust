@@ -39,6 +39,20 @@ impl FlowBuffers {
     }
 }
 
+/// First column of each injection family in the solution the flows are computed from.
+///
+/// Each field is the first column of its family in the model that produced the solution. A family
+/// is contiguous, by entity and then by period: entity `e` in period `p` of a horizon of `T`
+/// periods is at `start + e * T + p`. All four are required; there is no default, so a start left
+/// at zero cannot read another family without notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InjectionColumns {
+    pub thermal_generation: usize,
+    pub hydro_generation: usize,
+    pub renewable_generation: usize,
+    pub pumping: usize,
+}
+
 /// Represents a flow constraint violation on a branch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowViolation {
