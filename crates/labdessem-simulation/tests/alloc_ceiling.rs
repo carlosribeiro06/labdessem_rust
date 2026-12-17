@@ -16,7 +16,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// Ratchet: a change that alters the count updates this constant in the same commit, to the value
 /// the failing check prints (`lower ALLOC_BLOCK_CEILING to <n>` when the count drops, the count and
 /// the ceiling when it rises). A run that allocates one block more fails. The check is
-/// `cargo test -p labdessem-simulation --features slow-tests --test alloc_ceiling`.
+/// `cargo test -p labdessem-simulation --test alloc_ceiling`.
 ///
 /// The count is deterministic only with the pinned toolchain and `Cargo.lock` (ADR-008),
 /// `threads = 1`, and the test profile (`cargo test`, with `debug_assertions`): the ratchet is off

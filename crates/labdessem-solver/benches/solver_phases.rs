@@ -13,8 +13,8 @@
 //!   `RowBatch` reused across calls. These are rows of the base model, not network-flow cuts.
 //!
 //! The model with all the flow cuts, as the `LP-CALC-CMO` stage builds it, exists only inside the
-//! simulation; the full-run bench of the simulation crate and the `step=` lines of its heap profile
-//! measure it.
+//! simulation. The full-run bench of the simulation crate times it as part of a whole run; the
+//! `step=` lines of the simulation heap profile time it alone.
 //!
 //! No `solve` is benched: it would start the `HiGHS` thread pool, which the phases above do not need.
 //! The bench reports times and asserts none.
