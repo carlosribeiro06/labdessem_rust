@@ -55,14 +55,14 @@ fn write_operational_limits_rows<W: Write>(writer: &mut W, system: &System) -> i
             })
             .collect::<BTreeSet<_>>();
 
-        for period in original_periods {
-            let lower_bound = limit
-                .lower_bound
-                .map_or_default(|value| format!("{value:.6}"));
-            let upper_bound = limit
-                .upper_bound
-                .map_or_default(|value| format!("{value:.6}"));
+        let lower_bound = limit
+            .lower_bound
+            .map_or_default(|value| format!("{value:.6}"));
+        let upper_bound = limit
+            .upper_bound
+            .map_or_default(|value| format!("{value:.6}"));
 
+        for period in original_periods {
             writeln!(
                 writer,
                 "{};{};{};{};{};{};{}",

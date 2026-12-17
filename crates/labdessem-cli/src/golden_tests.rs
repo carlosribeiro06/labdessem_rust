@@ -564,7 +564,8 @@ fn csv_bundle(output_dir: &Path) -> CsvBundle {
             continue;
         }
         let bytes = fs::read(entry.path()).expect("read a RESULTADOS file");
-        bundle.insert(name.clone(), masked(&name, bytes));
+        let masked_bytes = masked(&name, bytes);
+        bundle.insert(name, masked_bytes);
     }
     bundle
 }

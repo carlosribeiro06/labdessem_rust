@@ -94,16 +94,14 @@ fn deviation_over(
     let mut sum_abs = 0.0_f64;
     let mut sum_sq = 0.0_f64;
     let mut max_abs = 0.0_f64;
-    let mut count = 0.0_f64;
     for &(v, q) in nodes {
         let signed = fitted(v, q) - ctx.pf.evaluate_capped(v, q, 0.0);
         let abs = signed.abs();
         sum_abs += abs;
         sum_sq += signed * signed;
         max_abs = max_abs.max(abs);
-        count += 1.0;
     }
-    let n = count.max(1.0);
+    let n = (nodes.len() as f64).max(1.0);
     (sum_abs / n, max_abs, (sum_sq / n).sqrt())
 }
 

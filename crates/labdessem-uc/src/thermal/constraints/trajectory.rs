@@ -35,7 +35,6 @@ pub fn build_trajectory_bounds_constraints(
             let (initial_shutdown_active, initial_shutdown_generation) =
                 compute_initial_shutdown_effect(unit, period);
 
-            // Lower bound
             let mut lower_terms = vec![
                 UcTerm::new(gen_var, 1.0),
                 UcTerm::new(on_var, -unit.min_generation_mw),
@@ -64,7 +63,6 @@ pub fn build_trajectory_bounds_constraints(
                 lower_rhs,
             ));
 
-            // Upper bound
             let mut upper_terms = vec![
                 UcTerm::new(gen_var, 1.0),
                 UcTerm::new(on_var, -unit.max_generation_mw),

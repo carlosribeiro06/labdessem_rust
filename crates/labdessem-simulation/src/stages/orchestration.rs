@@ -213,8 +213,7 @@ fn run_iterative_simulation_strategy(
     extend_cut_set(&mut accumulated_cuts, &milp_violations, &mut Vec::new());
 
     let mut fixed_iteration = 1usize;
-    let final_violations;
-    loop {
+    let final_violations = loop {
         let StageSolution {
             violations,
             used_slacks,
@@ -236,15 +235,13 @@ fn run_iterative_simulation_strategy(
         )?;
 
         if violations.is_empty() {
-            final_violations = violations;
-            break;
+            break violations;
         }
 
         let new_cuts = extend_cut_set(&mut accumulated_cuts, &violations, &mut Vec::new());
         if new_cuts == 0 {
             if used_slacks {
-                final_violations = violations;
-                break;
+                break violations;
             }
 
             return Err(SimulationError::IterativeProcess(
@@ -253,7 +250,7 @@ fn run_iterative_simulation_strategy(
         }
 
         fixed_iteration += 1;
-    }
+    };
 
     let all_cuts = all_flow_constraints(system);
     let StageSolution {

@@ -74,7 +74,6 @@ impl LpTemplate {
     ///
     /// Returns an error message if any dimensional invariant is violated.
     pub fn validate(&self) -> Result<(), String> {
-        // col_starts length
         if self.col_starts.len() != self.num_cols + 1 {
             return Err(format!(
                 "col_starts length {} != num_cols + 1 ({})",
@@ -83,7 +82,6 @@ impl LpTemplate {
             ));
         }
 
-        // col_starts terminal value
         let terminal = self.col_starts[self.num_cols] as usize;
         if terminal != self.num_nz {
             return Err(format!(
@@ -92,7 +90,6 @@ impl LpTemplate {
             ));
         }
 
-        // row_indices length
         if self.row_indices.len() != self.num_nz {
             return Err(format!(
                 "row_indices length {} != num_nz ({})",
@@ -101,7 +98,6 @@ impl LpTemplate {
             ));
         }
 
-        // values length
         if self.values.len() != self.num_nz {
             return Err(format!(
                 "values length {} != num_nz ({})",
@@ -110,7 +106,6 @@ impl LpTemplate {
             ));
         }
 
-        // col_lower length
         if self.col_lower.len() != self.num_cols {
             return Err(format!(
                 "col_lower length {} != num_cols ({})",
@@ -119,7 +114,6 @@ impl LpTemplate {
             ));
         }
 
-        // col_upper length
         if self.col_upper.len() != self.num_cols {
             return Err(format!(
                 "col_upper length {} != num_cols ({})",
@@ -128,7 +122,6 @@ impl LpTemplate {
             ));
         }
 
-        // objective length
         if self.objective.len() != self.num_cols {
             return Err(format!(
                 "objective length {} != num_cols ({})",
@@ -137,7 +130,6 @@ impl LpTemplate {
             ));
         }
 
-        // row_lower length
         if self.row_lower.len() != self.num_rows {
             return Err(format!(
                 "row_lower length {} != num_rows ({})",
@@ -146,7 +138,6 @@ impl LpTemplate {
             ));
         }
 
-        // row_upper length
         if self.row_upper.len() != self.num_rows {
             return Err(format!(
                 "row_upper length {} != num_rows ({})",
@@ -155,7 +146,6 @@ impl LpTemplate {
             ));
         }
 
-        // col_domains length
         if self.col_domains.len() != self.num_cols {
             return Err(format!(
                 "col_domains length {} != num_cols ({})",
@@ -164,7 +154,6 @@ impl LpTemplate {
             ));
         }
 
-        // Validate col_starts is monotonically non-decreasing
         for i in 0..self.num_cols {
             if self.col_starts[i] > self.col_starts[i + 1] {
                 return Err(format!(
@@ -177,7 +166,6 @@ impl LpTemplate {
             }
         }
 
-        // Validate row_indices are in range
         for (k, &row_idx) in self.row_indices.iter().enumerate() {
             if row_idx < 0 || row_idx as usize >= self.num_rows {
                 return Err(format!(
@@ -233,7 +221,6 @@ impl RowBatch {
     ///
     /// Returns an error message if any invariant is violated.
     pub fn validate(&self, num_cols: usize) -> Result<(), String> {
-        // row_starts length
         if self.row_starts.len() != self.num_rows + 1 {
             return Err(format!(
                 "row_starts length {} != num_rows + 1 ({})",
@@ -242,7 +229,6 @@ impl RowBatch {
             ));
         }
 
-        // row_starts terminal value
         let num_nz = self.num_nz();
         let terminal = self.row_starts[self.num_rows] as usize;
         if terminal != num_nz {
@@ -251,7 +237,6 @@ impl RowBatch {
             ));
         }
 
-        // col_indices length
         if self.col_indices.len() != num_nz {
             return Err(format!(
                 "col_indices length {} != num_nz ({num_nz})",
@@ -259,7 +244,6 @@ impl RowBatch {
             ));
         }
 
-        // row_lower length
         if self.row_lower.len() != self.num_rows {
             return Err(format!(
                 "row_lower length {} != num_rows ({})",
@@ -268,7 +252,6 @@ impl RowBatch {
             ));
         }
 
-        // row_upper length
         if self.row_upper.len() != self.num_rows {
             return Err(format!(
                 "row_upper length {} != num_rows ({})",
@@ -277,7 +260,6 @@ impl RowBatch {
             ));
         }
 
-        // Validate row_starts is monotonically non-decreasing
         for i in 0..self.num_rows {
             if self.row_starts[i] > self.row_starts[i + 1] {
                 return Err(format!(
@@ -290,7 +272,6 @@ impl RowBatch {
             }
         }
 
-        // Validate col_indices are in range
         for (k, &col_idx) in self.col_indices.iter().enumerate() {
             if col_idx < 0 || col_idx as usize >= num_cols {
                 return Err(format!(

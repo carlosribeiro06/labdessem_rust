@@ -27,10 +27,6 @@ impl<'a> SolutionAccessor<'a> {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Convenience accessors
-    // -------------------------------------------------------------------------
-
     /// Returns the optimal objective value.
     #[must_use]
     pub fn objective(&self) -> f64 {
@@ -48,10 +44,6 @@ impl<'a> SolutionAccessor<'a> {
     pub fn dual_slice(&self) -> &[f64] {
         &self.solution.dual
     }
-
-    // -------------------------------------------------------------------------
-    // Primal variable accessors
-    // -------------------------------------------------------------------------
 
     fn at(&self, family: VarFamily, local: usize) -> f64 {
         let range = self.columns.range(family);
@@ -177,10 +169,6 @@ impl<'a> SolutionAccessor<'a> {
         let idx = start + unit_idx * self.horizon + period;
         self.solution.primal.get(idx).copied().unwrap_or(0.0)
     }
-
-    // -------------------------------------------------------------------------
-    // Dual variable accessors
-    // -------------------------------------------------------------------------
 
     /// Demand balance dual (CMO) for submarket at given period, or `None` when `rows` has no such
     /// row or the dual vector does not reach it.

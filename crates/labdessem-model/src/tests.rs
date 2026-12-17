@@ -1667,8 +1667,6 @@ fn extend_with_max_swallowing_missing_bound_is_error() {
 
 #[test]
 fn extend_with_max_swallowing_sums_every_unit_of_the_plant() {
-    use crate::names::hydro_turbining_name;
-
     // Multi-group plant: 2 groups × 2 units = 4 units, one plant row
     let system = build_multi_group_system();
     let mut model = Model::from_system(&system, SolveMode::LinearProgramming);
@@ -1700,7 +1698,7 @@ fn extend_with_max_swallowing_sums_every_unit_of_the_plant() {
         ("CJ-2", "UG-4"),
     ]
     .iter()
-    .map(|(group, unit)| hydro_turbining_name("UHE-MULTI", group, unit, 0))
+    .map(|(group, unit)| names::hydro_turbining_name("UHE-MULTI", group, unit, 0))
     .collect();
     let actual: Vec<String> = row
         .terms
