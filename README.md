@@ -285,6 +285,24 @@ When network treatment is enabled, the run also writes:
 - `resultado_inviabilidade_rede.csv`
 - `resultado_cmobar.csv` (nodal marginal costs per bus)
 
+### Run markers
+
+Two JSON files in `RESULTADOS/` say whether the run finished:
+
+- `execucao_completa.json` is the last file a run writes, after every result file. It holds `versao_formato` (`1`), `status` (`completa`) and `arquivos`: the `nome` and the size in `bytes` of each result file of the run.
+- `execucao.partial` is written before the case is read and deleted when the run finishes. It holds `versao_formato` (`1`), `status` (`em_andamento` or `falhou`) and `cadeia_erro`, the chain of errors of a failed run, from the outer error to the root cause.
+
+To tell whether a run finished:
+
+- With `execucao_completa.json` present the run finished and wrote every file listed in `arquivos`, even if `execucao.partial` is there too (the process was stopped between the two last steps).
+- With only `execucao.partial` present the run did not finish. `em_andamento` also covers a killed process or a power loss, so it does not mean the run is still going.
+- A file in `RESULTADOS/` that is not in `arquivos` is not from this run.
+- Read `versao_formato` first. With a value other than `1`, do not read the other fields; the two rules above still hold. Ignore fields you do not know.
+
+Before it reads the case, `labdessem run` deletes the 14 result files above, `execucao_completa.json` and the `.tmp` scratch file of each of those names, so a failed run does not leave the files of the previous run next to its marker. Every other file in `RESULTADOS/` (notes, backups, subdirectories) stays.
+
+On Windows the directory is not synced before `execucao_completa.json` is written, so after a power loss the marker can be present while the rename of a CSV file is not. On other systems the directory is synced first.
+
 ## Build and Run
 
 ### Get the source

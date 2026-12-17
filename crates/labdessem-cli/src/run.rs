@@ -10,8 +10,8 @@ use labdessem_core::system::System;
 use labdessem_io::{
     StudyConfig,
     output::{
-        prepare_output_dir, record_failure, remove_partial_marker, write_all_results,
-        write_fpha_computed,
+        OutputPlan, prepare_output_dir, record_failure, remove_partial_marker, write_all_results,
+        write_complete_marker, write_fpha_computed,
     },
     read_study_config, read_study_from_path,
 };
@@ -137,6 +137,7 @@ fn execute(
         network_enabled,
         result.max_swallowing.as_ref().map(|outcome| &outcome.used),
     )?;
+    write_complete_marker(output_dir, &OutputPlan::from_config(config))?;
 
     if let Err(error) = remove_partial_marker(output_dir) {
         eprintln!("Warning: {error}");

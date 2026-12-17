@@ -685,12 +685,10 @@ fn golden_models_convert_without_error(id: &str, outcome: &RunOutcome) {
     }
 }
 
-/// The names in `RESULTADOS`, without the run markers, must be the files `OutputPlan` lists for the
-/// `study_config.json` of the derived case. Runs inside each `Expect::Run` golden test.
-fn result_names_match_the_catalog(id: &str, case_path: &Path, output_dir: &Path) {
-    let config = read_study_config(case_path.join("study_config.json"))
-        .unwrap_or_else(|error| panic!("catalog: {id}: {error}"));
-    let expected: BTreeSet<String> = OutputPlan::from_config(&config)
+/// The names in `RESULTADOS`, without the run markers, must be the files `plan` lists. Runs inside
+/// each `Expect::Run` golden test.
+fn result_names_match_the_catalog(id: &str, plan: &OutputPlan, output_dir: &Path) {
+    let expected: BTreeSet<String> = plan
         .expected()
         .iter()
         .map(|file| file.file_name().to_owned())
@@ -712,6 +710,37 @@ fn result_names_match_the_catalog(id: &str, case_path: &Path, output_dir: &Path)
     );
 }
 
+/// A finished run leaves no `execucao.partial`, and `execucao_completa.json` is the text the
+/// version 1 format gives for the files of `plan` and their sizes. Runs inside each `Expect::Run`
+/// golden test.
+fn run_markers_match_the_plan(id: &str, plan: &OutputPlan, output_dir: &Path) {
+    assert!(
+        !output_dir.join(RUN_PARTIAL_MARKER).exists(),
+        "markers: {id}: a finished run left {RUN_PARTIAL_MARKER}"
+    );
+    let entries: Vec<String> = plan
+        .expected()
+        .iter()
+        .map(|file| {
+            let name = file.file_name();
+            let bytes = fs::metadata(output_dir.join(name))
+                .unwrap_or_else(|error| panic!("markers: {id}: {name}: {error}"))
+                .len();
+            format!("    {{\n      \"nome\": \"{name}\",\n      \"bytes\": {bytes}\n    }}")
+        })
+        .collect();
+    let expected = format!(
+        "{{\n  \"versao_formato\": 1,\n  \"status\": \"completa\",\n  \"arquivos\": [\n{}\n  ]\n}}\n",
+        entries.join(",\n")
+    );
+    let found = fs::read_to_string(output_dir.join(RUN_COMPLETE_MARKER))
+        .unwrap_or_else(|error| panic!("markers: {id}: {RUN_COMPLETE_MARKER}: {error}"));
+    assert!(
+        found == expected,
+        "markers: {id}: {RUN_COMPLETE_MARKER} differs\nexpected:\n{expected}\nfound:\n{found}"
+    );
+}
+
 fn capture(spec: &VariantSpec) -> GoldenCapture {
     let case = DerivedCase::from_example("24Barras").expect("derived case from examples/24Barras");
     (spec.edits)(&case).unwrap_or_else(|error| panic!("edits: {}: {error}", spec.id));
@@ -721,7 +750,11 @@ fn capture(spec: &VariantSpec) -> GoldenCapture {
                 panic!("coverage: {}: {reason}", spec.id);
             }
             golden_models_convert_without_error(spec.id, &outcome);
-            result_names_match_the_catalog(spec.id, case.path(), &outcome.output_dir);
+            let config = read_study_config(case.path().join("study_config.json"))
+                .unwrap_or_else(|error| panic!("catalog: {}: {error}", spec.id));
+            let plan = OutputPlan::from_config(&config);
+            result_names_match_the_catalog(spec.id, &plan, &outcome.output_dir);
+            run_markers_match_the_plan(spec.id, &plan, &outcome.output_dir);
             GoldenCapture {
                 record: record_of(&outcome),
                 csv: csv_bundle(&outcome.output_dir),
