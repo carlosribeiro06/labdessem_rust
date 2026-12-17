@@ -4,6 +4,7 @@
 
 pub mod derived_case;
 pub mod golden;
+pub mod scale;
 pub mod synthetic;
 
 use crate::entities::{
