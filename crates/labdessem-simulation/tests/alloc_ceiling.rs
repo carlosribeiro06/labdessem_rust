@@ -11,11 +11,17 @@ use labdessem_simulation::{ExecutionOption, run_simulation_with_max_swallowing};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-/// Heap blocks the whole run allocates, exactly, with no slack: 9450, measured by ticket-061
-/// (9448 by ticket-060, 9457 by ticket-059, 9546 by ticket-059a, 11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by
+/// Heap blocks the whole run allocates, exactly, with no slack: 9439 (9450 measured by ticket-061,
+/// 9448 by ticket-060, 9457 by ticket-059, 9546 by ticket-059a, 11553 by ticket-058, 10740 by ticket-053, 13731 by ticket-052, 13720 by
 /// ticket-051d, 28993 by ticket-051c, 29023 by ticket-051b, 86956 by ticket-049a, 97906 by
 /// ticket-047, 103166 by ticket-045, 103177 by ticket-043, 166735 by ticket-041, 166753 by
 /// ticket-038).
+/// `CommitmentFixes::from_solution` reads the commitment columns from the `ColumnLayout` that the
+/// MILP stage returns with its solution, a fixed array of 17 positions that adds no heap block,
+/// instead of building an `Indexing` and its column offsets from the system. The run goes from 9450
+/// to 9439 blocks, the 11-block drop: the 11 blocks the dhat profile attributed to that `Indexing`,
+/// built once per MILP solution. The site list below was read before this change and was not read
+/// again.
 /// Ticket-061 adds the 15th term to the estimate line logged at the start of the run: its `String`
 /// is the 2-block rise.
 /// Ticket-060 copies the solution of each LP solve of the cut loop into one `LpSolution` reserved
@@ -140,7 +146,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// (PD-4 of the E4 refinement report: `LineFlowResult` carries ids, resolved to names in the CLI
 /// conversions) lowers this ceiling by about that many blocks and reviews the next site, the two rows
 /// of each cut key in `add_flow_cuts` (`helpers.rs:145` and `146`, 2232 blocks together).
-const ALLOC_BLOCK_CEILING: u64 = 9_450;
+const ALLOC_BLOCK_CEILING: u64 = 9_439;
 
 const SEED: u64 = 19;
 const DIMS: SyntheticDims = SyntheticDims {

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use labdessem_core::system::System;
 use labdessem_core::test_support::synthetic::synthetic_system;
 use labdessem_core::test_support::two_bus_congested_system;
-use labdessem_model::SolveMode;
+use labdessem_model::{ColumnLayout, Model, SolveMode};
 use labdessem_network::{DcNetworkModel, FlowBuffers, FlowCutKey, all_flow_constraints};
 use labdessem_solver::{HighsProfile, HighsSolver, LpSolution, SolverInterface};
 
@@ -31,7 +31,10 @@ fn solve_cmo(
     solver: &mut HighsSolver,
     milp: &LpSolution,
 ) -> LpSolution {
-    let fixes = CommitmentFixes::from_solution(system, milp)
+    let milp_columns = ColumnLayout::from_variables(
+        &Model::from_system(system, SolveMode::MixedIntegerLinearProgramming).variables,
+    );
+    let fixes = CommitmentFixes::from_solution(&milp_columns, milp)
         .expect("the MILP solution has every commitment column");
     solve_stage(
         system,

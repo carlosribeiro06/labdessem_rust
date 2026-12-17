@@ -34,13 +34,14 @@ use super::sizing::Sizing;
 
 /// What `solve_stage` and `solve_stage_without_network` return: the solution of the model they
 /// solved, the flow violations found on it (none without the network), whether the relaxed (slack)
-/// model was needed, and the row layout and the constraints of the model that produced `solution`
-/// (the relaxed one when `used_slacks`).
+/// model was needed, and the row and column layouts and the constraints of the model that produced
+/// `solution` (the relaxed one when `used_slacks`, whose layout counts the slack columns).
 pub(crate) struct StageSolution {
     pub(crate) solution: LpSolution,
     pub(crate) violations: Vec<FlowViolation>,
     pub(crate) used_slacks: bool,
     pub(crate) rows: RowLayout,
+    pub(crate) columns: ColumnLayout,
     pub(crate) constraints: ConstraintSet,
 }
 
@@ -51,6 +52,7 @@ struct SolvedStage {
     violations: Vec<FlowViolation>,
     used_slacks: bool,
     rows: RowLayout,
+    columns: ColumnLayout,
     model: Model,
 }
 
@@ -61,6 +63,7 @@ impl From<SolvedStage> for StageSolution {
             violations: stage.violations,
             used_slacks: stage.used_slacks,
             rows: stage.rows,
+            columns: stage.columns,
             constraints: stage.model.constraints,
         }
     }
@@ -90,50 +93,42 @@ pub(crate) struct CommitmentFixes {
 
 impl CommitmentFixes {
     /// Rounds the commitment columns of `source` at one half: `>= 0.5` fixes 1, anything else 0.
+    /// `columns` is the layout of the model that produced `source`.
     ///
     /// # Errors
     ///
     /// `SimulationError::IterativeProcess` naming the family and the column when `source.primal`
     /// ends before a commitment column.
     pub(crate) fn from_solution(
-        system: &System,
+        columns: &ColumnLayout,
         source: &LpSolution,
     ) -> Result<Self, SimulationError> {
-        let offsets = Indexing::from_system(system).compute_column_offsets(system.horizon.periods);
         let families = [
-            (
-                VarFamily::ThermalCommitment,
-                offsets.thermal_commitment..offsets.thermal_startup,
-            ),
-            (
-                VarFamily::ThermalStartup,
-                offsets.thermal_startup..offsets.thermal_shutdown,
-            ),
-            (
-                VarFamily::ThermalShutdown,
-                offsets.thermal_shutdown..offsets.hydro_commitment,
-            ),
-            (
-                VarFamily::HydroCommitment,
-                offsets.hydro_commitment..offsets.total,
-            ),
+            VarFamily::ThermalCommitment,
+            VarFamily::ThermalStartup,
+            VarFamily::ThermalShutdown,
+            VarFamily::HydroCommitment,
         ];
-        let count = offsets.total - offsets.thermal_commitment;
-        let mut columns = Vec::with_capacity(count);
+        let count = columns.range(VarFamily::HydroCommitment).end
+            - columns.range(VarFamily::ThermalCommitment).start;
+        let mut fixed_columns = Vec::with_capacity(count);
         let mut values = Vec::with_capacity(count);
-        for (family, range) in families {
-            for column in range {
+        for family in families {
+            for column in columns.range(family) {
                 let Some(value) = source.primal.get(column) else {
                     return Err(SimulationError::IterativeProcess(format!(
                         "the MILP solution has {} columns and none for {family:?} column {column}",
                         source.primal.len()
                     )));
                 };
-                columns.push(column);
+                fixed_columns.push(column);
                 values.push(if *value >= 0.5 { 1.0 } else { 0.0 });
             }
         }
-        Ok(Self { columns, values })
+        Ok(Self {
+            columns: fixed_columns,
+            values,
+        })
     }
 
     /// Fixes the commitment columns of the model `solver` has loaded. The one writer of the
@@ -479,6 +474,7 @@ pub(crate) fn run_lp_cut_loop(
             used_slacks,
             rows,
             model,
+            ..
         } = solve_stage_in(
             system,
             dc_network,
@@ -664,9 +660,10 @@ fn solve_stage_in(
         }
         None => solve_model_direct(solver, &model, fixes, &mut times, &mut summary),
     };
-    let (rows, model) = match first_solve {
+    let (rows, columns, model) = match first_solve {
         Ok(()) => (
             RowLayout::from_constraints(&model.constraints, horizon)?,
+            ColumnLayout::from_variables(&model.variables),
             model,
         ),
         Err(SolverError::Infeasible | SolverError::Unbounded)
@@ -727,6 +724,7 @@ fn solve_stage_in(
             ));
             (
                 RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
+                ColumnLayout::from_variables(&relaxed_model.variables),
                 relaxed_model,
             )
         }
@@ -796,6 +794,7 @@ fn solve_stage_in(
         violations,
         used_slacks,
         rows,
+        columns,
         model,
     })
 }
@@ -842,9 +841,10 @@ pub(crate) fn solve_stage_without_network(
     let mut used_slacks = false;
     let mut summary = LpSolution::default();
     let first_solve = solve_model_direct(solver, &model, fixes, &mut times, &mut summary);
-    let (rows, constraints) = match first_solve {
+    let (rows, columns, constraints) = match first_solve {
         Ok(()) => (
             RowLayout::from_constraints(&model.constraints, horizon)?,
+            ColumnLayout::from_variables(&model.variables),
             model.constraints,
         ),
         Err(SolverError::Infeasible | SolverError::Unbounded)
@@ -897,6 +897,7 @@ pub(crate) fn solve_stage_without_network(
             ));
             (
                 RowLayout::from_constraints(&relaxed_model.constraints, horizon)?,
+                ColumnLayout::from_variables(&relaxed_model.variables),
                 relaxed_model.constraints,
             )
         }
@@ -959,6 +960,7 @@ pub(crate) fn solve_stage_without_network(
         violations: Vec::new(),
         used_slacks,
         rows,
+        columns,
         constraints,
     })
 }
@@ -1074,10 +1076,13 @@ mod tests {
         system.submarkets[0].demand_mw = vec![100.0, 10.0];
         let (_, solution) =
             diagnose_row_over(&system, VarRef::new(VarFamily::HydroTurbining, 0), 0.0);
-        let col_offsets =
-            Indexing::from_system(&system).compute_column_offsets(system.horizon.periods);
-        let first = solution.primal[col_offsets.hydro_turbining];
-        let second = solution.primal[col_offsets.hydro_turbining + 1];
+        let turbining = ColumnLayout::from_variables(
+            &Model::from_system(&system, SolveMode::LinearProgramming).variables,
+        )
+        .range(VarFamily::HydroTurbining)
+        .start;
+        let first = solution.primal[turbining];
+        let second = solution.primal[turbining + 1];
         assert!(
             (first - second).abs() > 1e-3,
             "the periods must turbine different volumes: {first} and {second}"
@@ -1480,6 +1485,11 @@ mod tests {
                 .any(|term| term.var.family == VarFamily::OperationalLimitSlack),
             "the constraints are those of the relaxed model that produced the solution"
         );
+        assert_eq!(
+            stage.columns.num_cols(),
+            stage.solution.primal.len(),
+            "the column layout is that of the relaxed model, which counts the slack columns"
+        );
     }
 
     #[test]
@@ -1724,11 +1734,11 @@ mod tests {
             })
             .collect();
         system.validate().expect("run-of-river fixture is valid");
-        let col_offsets =
-            Indexing::from_system(&system).compute_column_offsets(system.horizon.periods);
         let mut solver = HighsSolver::new().expect("HiGHS instance");
 
-        let StageSolution { solution, .. } = solve_stage_without_network(
+        let StageSolution {
+            solution, columns, ..
+        } = solve_stage_without_network(
             &system,
             SolveMode::LinearProgramming,
             None,
@@ -1741,7 +1751,7 @@ mod tests {
         )
         .expect("the run-of-river stage is feasible");
 
-        let future_cost = solution.primal[col_offsets.future_cost];
+        let future_cost = solution.primal[columns.range(VarFamily::FutureCost).start];
         assert!(
             (future_cost - 155.0).abs() <= 1e-6,
             "future cost {future_cost}, expected 155 from cut B at V_T = 150 hm³"
@@ -1766,10 +1776,10 @@ mod tests {
         }
     }
 
-    fn column_count(system: &System) -> usize {
-        Indexing::from_system(system)
-            .compute_column_offsets(system.horizon.periods)
-            .total
+    fn milp_layout(system: &System) -> ColumnLayout {
+        ColumnLayout::from_variables(
+            &Model::from_system(system, SolveMode::MixedIntegerLinearProgramming).variables,
+        )
     }
 
     /// Columns of the four commitment families of `model` in the order `from_solution` lists
@@ -1816,9 +1826,10 @@ mod tests {
             !relaxed.variables.operational_limit_slack.is_empty(),
             "the relaxed model has no limit slack"
         );
-        let source = solution_with_primal(vec![0.0; column_count(&system)]);
+        let layout = ColumnLayout::from_variables(&fixed.variables);
+        let source = solution_with_primal(vec![0.0; layout.num_cols()]);
 
-        let fixes = CommitmentFixes::from_solution(&system, &source)
+        let fixes = CommitmentFixes::from_solution(&layout, &source)
             .expect("the primal has every column of the layout");
 
         assert_eq!(fixes.columns, commitment_columns(&fixed));
@@ -1827,19 +1838,19 @@ mod tests {
 
     #[test]
     fn commitment_fixes_round_at_one_half() {
-        let system = uc_system();
+        let layout = milp_layout(&uc_system());
         let columns = CommitmentFixes::from_solution(
-            &system,
-            &solution_with_primal(vec![0.0; column_count(&system)]),
+            &layout,
+            &solution_with_primal(vec![0.0; layout.num_cols()]),
         )
         .expect("the primal has every column of the layout")
         .columns;
-        let mut primal = vec![0.0; column_count(&system)];
+        let mut primal = vec![0.0; layout.num_cols()];
         for (position, &column) in columns.iter().enumerate() {
             primal[column] = if position % 2 == 0 { 0.5 } else { 0.4999 };
         }
 
-        let fixes = CommitmentFixes::from_solution(&system, &solution_with_primal(primal))
+        let fixes = CommitmentFixes::from_solution(&layout, &solution_with_primal(primal))
             .expect("the primal has every column of the layout");
 
         let expected: Vec<f64> = (0..columns.len())
@@ -1850,13 +1861,11 @@ mod tests {
 
     #[test]
     fn a_primal_that_ends_before_a_commitment_column_is_an_error_naming_the_family() {
-        let system = uc_system();
-        let first_column = Indexing::from_system(&system)
-            .compute_column_offsets(system.horizon.periods)
-            .thermal_commitment;
+        let layout = milp_layout(&uc_system());
+        let first_column = layout.range(VarFamily::ThermalCommitment).start;
 
         let error =
-            CommitmentFixes::from_solution(&system, &solution_with_primal(vec![0.0; first_column]))
+            CommitmentFixes::from_solution(&layout, &solution_with_primal(vec![0.0; first_column]))
                 .expect_err("the primal ends before the first commitment column");
 
         assert!(
@@ -1882,7 +1891,7 @@ mod tests {
             &mut milp,
         )
         .expect("the MILP is feasible");
-        let fixes = CommitmentFixes::from_solution(&system, &milp)
+        let fixes = CommitmentFixes::from_solution(&milp_layout(&system), &milp)
             .expect("the MILP solution has every column of the layout");
         assert!(
             fixes.values.contains(&1.0),

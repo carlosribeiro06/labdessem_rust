@@ -129,6 +129,7 @@ fn run_iterative_simulation_strategy(
         solution: milp_summary,
         violations: milp_violations,
         used_slacks: milp_used_slacks,
+        columns: milp_columns,
         ..
     } = solve_stage(
         system,
@@ -145,7 +146,7 @@ fn run_iterative_simulation_strategy(
         &mut flow_buffers,
         solver,
     )?;
-    let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
+    let fixes = CommitmentFixes::from_solution(&milp_columns, &milp_summary)?;
 
     if milp_violations.is_empty() || milp_used_slacks {
         let all_cuts = all_flow_constraints(system);
@@ -320,6 +321,7 @@ fn run_single_milp_simulation(
         let StageSolution {
             solution: milp_summary,
             violations: final_violations,
+            columns: milp_columns,
             ..
         } = solve_stage(
             system,
@@ -336,7 +338,7 @@ fn run_single_milp_simulation(
             &mut flow_buffers,
             solver,
         )?;
-        let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
+        let fixes = CommitmentFixes::from_solution(&milp_columns, &milp_summary)?;
 
         let StageSolution {
             solution: cmo_solution,
@@ -394,6 +396,7 @@ fn run_single_milp_simulation(
 
     let StageSolution {
         solution: milp_summary,
+        columns: milp_columns,
         ..
     } = solve_stage_without_network(
         system,
@@ -406,7 +409,7 @@ fn run_single_milp_simulation(
         &mut operational_limit_infeasibilities,
         solver,
     )?;
-    let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
+    let fixes = CommitmentFixes::from_solution(&milp_columns, &milp_summary)?;
 
     let StageSolution {
         solution: cmo_solution,
@@ -474,6 +477,7 @@ fn run_simulation_without_network(
 
     let StageSolution {
         solution: milp_summary,
+        columns: milp_columns,
         ..
     } = solve_stage_without_network(
         system,
@@ -486,7 +490,7 @@ fn run_simulation_without_network(
         &mut operational_limit_infeasibilities,
         solver,
     )?;
-    let fixes = CommitmentFixes::from_solution(system, &milp_summary)?;
+    let fixes = CommitmentFixes::from_solution(&milp_columns, &milp_summary)?;
 
     let StageSolution {
         solution: cmo_solution,
