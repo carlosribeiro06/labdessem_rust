@@ -1,13 +1,20 @@
 //! Heap profile of one case under dhat (ADR-006, R9).
 //!
-//! A measurement binary, not a gate: it runs one case per process and prints the heap peak and the
-//! allocation counts. It does nothing without the `slow-tests` feature, so `cargo test --workspace`
-//! does not run it. Arguments it does not know, such as the filters `cargo test` forwards, are ignored.
+//! A measurement binary, not a gate: it runs one case per process and prints the heap peak, the
+//! allocation counts and the `Sizing` estimate of the run. The cases are `24barras`, `synthetic` (the
+//! E0 report case), `synthetic-small` (the case of `alloc_ceiling`) and the two cases that validate the
+//! estimate outside its calibration, `synthetic-large` and `synthetic-low-injection`. It does nothing
+//! without the `slow-tests` feature, so `cargo test --workspace` does not run it. Arguments it does not
+//! know, such as the filters `cargo test` forwards, are ignored.
 //!
 //! ```bash
 //! cargo test --profile profiling -p labdessem-simulation --features slow-tests --test heap_profile -- synthetic
 //! /usr/bin/time -v cargo test --profile profiling -p labdessem-simulation --features slow-tests --test heap_profile -- synthetic --no-dhat
 //! ```
+//!
+//! With dhat on, `heap_at_start_bytes` is the heap in use once the `System` is loaded or generated
+//! and before the run. The estimate lines are printed in every mode, after the heap stats are read,
+//! so building the `Sizing` does not move the peak.
 //!
 //! With `--no-dhat` the `dhat::Alloc` stays installed but no `Profiler` runs: allocations go straight
 //! to the system allocator, with one check per call. The RSS that `/usr/bin/time -v` reports then
@@ -26,9 +33,7 @@ use std::time::Instant;
 use labdessem_core::system::System;
 use labdessem_core::test_support::synthetic::{SyntheticDims, synthetic_system};
 use labdessem_io::{read_study_config, read_study_from_path};
-use labdessem_simulation::{
-    ExecutionOption, IterativeSimulationResult, run_simulation_with_max_swallowing,
-};
+use labdessem_simulation::{ExecutionOption, Sizing, run_simulation_with_max_swallowing};
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -47,41 +52,94 @@ const E0_REPORT_DIMS: SyntheticDims = SyntheticDims {
     line_capacity_factor: 4.0,
 };
 
-fn run_case(case: &str) -> IterativeSimulationResult {
-    let threads = NonZeroU32::new(1);
-    let failed = format!("heap_profile: {case} failed");
-    if case == "24barras" {
-        let config = read_study_config(format!("{CASE_24BARRAS}/study_config.json")).expect(&failed);
-        let system = read_study_from_path(CASE_24BARRAS).expect(&failed);
-        run_simulation_with_max_swallowing(
-            &system,
-            config.rede != 0,
-            ExecutionOption::from_config_value(config.opcao_execucao).expect(&failed),
-            config.max_swallowing != 0,
-            threads,
-        )
-    } else {
-        let dims = &E0_REPORT_DIMS;
-        println!(
-            "heap_profile case=synthetic seed={E0_REPORT_SEED} dims=buses:{},branches:{},thermals:{},hydros:{},submarkets:{},periods:{},factor:{:?}",
-            dims.buses,
-            dims.branches,
-            dims.thermals,
-            dims.hydros,
-            dims.submarkets,
-            dims.periods,
-            dims.line_capacity_factor
-        );
-        let system: System = synthetic_system(E0_REPORT_SEED, dims);
-        run_simulation_with_max_swallowing(
-            &system,
-            true,
-            ExecutionOption::Iterative,
-            false,
-            threads,
-        )
+/// Small synthetic case of `alloc_ceiling`.
+const ALLOC_CEILING_SEED: u64 = 19;
+const ALLOC_CEILING_DIMS: SyntheticDims = SyntheticDims {
+    buses: 30,
+    branches: 45,
+    thermals: 10,
+    hydros: 4,
+    submarkets: 2,
+    periods: 24,
+    line_capacity_factor: 2.0,
+};
+
+/// Large synthetic case: more of everything than the E0 report case, over two days.
+const LARGE_DIMS: SyntheticDims = SyntheticDims {
+    buses: 250,
+    branches: 400,
+    thermals: 120,
+    hydros: 40,
+    submarkets: 4,
+    periods: 48,
+    line_capacity_factor: 4.0,
+};
+
+/// Synthetic case with few injections per bus: many buses and branches, few units.
+const LOW_INJECTION_DIMS: SyntheticDims = SyntheticDims {
+    buses: 200,
+    branches: 400,
+    thermals: 15,
+    hydros: 5,
+    submarkets: 4,
+    periods: 24,
+    line_capacity_factor: 4.0,
+};
+
+const CASES: [&str; 5] = [
+    "24barras",
+    "synthetic",
+    "synthetic-small",
+    "synthetic-large",
+    "synthetic-low-injection",
+];
+
+struct Case {
+    system: System,
+    network_enabled: bool,
+    execution_option: ExecutionOption,
+    max_swallowing_enabled: bool,
+}
+
+fn synthetic_case(name: &str, seed: u64, dims: &SyntheticDims) -> Case {
+    println!(
+        "heap_profile case={name} seed={seed} dims=buses:{},branches:{},thermals:{},hydros:{},submarkets:{},periods:{},factor:{:?}",
+        dims.buses,
+        dims.branches,
+        dims.thermals,
+        dims.hydros,
+        dims.submarkets,
+        dims.periods,
+        dims.line_capacity_factor
+    );
+    Case {
+        system: synthetic_system(seed, dims),
+        network_enabled: true,
+        execution_option: ExecutionOption::Iterative,
+        max_swallowing_enabled: false,
     }
-    .expect(&failed)
+}
+
+fn load_case(case: &str) -> Case {
+    let failed = format!("heap_profile: {case} failed");
+    match case {
+        "24barras" => {
+            println!("heap_profile case=24barras");
+            let config =
+                read_study_config(format!("{CASE_24BARRAS}/study_config.json")).expect(&failed);
+            Case {
+                system: read_study_from_path(CASE_24BARRAS).expect(&failed),
+                network_enabled: config.rede != 0,
+                execution_option: ExecutionOption::from_config_value(config.opcao_execucao)
+                    .expect(&failed),
+                max_swallowing_enabled: config.max_swallowing != 0,
+            }
+        }
+        "synthetic-small" => synthetic_case(case, ALLOC_CEILING_SEED, &ALLOC_CEILING_DIMS),
+        "synthetic-large" => synthetic_case(case, E0_REPORT_SEED, &LARGE_DIMS),
+        "synthetic-low-injection" => synthetic_case(case, E0_REPORT_SEED, &LOW_INJECTION_DIMS),
+        _ => synthetic_case(case, E0_REPORT_SEED, &E0_REPORT_DIMS),
+    }
 }
 
 fn main() {
@@ -93,9 +151,9 @@ fn main() {
     let Some(case) = args
         .iter()
         .map(String::as_str)
-        .find(|arg| matches!(*arg, "24barras" | "synthetic"))
+        .find(|arg| CASES.contains(arg))
     else {
-        println!("heap_profile: no case selected (24barras|synthetic)");
+        println!("heap_profile: no case selected ({})", CASES.join("|"));
         return;
     };
     let no_dhat = args.iter().any(|arg| arg == "--no-dhat");
@@ -109,10 +167,22 @@ fn main() {
             .build()
     });
     let started = Instant::now();
-    if case == "24barras" {
-        println!("heap_profile case=24barras");
+    let loaded = load_case(case);
+    if profiler.is_some() {
+        println!(
+            "heap_profile heap_at_start_bytes={}",
+            dhat::HeapStats::get().curr_bytes
+        );
     }
-    let result = run_case(case);
+    let failed = format!("heap_profile: {case} failed");
+    let result = run_simulation_with_max_swallowing(
+        &loaded.system,
+        loaded.network_enabled,
+        loaded.execution_option,
+        loaded.max_swallowing_enabled,
+        NonZeroU32::new(1),
+    )
+    .expect(&failed);
     let wall_s = started.elapsed().as_secs_f64();
     let stats = profiler.is_some().then(dhat::HeapStats::get);
 
@@ -145,6 +215,23 @@ fn main() {
             "heap_profile max_bytes={} max_blocks={} total_bytes={} total_blocks={}",
             stats.max_bytes, stats.max_blocks, stats.total_bytes, stats.total_blocks
         );
+    }
+
+    let sizing = Sizing::from_system(
+        &loaded.system,
+        loaded.network_enabled,
+        loaded.max_swallowing_enabled,
+    )
+    .expect(&failed);
+    println!(
+        "heap_profile estimate_bytes={} rows_max={} cols_max={} nnz_max={} sizing={sizing:?}",
+        sizing.estimate_resident_bytes(),
+        sizing.rows_max(),
+        sizing.cols_max(),
+        sizing.nnz_max()
+    );
+    for (name, bytes) in sizing.resident_terms() {
+        println!("heap_profile term={name} bytes={bytes}");
     }
     drop(profiler);
 }

@@ -24,6 +24,19 @@ fn sum(parts: &[u64]) -> u64 {
         .fold(0, |total, &part| total.saturating_add(part))
 }
 
+/// Fixed part, in bytes, of the calibrated term of [`Sizing::resident_terms`]: the idle process
+/// (about 8 MiB of resident set with no case) and the work area of the one MILP solve of the
+/// calibration cases. Fitted on the highest resident set recorded for each calibration case, so the
+/// logged estimate covers every recorded run, not only the median. Fitted, not derived:
+/// `docs/perf/e4-results.md`, section Calibration, has the measurements, the fit and its validation.
+const HIGHS_WORKSPACE_FIXED_BYTES: u64 = 21 * 1_048_576;
+
+/// Bytes per nonzero of the largest model in the calibrated term of [`Sizing::resident_terms`]: the
+/// slope of the memory the formula terms leave out, on the median resident sets of the two LP-only
+/// calibration cases.
+/// Fitted, not derived: `docs/perf/e4-results.md`, section Calibration.
+const HIGHS_WORKSPACE_BYTES_PER_NONZERO: u64 = 64;
+
 // Rationale: an estimate printed with one decimal does not need the 53 bits `f64` loses above 2^53
 #[allow(clippy::cast_precision_loss)]
 fn mib(bytes: u64) -> f64 {
@@ -227,15 +240,23 @@ impl Sizing {
     /// 13. `solutions`: three `LpSolution`s alive together, the LP, the MILP and the LP-CALC-CMO
     ///     one, each with two vectors per column and one per row.
     /// 14. `line flows`: one `LineFlowResult` per (branch, period).
+    /// 15. `HiGHS workspace and process (calibrated)`: `HIGHS_WORKSPACE_FIXED_BYTES` plus
+    ///     `HIGHS_WORKSPACE_BYTES_PER_NONZERO` per nonzero of `nnz_max`. It covers what terms 1 to
+    ///     14 do not see and has no formula: the C++ work area of `HiGHS` (simplex and
+    ///     factorization, and the extra of a MILP solve), the allocator overhead and the idle
+    ///     process. Its two constants are fitted on measured runs, see `docs/perf/e4-results.md`,
+    ///     section Calibration.
     ///
     /// The terms 2 to 5 and the term 8 are the dense ones. The sum is conservative: the transients
     /// of the network build (terms 2 to 5) are added to the resident terms, though the matrices
     /// are dropped before the solves.
     ///
-    /// Left out: the loaded `System`, the heap of the `String`s of a `LineFlowResult`, the nodes of
-    /// the `BTreeSet` beyond its keys, and the C++ work area of `HiGHS` (simplex and
-    /// factorization), which ticket-061 calibrates against the measured peak.
-    pub fn resident_terms(&self) -> [(&'static str, u64); 14] {
+    /// Left out: the loaded `System`, which the calibration subtracts from the measured peak, and
+    /// the C++ work area of a MILP larger than the calibrated one, which has no measurement. Term 15
+    /// absorbs, by fit, the heap of the `String`s of a `LineFlowResult` and the nodes of the
+    /// `BTreeSet` beyond its keys. A new resident structure or another `HiGHS` version invalidates
+    /// the two constants of term 15.
+    pub fn resident_terms(&self) -> [(&'static str, u64); 15] {
         let (branches, periods) = (dim(self.branches), dim(self.periods));
         let n = dim(self.non_slack_buses);
         let (rows, cols, nnz) = (
@@ -339,6 +360,11 @@ impl Sizing {
                 ),
             ),
             ("line flows", bytes_of::<LineFlowResult>(keys)),
+            (
+                "HiGHS workspace and process (calibrated)",
+                HIGHS_WORKSPACE_FIXED_BYTES
+                    .saturating_add(HIGHS_WORKSPACE_BYTES_PER_NONZERO.saturating_mul(nnz)),
+            ),
         ]
     }
 
@@ -374,7 +400,7 @@ mod tests {
     use labdessem_model::{Model, SolveMode};
     use labdessem_network::{DcNetworkModel, all_flow_constraints};
 
-    use super::Sizing;
+    use super::{HIGHS_WORKSPACE_BYTES_PER_NONZERO, HIGHS_WORKSPACE_FIXED_BYTES, Sizing};
     use crate::max_swallowing::MaxSwallowingState;
     use crate::stages::common::model_dimensions;
     use crate::stages::helpers::{add_flow_cuts, add_operational_limit_slacks};
@@ -674,9 +700,21 @@ mod tests {
             "solver buffers",
             "HiGHS model copy",
             "solutions",
+            "HiGHS workspace and process (calibrated)",
         ] {
             assert!(term(&sizing, name) > 0, "{name}");
         }
+    }
+
+    #[test]
+    fn calibrated_term_is_fixed_part_plus_bytes_per_nonzero() {
+        let sizing = by_hand(30);
+
+        assert_eq!(
+            term(&sizing, "HiGHS workspace and process (calibrated)"),
+            HIGHS_WORKSPACE_FIXED_BYTES
+                + HIGHS_WORKSPACE_BYTES_PER_NONZERO * sizing.nnz_max() as u64
+        );
     }
 
     #[test]
@@ -711,7 +749,7 @@ mod tests {
             let at = rest.find(&format!("{name} ")).expect(name);
             rest = &rest[at + name.len()..];
         }
-        assert_eq!(line.matches(" MiB").count(), 15);
+        assert_eq!(line.matches(" MiB").count(), 16);
         assert!(line.ends_with(')'));
     }
 }
