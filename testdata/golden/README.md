@@ -16,6 +16,10 @@ variants. The golden files changed after it; the later changes, by commit:
 - feaaaec: `v2_laco_de_cortes/bits.golden` was recaptured; the objective of LP #02 and LP #03 of the
   flow-cut loop moved by 4 ulp (the cut loop patches the max swallowing rows and solves from the
   basis HiGHS kept).
+- 66dace7: the `csv.golden` of the nine variants without hydro unit commitment (all but `r77_uch1`
+  and `g6_erro_engolimento`) were recaptured; only `StatusOn` and `StatusOff` of
+  `resultado_hidreletricas.csv` changed, now derived from the generation (DEBT-003), and no
+  `bits.golden` changed.
 
 Debug and release builds give identical bits (ticket-016)
 
