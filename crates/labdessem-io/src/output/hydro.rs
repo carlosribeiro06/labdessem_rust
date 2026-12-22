@@ -449,6 +449,7 @@ mod tests {
     use crate::error::IoError;
     use labdessem_core::entities::max_swallowing_bounds::MaxSwallowingBounds;
     use labdessem_core::test_support::minimal_system_with_hydro;
+    use labdessem_model::names::{hydro_commitment_name, hydro_generation_name};
     use std::collections::HashMap;
     use tempfile::TempDir;
 
@@ -560,6 +561,103 @@ mod tests {
             .expect("EngMaxM3s preamble line");
         assert_eq!(hm3_line, expected_hm3);
         assert_eq!(m3s_line, expected_m3s);
+    }
+
+    /// `StatusOn` and `StatusOff` of the unit row and of the plant row (`99;99`) of each original
+    /// period, written from `variable_values`.
+    fn statuses_of(variable_values: &HashMap<String, f64>) -> Vec<(String, String, String)> {
+        let system = minimal_system_with_hydro();
+        let temp_dir = TempDir::new().expect("failed to create temp dir");
+        write_hydro_csv(
+            &system,
+            variable_values,
+            &HashMap::new(),
+            temp_dir.path(),
+            None,
+        )
+        .expect("write hydro csv");
+        let content = std::fs::read_to_string(temp_dir.path().join("resultado_hidreletricas.csv"))
+            .expect("read hydro csv");
+        content
+            .lines()
+            .filter(|line| line.starts_with("HYDRO-1;"))
+            .map(|line| {
+                let fields: Vec<&str> = line.split(';').collect();
+                let row = if fields[1] == "99" {
+                    "usina"
+                } else {
+                    "unidade"
+                };
+                (
+                    format!("{row} t={}", fields[3]),
+                    fields[11].to_owned(),
+                    fields[12].to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn status(row: &str, on: &str, off: &str) -> (String, String, String) {
+        (row.to_owned(), on.to_owned(), off.to_owned())
+    }
+
+    /// Without a commitment value (no hydro unit commitment) a unit is on in the periods it
+    /// generates.
+    #[test]
+    fn hydro_csv_status_follows_the_generation_without_a_commitment_value() {
+        let variable_values = HashMap::from([
+            (
+                hydro_generation_name("HYDRO-1", "GROUP-1-1", "UNIT-1-1", 0),
+                5.0,
+            ),
+            (
+                hydro_generation_name("HYDRO-1", "GROUP-1-1", "UNIT-1-1", 1),
+                0.0,
+            ),
+        ]);
+
+        assert_eq!(
+            statuses_of(&variable_values),
+            [
+                status("unidade t=1", "1.000000", "0.000000"),
+                status("usina t=1", "1.000000", "0.000000"),
+                status("unidade t=2", "0.000000", "1.000000"),
+                status("usina t=2", "0.000000", "1.000000"),
+            ]
+        );
+    }
+
+    /// A commitment value, when the model has one, is the status, whatever the generation.
+    #[test]
+    fn hydro_csv_status_is_the_commitment_value_when_there_is_one() {
+        let variable_values = HashMap::from([
+            (
+                hydro_generation_name("HYDRO-1", "GROUP-1-1", "UNIT-1-1", 0),
+                5.0,
+            ),
+            (
+                hydro_commitment_name("HYDRO-1", "GROUP-1-1", "UNIT-1-1", 0),
+                0.0,
+            ),
+            (
+                hydro_generation_name("HYDRO-1", "GROUP-1-1", "UNIT-1-1", 1),
+                0.0,
+            ),
+            (
+                hydro_commitment_name("HYDRO-1", "GROUP-1-1", "UNIT-1-1", 1),
+                1.0,
+            ),
+        ]);
+
+        assert_eq!(
+            statuses_of(&variable_values),
+            [
+                status("unidade t=1", "0.000000", "1.000000"),
+                status("usina t=1", "0.000000", "1.000000"),
+                status("unidade t=2", "1.000000", "0.000000"),
+                status("usina t=2", "1.000000", "0.000000"),
+            ]
+        );
     }
 
     #[test]

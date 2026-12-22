@@ -8,7 +8,9 @@ use labdessem_simulation::SimulationError;
 use labdessem_solver::{LpSolution, SolutionAccessor};
 
 /// Build variable_values HashMap from solution for output writers. `columns` is the column layout
-/// of the model that produced `solution`.
+/// of the model that produced `solution`. A hydro unit has a commitment value only when that model
+/// has hydro commitment columns; without one the hydro writer derives `StatusOn` from the
+/// generation.
 pub fn build_variable_values(
     system: &System,
     solution: &LpSolution,
@@ -45,10 +47,17 @@ pub fn build_variable_values(
                         names::hydro_turbining_name(&plant.name, &group.name, &unit.name, period),
                         accessor.hydro_turbining(hydro_unit_idx, period),
                     );
-                    variable_values.insert(
-                        names::hydro_commitment_name(&plant.name, &group.name, &unit.name, period),
-                        accessor.hydro_commitment(hydro_unit_idx, period),
-                    );
+                    if let Some(commitment) = accessor.hydro_commitment(hydro_unit_idx, period) {
+                        variable_values.insert(
+                            names::hydro_commitment_name(
+                                &plant.name,
+                                &group.name,
+                                &unit.name,
+                                period,
+                            ),
+                            commitment,
+                        );
+                    }
                 }
                 hydro_unit_idx += 1;
             }
@@ -149,10 +158,12 @@ pub fn build_constraint_duals(
 mod tests {
     use std::path::PathBuf;
 
-    use super::build_constraint_duals;
+    use super::{build_constraint_duals, build_variable_values};
     use labdessem_core::system::System;
     use labdessem_io::read_study_from_path;
-    use labdessem_model::{ColumnLayout, Model, RowFamily, RowLayout, SolveMode, names};
+    use labdessem_model::{
+        ColumnLayout, Model, RowFamily, RowLayout, SolveMode, VarFamily, VarRef, names,
+    };
     use labdessem_simulation::SimulationError;
     use labdessem_solver::LpSolution;
 
@@ -231,5 +242,82 @@ mod tests {
                 period,
             }) if index == system.submarkets.len() - 1 && period == horizon - 1
         ));
+    }
+
+    /// The 24Barras system with hydro unit commitment on or off, and the column layout of its
+    /// MILP model.
+    fn milp_case(hydro_commitment: bool) -> (System, ColumnLayout) {
+        let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/24Barras");
+        let mut system = read_study_from_path(case).expect("24Barras should be readable");
+        system.hydro_unit_commitment_enabled = hydro_commitment;
+        let model = Model::from_system(&system, SolveMode::MixedIntegerLinearProgramming);
+        let columns = ColumnLayout::from_variables(&model.variables);
+        (system, columns)
+    }
+
+    /// Column `c` of the primal vector holds `c as f64`.
+    fn primal_of(columns: &ColumnLayout) -> LpSolution {
+        LpSolution {
+            primal: (0..columns.num_cols()).map(|c| c as f64).collect(),
+            ..solution_with(Vec::new())
+        }
+    }
+
+    /// The plant, group and unit names of every hydro unit, in the order of the hydro unit index.
+    fn hydro_units(system: &System) -> Vec<(&str, &str, &str)> {
+        system
+            .hydro_plants
+            .iter()
+            .flat_map(|plant| {
+                plant.groups.iter().flat_map(move |group| {
+                    group.units.iter().map(move |unit| {
+                        (plant.name.as_str(), group.name.as_str(), unit.name.as_str())
+                    })
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn variable_values_carry_the_hydro_commitment_columns() {
+        let (system, columns) = milp_case(true);
+        let horizon = system.horizon.periods;
+        let units = hydro_units(&system);
+        assert_eq!(
+            columns.range(VarFamily::HydroCommitment).len(),
+            units.len() * horizon
+        );
+
+        let values = build_variable_values(&system, &primal_of(&columns), &columns);
+
+        for (unit_idx, (plant, group, unit)) in units.into_iter().enumerate() {
+            for period in 0..horizon {
+                let name = names::hydro_commitment_name(plant, group, unit, period);
+                let local = unit_idx * horizon + period;
+                let column = columns
+                    .column(VarRef::new(VarFamily::HydroCommitment, local))
+                    .expect("the unit has a commitment column");
+                assert_eq!(values[&name].to_bits(), (column as f64).to_bits(), "{name}");
+            }
+        }
+    }
+
+    /// Without hydro commitment columns the map has no commitment value, so the hydro writer
+    /// derives `StatusOn` from the generation instead of publishing another column.
+    #[test]
+    fn variable_values_omit_the_hydro_commitment_without_its_columns() {
+        let (system, columns) = milp_case(false);
+        assert!(columns.range(VarFamily::HydroCommitment).is_empty());
+        let units = hydro_units(&system);
+        assert_ne!(units.len(), 0, "24Barras has hydro units");
+
+        let values = build_variable_values(&system, &primal_of(&columns), &columns);
+
+        for (plant, group, unit) in units {
+            for period in 0..system.horizon.periods {
+                let name = names::hydro_commitment_name(plant, group, unit, period);
+                assert!(!values.contains_key(&name), "{name}");
+            }
+        }
     }
 }

@@ -28,17 +28,6 @@ paid:      the ticket that paid it off (written only on retirement)
 
 ## Open
 
-### DEBT-003
-what:      `SolutionAccessor::hydro_commitment` in crates/labdessem-solver/src/accessor.rs reads the start of the hydro commitment family plus the unit and period, and does not check that the position is inside the family, so with hydro unit commitment off, when the model has no hydro commitment column, it reads the position where those columns would sit: the network-flow slack at index `unit * horizon + period` when the model has slacks, and 0.0 past the end of the solution; `resultado_hidreletricas.csv` publishes that as `StatusOn` (7.517503 and 0.939688 in the golden cases `v1_congestao_dois_sentidos` and `v2_laco_de_cortes`, which are not statuses)
-why-now:   deliberate: the typed column layout replaced the hand-built offsets and every output byte had to stay, and publishing another value changes a result column, which takes an operator decision and a golden recapture; the read keeps the old position and the `.get(..)` with 0.0 at the end
-quadrant:  deliberate x prudent
-interest:  a wrong `StatusOn` is published for every study with hydro unit commitment off and network slacks, and 0.0 for the others; it does not compound, but a reader of the file takes a slack value for an on/off status, and the exception keeps one accessor outside the range check of the others
-payoff:    when the model has no hydro commitment column, publish the status derived from the generation (on when the unit generates), or 0.0, instead of reading another column; then read `hydro_commitment` through `at` like the other primal accessors and remove the exception and its breadcrumb
-trigger:   the operator decides to recapture the golden outputs that carry `StatusOn`
-owner:     operator decision, then the solver maintainer (hpc-rust-developer)
-blast:     crates/labdessem-solver/src/accessor.rs and its caller crates/labdessem-cli/src/output_prep.rs (`build_variable_values`), the `StatusOn` column of crates/labdessem-io/src/output/hydro.rs, and testdata/golden for every case with hydro unit commitment off; tests: `cargo test -p labdessem-solver --lib accessor`, `cargo test -p labdessem-cli --features slow-tests golden`
-origin:    plan eficiencia-memoria-robustez, ticket-075b-acessar-a-solucao-pelo-columnlayout
-
 ## Paid
 
 ### DEBT-001
@@ -64,3 +53,15 @@ owner:     solver maintainer (hpc-rust-developer, E6 owner)
 blast:     crates/labdessem-solver/src/conversion.rs, crates/labdessem-solver/src/backends/highs.rs; every LpTemplate producer/consumer; tests: `cargo test -p labdessem-solver` (conversion + highs backend + integration), `cargo clippy -p labdessem-solver --no-deps --all-targets --all-features -- -D warnings`
 origin:    plan eficiencia-memoria-robustez, ticket-000e-zerar-clippy-do-solver
 paid:      plan eficiencia-memoria-robustez: ticket-069a (the three `usize as i32` casts in `model_to_lp_template` are `to_i32(..)?` conversions that return `SolverError::InternalError`; the `add_rows` site was already gone; `grep -rn DEBT-002 crates/` is empty)
+
+### DEBT-003
+what:      `SolutionAccessor::hydro_commitment` in crates/labdessem-solver/src/accessor.rs reads the start of the hydro commitment family plus the unit and period, and does not check that the position is inside the family, so with hydro unit commitment off, when the model has no hydro commitment column, it reads the position where those columns would sit: the network-flow slack at index `unit * horizon + period` when the model has slacks, and 0.0 past the end of the solution; `resultado_hidreletricas.csv` publishes that as `StatusOn` (7.517503 and 0.939688 in the golden cases `v1_congestao_dois_sentidos` and `v2_laco_de_cortes`, which are not statuses)
+why-now:   deliberate: the typed column layout replaced the hand-built offsets and every output byte had to stay, and publishing another value changes a result column, which takes an operator decision and a golden recapture; the read keeps the old position and the `.get(..)` with 0.0 at the end
+quadrant:  deliberate x prudent
+interest:  a wrong `StatusOn` is published for every study with hydro unit commitment off and network slacks, and 0.0 for the others; it does not compound, but a reader of the file takes a slack value for an on/off status, and the exception keeps one accessor outside the range check of the others
+payoff:    when the model has no hydro commitment column, publish the status derived from the generation (on when the unit generates), or 0.0, instead of reading another column; then read `hydro_commitment` through `at` like the other primal accessors and remove the exception and its breadcrumb
+trigger:   the operator decides to recapture the golden outputs that carry `StatusOn`
+owner:     operator decision, then the solver maintainer (hpc-rust-developer)
+blast:     crates/labdessem-solver/src/accessor.rs and its caller crates/labdessem-cli/src/output_prep.rs (`build_variable_values`), the `StatusOn` column of crates/labdessem-io/src/output/hydro.rs, and testdata/golden for every case with hydro unit commitment off; tests: `cargo test -p labdessem-solver --lib accessor`, `cargo test -p labdessem-cli --features slow-tests golden`
+origin:    plan eficiencia-memoria-robustez, ticket-075b-acessar-a-solucao-pelo-columnlayout
+paid:      operator decision of 2026-12-22, outside a plan: `hydro_commitment` returns `None` when the model has no hydro commitment column and reads its column through `at` otherwise, `build_variable_values` inserts a commitment value only when there is one, so the hydro writer derives `StatusOn` from the generation; the `csv.golden` of the nine variants without hydro unit commitment were recaptured (no `bits.golden` changed); `grep -rn DEBT-003 crates/` is empty

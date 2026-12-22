@@ -159,15 +159,15 @@ impl<'a> SolutionAccessor<'a> {
         self.at(VarFamily::ThermalShutdown, unit_idx * self.horizon + period)
     }
 
-    /// Hydro commitment for unit at given period; 0.0 past the end of the solution.
+    /// Hydro commitment for unit at given period, or `None` when the model has no hydro commitment
+    /// column (hydro unit commitment off, or a plain LP).
     #[must_use]
-    pub fn hydro_commitment(&self, unit_idx: usize, period: usize) -> f64 {
+    pub fn hydro_commitment(&self, unit_idx: usize, period: usize) -> Option<f64> {
         debug_assert!(period < self.horizon);
-        // DEBT(DEBT-003): without hydro commitment columns this reads the network-flow slack at
-        // `unit * horizon + period`, or 0.0 past the end of the solution
-        let start = self.columns.range(VarFamily::HydroCommitment).start;
-        let idx = start + unit_idx * self.horizon + period;
-        self.solution.primal.get(idx).copied().unwrap_or(0.0)
+        if self.columns.range(VarFamily::HydroCommitment).is_empty() {
+            return None;
+        }
+        Some(self.at(VarFamily::HydroCommitment, unit_idx * self.horizon + period))
     }
 
     /// Demand balance dual (CMO) for submarket at given period, or `None` when `rows` has no such
@@ -337,7 +337,9 @@ mod tests {
                 check(
                     VarFamily::HydroCommitment,
                     local,
-                    accessor.hydro_commitment(unit, period),
+                    accessor
+                        .hydro_commitment(unit, period)
+                        .expect("the model has hydro commitment columns"),
                 );
             }
         }
@@ -414,20 +416,48 @@ mod tests {
             .thermal_generation(THERMAL_UNITS, 0);
     }
 
-    /// With hydro unit commitment off the model has no hydro commitment columns, and, without
-    /// slack columns either, the accessor reads past the end of the solution and gets 0.0.
+    /// Without hydro commitment columns the position the family would start at belongs to the
+    /// slack columns, and past them to no column: the accessor reads neither.
     #[test]
-    fn hydro_commitment_without_commitment_columns_reads_zero() {
-        let (model, horizon) = case_model(SolveMode::MixedIntegerLinearProgramming, false);
-        let columns = ColumnLayout::from_variables(&model.variables);
-        assert!(columns.range(VarFamily::HydroCommitment).is_empty());
+    fn hydro_commitment_without_commitment_columns_is_none() {
+        let variables = Variables {
+            hydro_commitment: Vec::new(),
+            ..variables_of_every_family()
+        };
+        let columns = ColumnLayout::from_variables(&variables);
+        assert!(!columns.range(VarFamily::NetworkFlowSlack).is_empty());
         let solution = test_solution(columns.num_cols(), 0);
-        let accessor = SolutionAccessor::new(&solution, &columns, horizon);
+        let accessor = SolutionAccessor::new(&solution, &columns, HORIZON);
 
-        assert!(model.indexing.hydro_units > 0);
-        for unit in 0..model.indexing.hydro_units {
-            for period in 0..horizon {
-                assert_eq!(accessor.hydro_commitment(unit, period), 0.0);
+        for unit in 0..HYDRO_UNITS {
+            for period in 0..HORIZON {
+                assert_eq!(accessor.hydro_commitment(unit, period), None);
+            }
+        }
+    }
+
+    /// A MILP of 24Barras with hydro unit commitment off, and its plain LP even with hydro unit
+    /// commitment on, have no hydro commitment column.
+    #[test]
+    fn hydro_commitment_is_none_in_the_24barras_models_without_it() {
+        for (solve_mode, hydro_commitment) in [
+            (SolveMode::MixedIntegerLinearProgramming, false),
+            (SolveMode::LinearProgramming, true),
+        ] {
+            let (model, horizon) = case_model(solve_mode, hydro_commitment);
+            let columns = ColumnLayout::from_variables(&model.variables);
+            let solution = test_solution(columns.num_cols(), 0);
+            let accessor = SolutionAccessor::new(&solution, &columns, horizon);
+
+            assert!(model.indexing.hydro_units > 0);
+            for unit in 0..model.indexing.hydro_units {
+                for period in 0..horizon {
+                    assert_eq!(
+                        accessor.hydro_commitment(unit, period),
+                        None,
+                        "{solve_mode:?} UCH={hydro_commitment}"
+                    );
+                }
             }
         }
     }
