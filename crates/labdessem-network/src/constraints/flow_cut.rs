@@ -10,7 +10,11 @@ use super::input::FlowCutInput;
 /// Build the linear terms for a flow cut constraint on a branch.
 ///
 /// For each generator/pump in the input, computes the PTDF coefficient
-/// and returns a NetworkTerm with the variable name and coefficient.
+/// and writes a `NetworkTerm` with the entry's key and the coefficient to `out`, which is
+/// cleared first. It allocates nothing when `out.capacity() >= input.entry_count()`.
+///
+/// The key belongs to the caller: it is copied from the entry to the term without being
+/// interpreted.
 ///
 /// The PTDF coefficient represents the sensitivity of flow on `branch_idx`
 /// to power injection at each bus. Positive coefficients indicate that
@@ -18,46 +22,28 @@ use super::input::FlowCutInput;
 ///
 /// Pumping is treated as negative injection (consumption), so its coefficient
 /// is negated and scaled by the specific consumption factor.
-pub fn build_flow_cut_terms(
+pub fn build_flow_cut_terms<K: Clone>(
     dc_network: &DcNetworkModel,
     branch_idx: usize,
-    input: &FlowCutInput,
-) -> Vec<NetworkTerm> {
+    input: &FlowCutInput<K>,
+    out: &mut Vec<NetworkTerm<K>>,
+) {
     let ptdf_row = dc_network.ptdf_row_for_branch(branch_idx);
-    let mut terms = Vec::new();
+    out.clear();
 
-    // Thermal generation (positive injection)
-    for entry in &input.thermal_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = ptdf_row[bus_pos];
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
-            }
-        }
-    }
-
-    // Hydro generation (positive injection)
-    for entry in &input.hydro_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = ptdf_row[bus_pos];
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
-            }
-        }
-    }
-
-    // Renewable generation (positive injection)
-    for entry in &input.renewable_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = ptdf_row[bus_pos];
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
+    // Thermal, hydro and renewable generation (positive injection)
+    let generators = input
+        .thermal_entries
+        .iter()
+        .chain(&input.hydro_entries)
+        .chain(&input.renewable_entries);
+    for entry in generators {
+        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
+            && bus_pos < ptdf_row.len()
+        {
+            let coefficient = ptdf_row[bus_pos];
+            if coefficient.abs() > 1e-12 {
+                out.push(NetworkTerm::new(entry.key.clone(), coefficient));
             }
         }
     }
@@ -66,21 +52,20 @@ pub fn build_flow_cut_terms(
     // Coefficient is negated because pumping consumes power (negative injection)
     // and scaled by specific_consumption_mw_per_m3s / flow_conversion
     for entry in &input.pumping_entries {
-        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id) {
-            if bus_pos < ptdf_row.len() {
-                let coefficient = -ptdf_row[bus_pos] * entry.specific_consumption_mw_per_m3s
-                    / input.flow_conversion;
-                if coefficient.abs() > 1e-12 {
-                    terms.push(NetworkTerm::new(&entry.variable_name, coefficient));
-                }
+        if let Some(bus_pos) = dc_network.position_of_bus(entry.bus_id)
+            && bus_pos < ptdf_row.len()
+        {
+            let coefficient =
+                -ptdf_row[bus_pos] * entry.specific_consumption_mw_per_m3s / input.flow_conversion;
+            if coefficient.abs() > 1e-12 {
+                out.push(NetworkTerm::new(entry.key.clone(), coefficient));
             }
         }
     }
-
-    terms
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::constraints::{GeneratorEntry, PumpingEntry};
@@ -144,14 +129,23 @@ mod tests {
         }
     }
 
+    fn cut_terms<K: Clone>(
+        dc_network: &DcNetworkModel,
+        input: &FlowCutInput<K>,
+    ) -> Vec<NetworkTerm<K>> {
+        let mut out = Vec::new();
+        build_flow_cut_terms(dc_network, 0, input, &mut out);
+        out
+    }
+
     #[test]
     fn test_empty_input() {
         let system = test_system_2bus();
         let dc_network = DcNetworkModel::from_system(&system).unwrap();
         let input = FlowCutInput::new(0.0036);
 
-        let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert!(terms.is_empty());
+        let terms = cut_terms(&dc_network, &input);
+        assert_eq!(terms, [] as [NetworkTerm<&str>; 0]);
     }
 
     #[test]
@@ -162,9 +156,9 @@ mod tests {
         let mut input = FlowCutInput::new(0.0036);
         input.add_thermal(GeneratorEntry::new(BusId(1), "gt_1"));
 
-        let terms = build_flow_cut_terms(&dc_network, 0, &input);
+        let terms = cut_terms(&dc_network, &input);
         assert_eq!(terms.len(), 1);
-        assert_eq!(terms[0].variable_name, "gt_1");
+        assert_eq!(terms[0].key, "gt_1");
         // PTDF magnitude should be 1.0 for a 2-bus radial network
         assert!((terms[0].coefficient.abs() - 1.0).abs() < 1e-9);
     }
@@ -178,8 +172,8 @@ mod tests {
         // Bus 0 is slack, so it won't be in the non-slack bus positions
         input.add_thermal(GeneratorEntry::new(BusId(0), "gt_slack"));
 
-        let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert!(terms.is_empty()); // Skipped because bus is slack
+        let terms = cut_terms(&dc_network, &input);
+        assert_eq!(terms, [] as [NetworkTerm<&str>; 0]); // Skipped because bus is slack
     }
 
     #[test]
@@ -193,9 +187,9 @@ mod tests {
         let mut input = FlowCutInput::new(flow_conversion);
         input.add_pumping(PumpingEntry::new(BusId(1), "pump_1", specific_consumption));
 
-        let terms = build_flow_cut_terms(&dc_network, 0, &input);
+        let terms = cut_terms(&dc_network, &input);
         assert_eq!(terms.len(), 1);
-        assert_eq!(terms[0].variable_name, "pump_1");
+        assert_eq!(terms[0].key, "pump_1");
 
         // Coefficient should be: -ptdf * specific_consumption / flow_conversion
         // ptdf magnitude is 1.0, so |coefficient| = 1.0 * 1.5 / 0.0036 = 416.67
@@ -213,7 +207,41 @@ mod tests {
         // Bus 99 doesn't exist in the system
         input.add_thermal(GeneratorEntry::new(BusId(99), "gt_unknown"));
 
-        let terms = build_flow_cut_terms(&dc_network, 0, &input);
-        assert!(terms.is_empty());
+        let terms = cut_terms(&dc_network, &input);
+        assert_eq!(terms, [] as [NetworkTerm<&str>; 0]);
+    }
+
+    #[test]
+    fn build_flow_cut_terms_reuses_caller_buffer() {
+        let system = test_system_2bus();
+        let dc_network = DcNetworkModel::from_system(&system).unwrap();
+        let flow_conversion = 0.0036;
+        let specific_consumption = 1.5;
+
+        let mut input = FlowCutInput::with_capacity(flow_conversion, 2, 1, 0, 1);
+        input.add_thermal(GeneratorEntry::new(BusId(1), "gt_1"));
+        input.add_thermal(GeneratorEntry::new(BusId(0), "gt_slack"));
+        input.add_hydro(GeneratorEntry::new(BusId(1), "hy_1"));
+        input.add_pumping(PumpingEntry::new(BusId(1), "pump_1", specific_consumption));
+
+        let mut out = Vec::with_capacity(input.entry_count());
+        out.extend((0..input.entry_count()).map(|i| NetworkTerm::new("garbage", i as f64)));
+        let (ptr, capacity) = (out.as_ptr(), out.capacity());
+
+        build_flow_cut_terms(&dc_network, 0, &input, &mut out);
+
+        assert_eq!(out.as_ptr(), ptr);
+        assert_eq!(out.capacity(), capacity);
+        let ptdf = dc_network.ptdf_row_for_branch(0)[dc_network.position_of_bus(BusId(1)).unwrap()];
+        let expected = [
+            ("gt_1", ptdf),
+            ("hy_1", ptdf),
+            ("pump_1", -ptdf * specific_consumption / flow_conversion),
+        ];
+        assert_eq!(out.len(), expected.len());
+        for (got, (key, coefficient)) in out.iter().zip(expected) {
+            assert_eq!(got.key, key);
+            assert_eq!(got.coefficient.to_bits(), coefficient.to_bits());
+        }
     }
 }

@@ -2,14 +2,14 @@
 
 use std::path::Path;
 
-use csv::{ReaderBuilder, StringRecord};
+use csv::StringRecord;
 use labdessem_core::entities::{HydroPlant, Submarket};
 use labdessem_core::ids::{BusId, PumpingPlantId};
 use labdessem_core::system::PumpingPlant;
 
 use crate::error::IoError;
 use crate::readers::common::{
-    bus_id_or_dummy, flow_m3s_to_hm3, log_read_file, submarket_id_by_name,
+    bus_id_or_dummy, csv_error, flow_m3s_to_hm3, open_csv, parse_record_field, submarket_id_by_name,
 };
 
 /// Read pumping plants from CAD_USIE.csv.
@@ -85,15 +85,8 @@ fn build_pumping_plants(
 
 fn read_pumping_table(path: impl AsRef<Path>) -> Result<Vec<PumpingPlantRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
-
-    let headers = reader
-        .headers()
-        .map_err(IoError::from)?
+    let (mut reader, header_record) = open_csv(path, false)?;
+    let headers = header_record
         .iter()
         .map(normalize_column_name)
         .collect::<Vec<_>>();
@@ -122,32 +115,27 @@ fn read_pumping_table(path: impl AsRef<Path>) -> Result<Vec<PumpingPlantRow>, Io
 
     let mut rows = Vec::new();
     for record in reader.records() {
-        let record = record?;
+        let record = record.map_err(|error| csv_error(path, Some(&header_record), error))?;
         let first_field = record.get(codigo_idx).unwrap_or_default().trim();
         if first_field.is_empty() || first_field.starts_with('-') {
             continue;
         }
 
         rows.push(PumpingPlantRow {
-            codigo: parse_record_usize(&record, codigo_idx, "Codigo", "CAD_USIE.csv")?,
+            codigo: parse_record_field(&record, &header_record, codigo_idx, path)?,
             nome: record.get(nome_idx).unwrap_or_default().trim().to_string(),
             submercado: record
                 .get(submarket_idx)
                 .unwrap_or_default()
                 .trim()
                 .to_string(),
-            jusante: parse_record_usize(&record, downstream_idx, "Jusante", "CAD_USIE.csv")?,
-            montante: parse_record_usize(&record, upstream_idx, "Montante", "CAD_USIE.csv")?,
-            qbomb_min: parse_record_f64(&record, min_idx, "QbombMin", "CAD_USIE.csv")?,
-            qbomb_max: parse_record_f64(&record, max_idx, "QbombMax", "CAD_USIE.csv")?,
-            consumo_especifico: parse_record_f64(
-                &record,
-                consumption_idx,
-                "Consumo",
-                "CAD_USIE.csv",
-            )?,
+            jusante: parse_record_field(&record, &header_record, downstream_idx, path)?,
+            montante: parse_record_field(&record, &header_record, upstream_idx, path)?,
+            qbomb_min: parse_record_field(&record, &header_record, min_idx, path)?,
+            qbomb_max: parse_record_field(&record, &header_record, max_idx, path)?,
+            consumo_especifico: parse_record_field(&record, &header_record, consumption_idx, path)?,
             barra: match bus_idx {
-                Some(idx) => parse_optional_record_usize(&record, idx, "Barra", "CAD_USIE.csv")?,
+                Some(idx) => parse_optional_record_usize(&record, &header_record, idx, path)?,
                 None => None,
             },
         });
@@ -164,49 +152,18 @@ fn normalize_column_name(value: &str) -> String {
         .to_ascii_uppercase()
 }
 
-fn parse_record_usize(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<usize, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
-}
-
-fn parse_record_f64(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<f64, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
-}
-
 fn parse_optional_record_usize(
     record: &StringRecord,
+    headers: &StringRecord,
     index: usize,
-    field_name: &str,
-    file_name: &str,
+    path: &Path,
 ) -> Result<Option<usize>, IoError> {
     let value = record.get(index).unwrap_or_default().trim();
     if value.is_empty() || value == "-" {
         return Ok(None);
     }
 
-    value
-        .parse::<usize>()
-        .map(Some)
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
+    parse_record_field(record, headers, index, path).map(Some)
 }
 
 #[derive(Debug)]
@@ -220,4 +177,52 @@ struct PumpingPlantRow {
     qbomb_max: f64,
     consumo_especifico: f64,
     barra: Option<usize>,
+}
+
+#[cfg(test)]
+// Rationale: Tests use expect() for cleaner failure messages
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::read_pumping_table;
+    use crate::error::IoError;
+
+    const HEADER: &str =
+        "Codigo ;Nome;Submercado;Jusante;Montante;QbombMin.m3/s;QbombMax.m3/s;Consumo.mw/m3s;Barra";
+
+    fn read(contents: &str) -> (String, Result<usize, IoError>) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("CAD_USIE.csv");
+        std::fs::write(&path, contents).expect("write the csv");
+        let rows = read_pumping_table(&path).map(|rows| rows.len());
+        (path.display().to_string(), rows)
+    }
+
+    #[test]
+    fn invalid_field_error_names_file_line_and_column() {
+        let contents = format!("{HEADER}\r\nabc;Bomb;SE;1;2;0;10;0.5;-\r\n");
+
+        let (path, rows) = read(&contents);
+
+        let error = rows.expect_err("the code is not a number");
+        assert!(matches!(&error, IoError::InvalidData(_)));
+        assert_eq!(
+            error.to_string(),
+            format!("failed to parse {path}: line 2: column 'Codigo': invalid value 'abc'")
+        );
+    }
+
+    #[test]
+    fn empty_or_dash_bus_is_absent_and_other_text_names_the_column() {
+        let valid = format!("{HEADER}\r\n1;Bomb;SE;1;2;0;10;0.5;-\r\n2;Bomb;SE;1;2;0;10;0.5;\r\n");
+        let (_, rows) = read(&valid);
+        assert_eq!(rows.expect("empty and '-' are absent"), 2);
+
+        let invalid =
+            format!("{HEADER}\r\n1;Bomb;SE;1;2;0;10;0.5;-\r\n2;Bomb;SE;1;2;0;10;0.5;x\r\n");
+        let (path, rows) = read(&invalid);
+        assert_eq!(
+            rows.expect_err("'x' is not a bus").to_string(),
+            format!("failed to parse {path}: line 3: column 'Barra': invalid value 'x'")
+        );
+    }
 }

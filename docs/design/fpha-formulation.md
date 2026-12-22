@@ -30,7 +30,7 @@ The `FPHA` key of `study_config.json` takes one of three strings. A number (the 
 
 `conv = period_duration_hours · 0.0036` converts a flow in m3/s to hm3 per period. The variables `g[u,t]` (MW), `q[u,t]` and `S[t]` (hm3 per period) are per unit `u` and period `t`.
 
-The computed mode writes `RESULTADOS/resultado_fpha_computed.csv`. It does not read `OPER/OPER_FPHA.csv`: the deck is read with FPHA off, and `finalize_fpha_injection` turns FPHA on after the planes are injected. The CLI runs `compute_fpha`, `finalize_fpha_injection` and `write_fpha_computed` (io, `output/fpha_computed.rs`) in this order in `run_and_print` ([`main.rs`](../../crates/labdessem-cli/src/main.rs)), before the solve.
+The computed mode writes `RESULTADOS/resultado_fpha_computed.csv`. It does not read `OPER/OPER_FPHA.csv`: the deck is read with FPHA off, and `finalize_fpha_injection` turns FPHA on after the planes are injected. The CLI runs `compute_fpha`, `finalize_fpha_injection` and `write_fpha_computed` (io, `output/fpha_computed.rs`) in this order in `execute` ([`run.rs`](../../crates/labdessem-cli/src/run.rs)), before the solve.
 
 ## LP Constraint
 

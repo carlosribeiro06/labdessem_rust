@@ -13,7 +13,8 @@ mod limits;
 mod thermal;
 mod types;
 
-use crate::variables::Variable;
+use crate::layout::{VarFamily, VarRef};
+use crate::row_layout::RowRef;
 
 pub use constraint_set::ConstraintSet;
 pub use demand::{build_demand_balance_constraints, build_interchange_limit_constraints};
@@ -27,10 +28,18 @@ pub use limits::{build_future_cost_constraints, build_operational_limit_constrai
 pub use thermal::{build_thermal_min_up_down_constraints, build_thermal_ramp_constraints};
 pub use types::{ConstraintSense, LinearConstraint, LinearTerm};
 
-pub(crate) fn term(variable: &Variable, coefficient: f64) -> LinearTerm {
-    LinearTerm {
-        variable: variable.name.clone(),
-        coefficient,
+pub(crate) fn term(var: VarRef, coefficient: f64) -> LinearTerm {
+    LinearTerm { var, coefficient }
+}
+
+fn uc_family(family: labdessem_uc::UcVarFamily) -> VarFamily {
+    match family {
+        labdessem_uc::UcVarFamily::ThermalGeneration => VarFamily::ThermalGeneration,
+        labdessem_uc::UcVarFamily::ThermalCommitment => VarFamily::ThermalCommitment,
+        labdessem_uc::UcVarFamily::ThermalStartup => VarFamily::ThermalStartup,
+        labdessem_uc::UcVarFamily::ThermalShutdown => VarFamily::ThermalShutdown,
+        labdessem_uc::UcVarFamily::HydroGeneration => VarFamily::HydroGeneration,
+        labdessem_uc::UcVarFamily::HydroCommitment => VarFamily::HydroCommitment,
     }
 }
 
@@ -41,20 +50,16 @@ pub(crate) fn uc_constraint_to_linear(uc: labdessem_uc::UcConstraint) -> LinearC
         labdessem_uc::ConstraintSense::Equal => ConstraintSense::Equal,
     };
     LinearConstraint {
-        name: uc.name,
+        row: RowRef::Uc(uc.row),
         terms: uc
             .terms
             .into_iter()
             .map(|t| LinearTerm {
-                variable: t.variable,
+                var: VarRef::new(uc_family(t.var.family), t.var.idx()),
                 coefficient: t.coefficient,
             })
             .collect(),
         sense,
         rhs: uc.rhs,
     }
-}
-
-pub(crate) fn display_period(period: usize) -> usize {
-    period + 1
 }

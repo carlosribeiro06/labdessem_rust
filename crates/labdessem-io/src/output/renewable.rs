@@ -1,15 +1,19 @@
 //! Renewable plant result writer.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    path::Path,
+};
 
 use labdessem_core::system::System;
 use labdessem_model::names::renewable_generation_name;
 
 use crate::error::IoError;
 use crate::output::{
-    csv_with_header,
+    OutputFile,
+    common::{write_atomic, write_csv_header},
     helpers::{average_internal_values, original_period_internal_indices},
-    write_csv_file,
 };
 
 /// Write renewable plant results to CSV.
@@ -18,7 +22,19 @@ pub fn write_renewable_csv(
     variable_values: &HashMap<String, f64>,
     output_dir: &Path,
 ) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::Renewable.file_name());
+    write_atomic(&path, |writer| {
+        write_renewable_rows(writer, system, variable_values)
+    })
+}
+
+fn write_renewable_rows<W: Write>(
+    writer: &mut W,
+    system: &System,
+    variable_values: &HashMap<String, f64>,
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "Periodo;Codigo;Nome;Submercado;GerProg;GeracaoMW",
         &[
             ("Periodo", "periodo do horizonte de estudo"),
@@ -31,7 +47,7 @@ pub fn write_renewable_csv(
             ),
             ("GeracaoMW", "geracao renovavel em MW"),
         ],
-    );
+    )?;
 
     for plant in &system.renewable_plants {
         let submarket_name = system
@@ -51,13 +67,13 @@ pub fn write_renewable_csv(
                     .copied()
                     .unwrap_or(0.0)
             });
-            csv.push_str(&format!(
-                "{};{};{};{};{:.6};{:.6}\n",
+            writeln!(
+                writer,
+                "{};{};{};{};{:.6};{:.6}",
                 original_period, plant.id.0, plant.name, submarket_name, ger_prog, generation
-            ));
+            )?;
         }
     }
 
-    write_csv_file(output_dir.join("resultado_renovaveis.csv"), csv)?;
     Ok(())
 }

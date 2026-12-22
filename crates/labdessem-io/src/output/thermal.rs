@@ -1,15 +1,19 @@
 //! Thermal plant result writer.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    path::Path,
+};
 
 use labdessem_core::{entities::thermal::ThermalUnit, system::System};
 use labdessem_model::names::{thermal_commitment_name, thermal_generation_name};
 
 use crate::error::IoError;
 use crate::output::{
-    csv_with_header,
+    OutputFile,
+    common::{write_atomic, write_csv_header},
     helpers::{average_internal_values, original_period_internal_indices, thermal_residence_times},
-    write_csv_file,
 };
 
 /// Write thermal plant results to CSV.
@@ -23,9 +27,21 @@ pub fn write_thermal_csv(
     variable_values: &HashMap<String, f64>,
     output_dir: &Path,
 ) -> Result<(), IoError> {
+    let path = output_dir.join(OutputFile::Thermal.file_name());
+    write_atomic(&path, |writer| {
+        write_thermal_rows(writer, system, variable_values)
+    })
+}
+
+fn write_thermal_rows<W: Write>(
+    writer: &mut W,
+    system: &System,
+    variable_values: &HashMap<String, f64>,
+) -> io::Result<()> {
     let residual_enabled = system.ton_residual_enabled;
-    let mut csv = if residual_enabled {
-        csv_with_header(
+    if residual_enabled {
+        write_csv_header(
+            writer,
             "Usina;Unidade;Periodo;GeracaoMW;CVU;StatusOn;StatusOff;TempoPermanenciaOn;TempoPermanenciaOff;TempoResidualHoras;CustoResidual;CustoResidualIncremental",
             &[
                 ("Usina", "nome da usina termica"),
@@ -59,9 +75,10 @@ pub fn write_thermal_csv(
                     "custo residual incremental fora do horizonte em R$ caso a unidade acione no inicio do periodo, usando max(CVU - CMO, 0)",
                 ),
             ],
-        )
+        )?;
     } else {
-        csv_with_header(
+        write_csv_header(
+            writer,
             "Usina;Unidade;Periodo;GeracaoMW;CVU;StatusOn;StatusOff;TempoPermanenciaOn;TempoPermanenciaOff",
             &[
                 ("Usina", "nome da usina termica"),
@@ -83,8 +100,8 @@ pub fn write_thermal_csv(
                     "tempo consecutivo desligado em periodos",
                 ),
             ],
-        )
-    };
+        )?;
+    }
 
     for plant in &system.thermal_plants {
         let mut unit_outputs = Vec::new();
@@ -217,51 +234,42 @@ pub fn write_thermal_csv(
                 .copied()
                 .unwrap_or(original_period - 1);
 
-            for (
-                row_period,
-                unit_id,
-                generation_val,
-                cvu,
-                on,
-                off,
-                t_on,
-                t_off,
-                r_hrs,
-                r_cost,
-                r_inc,
-            ) in &unit_outputs
+            for (_, unit_id, generation_val, cvu, on, off, t_on, t_off, r_hrs, r_cost, r_inc) in
+                unit_outputs
+                    .iter()
+                    .filter(|output| output.0 == original_period)
             {
-                if *row_period == original_period {
-                    if residual_enabled {
-                        csv.push_str(&format!(
-                            "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6}\n",
-                            plant.name,
-                            unit_id,
-                            original_period,
-                            generation_val,
-                            cvu,
-                            on,
-                            off,
-                            t_on,
-                            t_off,
-                            r_hrs,
-                            r_cost,
-                            r_inc
-                        ));
-                    } else {
-                        csv.push_str(&format!(
-                            "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{}\n",
-                            plant.name,
-                            unit_id,
-                            original_period,
-                            generation_val,
-                            cvu,
-                            on,
-                            off,
-                            t_on,
-                            t_off
-                        ));
-                    }
+                if residual_enabled {
+                    writeln!(
+                        writer,
+                        "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6}",
+                        plant.name,
+                        unit_id,
+                        original_period,
+                        generation_val,
+                        cvu,
+                        on,
+                        off,
+                        t_on,
+                        t_off,
+                        r_hrs,
+                        r_cost,
+                        r_inc
+                    )?;
+                } else {
+                    writeln!(
+                        writer,
+                        "{};{};{};{:.6};{:.6};{:.6};{:.6};{};{}",
+                        plant.name,
+                        unit_id,
+                        original_period,
+                        generation_val,
+                        cvu,
+                        on,
+                        off,
+                        t_on,
+                        t_off
+                    )?;
                 }
             }
 
@@ -276,8 +284,9 @@ pub fn write_thermal_csv(
             let agg_off = 1.0 - agg_on;
 
             if residual_enabled {
-                csv.push_str(&format!(
-                    "{};99;{};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6}\n",
+                writeln!(
+                    writer,
+                    "{};99;{};{:.6};{:.6};{:.6};{:.6};{};{};{:.6};{:.6};{:.6}",
                     plant.name,
                     original_period,
                     aggregated_generation[original_idx],
@@ -289,10 +298,11 @@ pub fn write_thermal_csv(
                     aggregated_residual_hours[original_idx],
                     aggregated_residual_cost[original_idx],
                     aggregated_residual_incremental_cost[original_idx]
-                ));
+                )?;
             } else {
-                csv.push_str(&format!(
-                    "{};99;{};{:.6};{:.6};{:.6};{:.6};{};{}\n",
+                writeln!(
+                    writer,
+                    "{};99;{};{:.6};{:.6};{:.6};{:.6};{};{}",
                     plant.name,
                     original_period,
                     aggregated_generation[original_idx],
@@ -301,12 +311,11 @@ pub fn write_thermal_csv(
                     agg_off,
                     agg_times_on[last_internal_period],
                     agg_times_off[last_internal_period]
-                ));
+                )?;
             }
         }
     }
 
-    write_csv_file(output_dir.join("resultado_termicas.csv"), csv)?;
     Ok(())
 }
 
@@ -356,4 +365,68 @@ fn thermal_startup_residual_profile(unit: &ThermalUnit) -> Vec<f64> {
         .saturating_sub(unit.startup_trajectory_mw.len());
     profile.extend(std::iter::repeat_n(unit.min_generation_mw, steady_periods));
     profile
+}
+
+#[cfg(test)]
+// tests: a panic is the failure report
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::write_thermal_csv;
+    use labdessem_core::ids::SubmarketId;
+    use labdessem_core::system::ResidualCost;
+    use labdessem_core::test_support::minimal_system;
+    use labdessem_model::names::{thermal_commitment_name, thermal_generation_name};
+    use std::collections::HashMap;
+    use tempfile::TempDir;
+
+    #[test]
+    fn thermal_csv_with_residual_columns_is_pinned() {
+        let mut system = minimal_system();
+        system.ton_residual_enabled = true;
+        system.residual_costs = vec![ResidualCost {
+            submarket_id: SubmarketId(1),
+            cmo_per_mwh: 30.0,
+        }];
+        let unit = &mut system.thermal_plants[0].units[0];
+        unit.min_generation_mw = 5.0;
+        unit.min_up_time = 5;
+        unit.startup_trajectory_mw = vec![10.0, 20.0, 30.0];
+        let variable_values = HashMap::from([
+            (thermal_generation_name("TERM-1", "UNIT-1-1", 0), 7.5),
+            (thermal_commitment_name("TERM-1", "UNIT-1-1", 1), 0.0),
+        ]);
+        let temp_dir = TempDir::new().expect("failed to create temp dir");
+
+        write_thermal_csv(&system, &variable_values, temp_dir.path()).expect("write thermal csv");
+
+        let content = std::fs::read_to_string(temp_dir.path().join("resultado_termicas.csv"))
+            .expect("read thermal csv");
+        let expected = [
+            "ONS - Operador Nacional do Sistema Eletrico",
+            "LabDessem",
+            "",
+            "Descricao das colunas:",
+            "Usina: nome da usina termica",
+            "Unidade: codigo da unidade; 99 indica agregado da usina",
+            "Periodo: periodo do horizonte de estudo",
+            "GeracaoMW: geracao termica em MW",
+            "CVU: custo variavel unitario em R$/MWh",
+            "StatusOn: fracao do periodo original em que a unidade ou agregado ficou ligado",
+            "StatusOff: fracao do periodo original em que a unidade ou agregado ficou desligado",
+            "TempoPermanenciaOn: tempo consecutivo ligado em periodos",
+            "TempoPermanenciaOff: tempo consecutivo desligado em periodos",
+            "TempoResidualHoras: tempo residual fora do horizonte em horas caso a unidade acione no inicio do periodo",
+            "CustoResidual: custo residual fora do horizonte em R$ caso a unidade acione no inicio do periodo",
+            "CustoResidualIncremental: custo residual incremental fora do horizonte em R$ caso a unidade acione no inicio do periodo, usando max(CVU - CMO, 0)",
+            "",
+            "Usina;Unidade;Periodo;GeracaoMW;CVU;StatusOn;StatusOff;TempoPermanenciaOn;TempoPermanenciaOff;TempoResidualHoras;CustoResidual;CustoResidualIncremental",
+            "TERM-1;101;1;7.500000;50.000000;1.000000;0.000000;25;0;3.000000;2000.000000;800.000000",
+            "TERM-1;99;1;7.500000;50.000000;1.000000;0.000000;25;0;3.000000;2000.000000;800.000000",
+            "TERM-1;101;2;0.000000;50.000000;0.000000;1.000000;0;1;4.000000;3000.000000;1200.000000",
+            "TERM-1;99;2;0.000000;50.000000;0.000000;1.000000;0;1;4.000000;3000.000000;1200.000000",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(content, expected);
+    }
 }

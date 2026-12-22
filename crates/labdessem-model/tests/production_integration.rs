@@ -135,7 +135,10 @@ fn run_of_river_produces_gamma_v_near_zero() {
 fn high_head_plant_fits_successfully() {
     let result = fit_plant(&high_head_params()).unwrap();
 
-    assert!(!result.planes.is_empty());
+    assert_ne!(
+        result.planes,
+        [] as [labdessem_model::production::RawPlane; 0]
+    );
     assert!(
         result.deviation.relative < 0.15,
         "fit should be reasonably accurate"

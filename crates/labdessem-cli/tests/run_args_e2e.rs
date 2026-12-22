@@ -4,13 +4,11 @@
 //! lives in this one file, so the suite links a single extra test binary.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use labdessem_core::test_support::derived_case::DerivedCase;
 use tempfile::TempDir;
-
-const SOURCE_CASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/24Barras");
 
 /// Fast derivative of `examples/24Barras`: a single MILP with thermal unit commitment and no
 /// network, so HiGHS solves a MIP (the path that uses its thread pool) in about 2 s in a debug
@@ -29,34 +27,13 @@ const STUDY_CONFIG: &str = r#"{
 
 const USAGE_HINT: &str = "Run 'labdessem run --help' for usage.";
 
-/// Same copy as in `fpha_e2e.rs`; an integration test cannot import another one's helpers.
-fn copy_dir(source: &Path, destination: &Path) {
-    fs::create_dir_all(destination).expect("create a directory of the derived case");
-    for entry in fs::read_dir(source).expect("list a directory of examples/24Barras") {
-        let entry = entry.expect("read a directory entry of examples/24Barras");
-        let target = destination.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .expect("stat an entry of examples/24Barras");
-        if file_type.is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).expect("copy a file of examples/24Barras");
-        }
-    }
-}
-
 /// Copies `examples/24Barras/CAD` and `OPER` into a fresh temp dir with [`STUDY_CONFIG`]. The
 /// CLI only ever runs on such a copy.
-fn derived_case() -> TempDir {
-    let dir = TempDir::new().expect("create the derived-case temp dir");
-    let source = Path::new(SOURCE_CASE);
-    for subdir in ["CAD", "OPER"] {
-        copy_dir(&source.join(subdir), &dir.path().join(subdir));
-    }
-    fs::write(dir.path().join("study_config.json"), STUDY_CONFIG)
+fn derived_case() -> DerivedCase {
+    let case = DerivedCase::from_example("24Barras").expect("copy examples/24Barras");
+    case.write_config(STUDY_CONFIG)
         .expect("write study_config.json of the derived case");
-    dir
+    case
 }
 
 fn labdessem(current_dir: &Path, args: &[&str]) -> (Output, String) {

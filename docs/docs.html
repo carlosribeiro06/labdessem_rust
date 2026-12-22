@@ -211,6 +211,22 @@ labdessem run --help</code></pre>
           <li><code>resultado_rede.csv</code> — Network flows (when <code>rede=1</code>)</li>
           <li><code>resultado_cmobar.csv</code> — Nodal marginal costs per bus (when <code>rede=1</code>)</li>
         </ul>
+
+        <h3>Run markers</h3>
+        <p>Two JSON files in <code>RESULTADOS/</code> say whether the run finished:</p>
+        <ul>
+          <li><code>execucao_completa.json</code> is the last file a run writes, after every result file. It holds <code>versao_formato</code> (<code>1</code>), <code>status</code> (<code>completa</code>) and <code>arquivos</code>: the <code>nome</code> and the size in <code>bytes</code> of each result file of the run.</li>
+          <li><code>execucao.partial</code> is written before the case is read and deleted when the run finishes. It holds <code>versao_formato</code> (<code>1</code>), <code>status</code> (<code>em_andamento</code> or <code>falhou</code>) and <code>cadeia_erro</code>, the chain of errors of a failed run, from the outer error to the root cause.</li>
+        </ul>
+        <p>To tell whether a run finished:</p>
+        <ul>
+          <li>With <code>execucao_completa.json</code> present a run finished and wrote every file listed in <code>arquivos</code>, even if <code>execucao.partial</code> is there too. Both are there when that run did not get to delete <code>execucao.partial</code> at the end (it was killed, or the deletion failed), or when a later run stopped before it deleted anything: the files are then still those of the run that finished.</li>
+          <li>With only <code>execucao.partial</code> present the run did not finish. <code>em_andamento</code> also covers a killed process or a power loss, so it does not mean the run is still going.</li>
+          <li>A file in <code>RESULTADOS/</code> that is not in <code>arquivos</code> is not from this run.</li>
+          <li>Read <code>versao_formato</code> first. With a value other than <code>1</code>, do not read the other fields; the two rules above still hold. Ignore fields you do not know.</li>
+        </ul>
+        <p>Before it reads the case, <code>labdessem run</code> deletes the 14 result CSV files it can write, <code>execucao_completa.json</code> and the <code>.tmp</code> scratch file of each of those names, so a failed run does not leave the files of the previous run next to its marker. Every other file in <code>RESULTADOS/</code> (notes, backups, subdirectories) stays.</p>
+        <p>On Windows the directory is not synced before <code>execucao_completa.json</code> is written, so after a power loss the marker can be present while the rename of a CSV file is not. On other systems the directory is synced first.</p>
       </article>
     </div>
   </main>

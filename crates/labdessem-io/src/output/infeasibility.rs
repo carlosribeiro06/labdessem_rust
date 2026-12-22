@@ -1,11 +1,15 @@
 //! Infeasibility result writers.
 
-use std::path::Path;
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 use crate::error::IoError;
 use crate::output::{
-    NetworkInfeasibilityDto, OperationalLimitInfeasibilityDto, csv_with_header,
-    operational_limit_variable_label, write_csv_file,
+    NetworkInfeasibilityDto, OperationalLimitInfeasibilityDto, OutputFile,
+    common::{write_atomic, write_csv_header},
+    operational_limit_variable_label,
 };
 
 /// Write network infeasibilities to CSV.
@@ -13,7 +17,18 @@ pub fn write_network_infeasibility_csv(
     infeasibilities: &[NetworkInfeasibilityDto],
     output_dir: &Path,
 ) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::NetworkInfeasibility.file_name());
+    write_atomic(&path, |writer| {
+        write_network_infeasibility_rows(writer, infeasibilities)
+    })
+}
+
+fn write_network_infeasibility_rows<W: Write>(
+    writer: &mut W,
+    infeasibilities: &[NetworkInfeasibilityDto],
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "Estagio;Iteracao;Periodo;Ramo;Violacao_MW",
         &[
             ("Estagio", "estagio do processo iterativo"),
@@ -22,20 +37,20 @@ pub fn write_network_infeasibility_csv(
             ("Ramo", "identificador do ramo violado"),
             ("Violacao_MW", "magnitude da violacao em MW"),
         ],
-    );
+    )?;
 
     for record in infeasibilities {
-        csv.push_str(&format!(
-            "{};{};{};{};{:.4}\n",
+        writeln!(
+            writer,
+            "{};{};{};{};{:.4}",
             record.stage.label(),
             record.iteration,
             record.period,
             record.branch_name,
             record.violation_mw
-        ));
+        )?;
     }
 
-    write_csv_file(output_dir.join("resultado_inviabilidade_rede.csv"), csv)?;
     Ok(())
 }
 
@@ -44,7 +59,18 @@ pub fn write_operational_limit_infeasibility_csv(
     infeasibilities: &[OperationalLimitInfeasibilityDto],
     output_dir: &Path,
 ) -> Result<(), IoError> {
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::OperationalLimitInfeasibility.file_name());
+    write_atomic(&path, |writer| {
+        write_operational_limit_infeasibility_rows(writer, infeasibilities)
+    })
+}
+
+fn write_operational_limit_infeasibility_rows<W: Write>(
+    writer: &mut W,
+    infeasibilities: &[OperationalLimitInfeasibilityDto],
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "Estagio;Iteracao;Periodo;CodigoUsina;NomeUsina;Variavel;Unidade;ViolacaoInf;ViolacaoSup",
         &[
             ("Estagio", "estagio do processo iterativo"),
@@ -57,11 +83,12 @@ pub fn write_operational_limit_infeasibility_csv(
             ("ViolacaoInf", "violacao do limite inferior"),
             ("ViolacaoSup", "violacao do limite superior"),
         ],
-    );
+    )?;
 
     for record in infeasibilities {
-        csv.push_str(&format!(
-            "{};{};{};{};{};{};{};{:.4};{:.4}\n",
+        writeln!(
+            writer,
+            "{};{};{};{};{};{};{};{:.4};{:.4}",
             record.stage.label(),
             record.iteration,
             record.period,
@@ -71,17 +98,17 @@ pub fn write_operational_limit_infeasibility_csv(
             record.unit,
             record.lower_violation,
             record.upper_violation
-        ));
+        )?;
     }
 
-    write_csv_file(output_dir.join("resultado_inviabilidade_lim.csv"), csv)?;
     Ok(())
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::output::{IterationStageLabel, OperationalLimitInfeasibilityDto};
+    use crate::output::IterationStageLabel;
     use labdessem_core::system::OperationalLimitVariable;
     use std::fs;
     use tempfile::TempDir;
@@ -129,6 +156,21 @@ mod tests {
         assert!(file_path.exists());
 
         let contents = fs::read_to_string(file_path).unwrap();
-        assert!(contents.contains("LP-FIXED;2;10;123;PLANT_A;GER;MW;5.0000;0.0000"));
+        assert_eq!(
+            contents,
+            "ONS - Operador Nacional do Sistema Eletrico\nLabDessem\n\nDescricao das colunas:\n\
+             Estagio: estagio do processo iterativo\n\
+             Iteracao: numero da iteracao\n\
+             Periodo: periodo original\n\
+             CodigoUsina: codigo da usina\n\
+             NomeUsina: nome da usina\n\
+             Variavel: variavel do limite operativo\n\
+             Unidade: unidade de medida da variavel\n\
+             ViolacaoInf: violacao do limite inferior\n\
+             ViolacaoSup: violacao do limite superior\n\
+             \n\
+             Estagio;Iteracao;Periodo;CodigoUsina;NomeUsina;Variavel;Unidade;ViolacaoInf;ViolacaoSup\n\
+             LP-FIXED;2;10;123;PLANT_A;GER;MW;5.0000;0.0000\n"
+        );
     }
 }

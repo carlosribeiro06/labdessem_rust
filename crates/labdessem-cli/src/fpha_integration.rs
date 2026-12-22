@@ -269,7 +269,7 @@ mod tests {
         ignored_volume_window,
     };
 
-    use super::probe::{DerivedCase, computed_system};
+    use super::probe::{computed_system, fast_case};
     use super::{FphaComputeError, PlantFitFailure, fit_failure_text, ignored_window_warning};
 
     fn window(min: Option<f64>, max: Option<f64>) -> FphaConfigOverrides {
@@ -283,7 +283,7 @@ mod tests {
     /// Plant `code` of `examples/24Barras` with its VHA table: ITUTINGA (1) has one point,
     /// FURNAS (3) has a hundred.
     fn plant_with_geometry(code: usize) -> Result<HydroPlant, Box<dyn std::error::Error>> {
-        let case = DerivedCase::new("computed")?;
+        let case = fast_case("computed")?;
         let plant = read_study_from_path(case.path())?
             .hydro_plants
             .into_iter()
@@ -346,7 +346,7 @@ mod tests {
     fn fit_with_config_rows(
         rows: &[&str],
     ) -> Result<HashMap<HydroPlantId, FphaPlantResult>, Box<dyn std::error::Error>> {
-        let case = DerivedCase::new("computed")?;
+        let case = fast_case("computed")?;
         if !rows.is_empty() {
             let csv = format!("{CONFIG_HEADER}\n{}\n", rows.join("\n"));
             fs::write(case.path().join("CAD/CAD_FPHA_CONFIG.csv"), csv)?;

@@ -90,14 +90,14 @@ Arquivos centrais:
 
 ### `crates/labdessem-solver`
 
-Camada de interface com o solver `good_lp`.
+Camada de interface com o solver HiGHS, pelo crate `highs`.
 
 Responsabilidades:
 
 - transformar a estrutura do `Model` em variáveis do solver;
 - converter restrições e objetivo para expressões lineares;
 - resolver LP ou MILP;
-- aplicar o número de threads do HiGHS (`HighsProfile::threads`, que vem de `labdessem run --threads N`; 0 = automático). Os demais campos do `HighsProfile` são guardados, mas não são aplicados;
+- aplicar o número de threads do HiGHS (`HighsProfile::threads`, que vem de `labdessem run --threads N`; 0 = automático);
 - coletar valores primais;
 - coletar duais em problemas LP.
 
@@ -667,15 +667,14 @@ Exemplos no projeto:
 
 Os arquivos de saída ficam em:
 
-- [labdessem-simulation/src/lib.rs](C:/Users/carlo/OneDrive/Documentos/git/labdessem_rust/crates/labdessem-simulation/src/lib.rs)
+- `crates/labdessem-io/src/output/`
 
 O padrão usado hoje é:
 
-1. criar uma função `write_..._csv`;
-2. usar `csv_with_header(...)`;
-3. montar as linhas com `format!`;
-4. chamar `write_csv_file(...)`;
-5. registrar a escrita dentro de `write_results_csvs`.
+1. acrescentar a variante em `OutputFile` e a condição em `OutputPlan` (`catalog.rs`);
+2. criar `write_..._csv` num módulo de `crates/labdessem-io/src/output/`;
+3. escrever cabeçalho e linhas com `write_csv_header` e `writeln!`, dentro de `write_atomic`;
+4. chamar a função em `write_all_results`. A exceção é `write_fpha_computed`, que `run.rs` chama antes do solve, com o resultado do ajuste da FPHA.
 
 ### 11.1 Boas práticas para saída
 

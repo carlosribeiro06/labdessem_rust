@@ -4,7 +4,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-/// Largest accepted `--threads`: `good_lp` hands the count to `HiGHS` as an `i32`.
+/// Largest accepted `--threads`: HiGHS takes the thread count as an `i32`.
 const MAX_THREADS: u32 = i32::MAX.unsigned_abs();
 
 /// What `labdessem run` was asked to do.

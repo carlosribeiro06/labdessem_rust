@@ -8,7 +8,6 @@ repository.workspace = true
 description = "Unit Commitment formulation for LABDESSEM"
 
 [dependencies]
-labdessem-core = { path = "../labdessem-core" }
 
 [lints]
 workspace = true

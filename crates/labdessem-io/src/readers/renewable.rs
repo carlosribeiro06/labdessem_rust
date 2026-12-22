@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use csv::{ReaderBuilder, StringRecord};
 use labdessem_core::entities::{RenewablePlant, Submarket};
 use labdessem_core::ids::{BusId, RenewablePlantId};
 use labdessem_core::system::StudyHorizon;
 
 use crate::error::IoError;
-use crate::readers::common::{bus_id_or_dummy, log_read_file, submarket_id_by_name};
+use crate::readers::common::{
+    bus_id_or_dummy, csv_error, open_csv, parse_record_field, submarket_id_by_name,
+};
 
 /// Read renewable plants from CAD_REN.csv and OPER_REN.csv.
 pub fn read_renewable_plants(
@@ -77,15 +78,8 @@ fn read_renewable_catalog_table(
     path: impl AsRef<Path>,
 ) -> Result<Vec<RenewableCatalogRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
-
-    let headers = reader
-        .headers()
-        .map_err(IoError::from)?
+    let (mut reader, header_record) = open_csv(path, false)?;
+    let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())
         .collect::<Vec<_>>();
@@ -104,7 +98,7 @@ fn read_renewable_catalog_table(
 
     let mut rows = Vec::new();
     for record in reader.records() {
-        let record = record?;
+        let record = record.map_err(|error| csv_error(path, Some(&header_record), error))?;
         let first_field = record.get(codigo_idx).unwrap_or_default().trim();
         if first_field.is_empty() || first_field.starts_with('-') {
             continue;
@@ -112,16 +106,16 @@ fn read_renewable_catalog_table(
 
         let barra_text = record.get(barra_idx).unwrap_or_default().trim();
         rows.push(RenewableCatalogRow {
-            codigo: parse_record_usize(&record, codigo_idx, "Codigo", "CAD_REN.csv")?,
+            codigo: parse_record_field(&record, &header_record, codigo_idx, path)?,
             nome: record.get(nome_idx).unwrap_or_default().trim().to_string(),
             barra: if barra_text.is_empty() || barra_text == "-" {
                 None
             } else {
-                Some(parse_record_usize(
+                Some(parse_record_field(
                     &record,
+                    &header_record,
                     barra_idx,
-                    "Barra",
-                    "CAD_REN.csv",
+                    path,
                 )?)
             },
             submercado: record
@@ -139,15 +133,8 @@ fn read_renewable_operation_table(
     path: impl AsRef<Path>,
 ) -> Result<Vec<RenewableOperationRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
-
-    let headers = reader
-        .headers()
-        .map_err(IoError::from)?
+    let (mut reader, header_record) = open_csv(path, false)?;
+    let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())
         .collect::<Vec<_>>();
@@ -168,17 +155,17 @@ fn read_renewable_operation_table(
 
     let mut rows = Vec::new();
     for record in reader.records() {
-        let record = record?;
+        let record = record.map_err(|error| csv_error(path, Some(&header_record), error))?;
         let first_field = record.get(periodo_idx).unwrap_or_default().trim();
         if first_field.is_empty() || first_field.starts_with('-') {
             continue;
         }
 
         rows.push(RenewableOperationRow {
-            periodo: parse_record_usize(&record, periodo_idx, "Periodo", "OPER_REN.csv")?,
-            codigo: parse_record_usize(&record, codigo_idx, "Codigo", "OPER_REN.csv")?,
+            periodo: parse_record_field(&record, &header_record, periodo_idx, path)?,
+            codigo: parse_record_field(&record, &header_record, codigo_idx, path)?,
             _nome: record.get(nome_idx).unwrap_or_default().trim().to_string(),
-            ger_prog: parse_record_f64(&record, ger_prog_idx, "GerProg", "OPER_REN.csv")?,
+            ger_prog: parse_record_field(&record, &header_record, ger_prog_idx, path)?,
         });
     }
 
@@ -200,34 +187,6 @@ fn internal_periods_for_input_period(
     Ok(horizon.internal_periods_for_original(period))
 }
 
-fn parse_record_usize(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<usize, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
-}
-
-fn parse_record_f64(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<f64, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
-}
-
 #[derive(Debug)]
 struct RenewableCatalogRow {
     codigo: usize,
@@ -242,4 +201,43 @@ struct RenewableOperationRow {
     codigo: usize,
     _nome: String,
     ger_prog: f64,
+}
+
+#[cfg(test)]
+// Rationale: Tests use expect() for cleaner failure messages
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::read_renewable_catalog_table;
+
+    #[test]
+    fn empty_or_dash_bus_is_absent_and_other_text_names_the_column() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("CAD_REN.csv");
+        let header = "Codigo;Nome;Barra;Submercado";
+
+        std::fs::write(
+            &path,
+            format!("{header}\r\n1;A;-;SE\r\n2;B;;SE\r\n3;C;7;SE\r\n"),
+        )
+        .expect("write the csv");
+        let buses = read_renewable_catalog_table(&path)
+            .expect("empty and '-' are absent")
+            .iter()
+            .map(|row| row.barra)
+            .collect::<Vec<_>>();
+        assert_eq!(buses, [None, None, Some(7)]);
+
+        std::fs::write(&path, format!("{header}\r\n1;A;-;SE\r\n2;B;x;SE\r\n"))
+            .expect("write the csv");
+        let error = read_renewable_catalog_table(&path)
+            .map(|rows| rows.len())
+            .expect_err("'x' is not a bus");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "failed to parse {}: line 3: column 'Barra': invalid value 'x'",
+                path.display()
+            )
+        );
+    }
 }

@@ -80,7 +80,8 @@ pub struct AddedFlowCutLineDto {
 
 #[derive(Debug, Clone)]
 pub struct CmbRecordDto {
-    pub original_period: usize,
+    /// Internal period, 0-based.
+    pub period: usize,
     pub bus_id: usize,
     pub bus_name: String,
     pub submarket_name: String,

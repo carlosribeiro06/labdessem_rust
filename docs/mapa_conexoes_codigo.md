@@ -326,7 +326,7 @@ Arquivo:
 Papel:
 
 - pegar o `Model` abstrato;
-- criar o modelo concreto do `good_lp`;
+- apresentar o LP ao HiGHS, pelo crate `highs`, no `HighsSolver`;
 - chamar o solver;
 - coletar valores primais e duais.
 

@@ -6,9 +6,11 @@
 use labdessem_core::system::{OperationalLimitTarget, OperationalLimitVariable, System};
 
 use crate::indexing::Indexing;
+use crate::layout::{VarFamily, VarRef};
+use crate::row_layout::{BoundSide, RowRef};
 use crate::variables::Variables;
 
-use super::{ConstraintSense, LinearConstraint, LinearTerm, display_period, term};
+use super::{ConstraintSense, LinearConstraint, LinearTerm, term};
 
 /// Build future cost (Benders cut) constraints.
 ///
@@ -21,31 +23,40 @@ pub fn build_future_cost_constraints(
     indexing: &Indexing,
     variables: &Variables,
 ) -> Vec<LinearConstraint> {
-    let Some(future_cost) = variables.future_cost.first() else {
+    if variables.future_cost.is_empty() {
         return Vec::new();
-    };
+    }
     let horizon = system.horizon.periods;
 
     system
         .future_cost_cuts
         .iter()
-        .filter(|cut| cut.is_active)
-        .map(|cut| {
-            let mut terms = vec![term(future_cost, 1.0)];
+        .enumerate()
+        .filter(|(_, cut)| cut.is_active)
+        .map(|(position, cut)| {
+            let mut terms = vec![term(VarRef::new(VarFamily::FutureCost, 0), 1.0)];
 
-            for plant_entry_idx in 0..indexing.hydro_plant_entries.len() {
-                let coefficient = cut.coefficients[plant_entry_idx];
+            for (plant_entry_idx, &coefficient) in cut
+                .coefficients
+                .iter()
+                .enumerate()
+                .take(indexing.hydro_plant_entries.len())
+            {
                 if coefficient.abs() <= 1e-12 {
                     continue;
                 }
 
-                let final_volume =
-                    &variables.hydro_volume[plant_entry_idx * (horizon + 1) + horizon];
+                let final_volume = VarRef::new(
+                    VarFamily::HydroVolume,
+                    plant_entry_idx * (horizon + 1) + horizon,
+                );
                 terms.push(term(final_volume, -coefficient));
             }
 
             LinearConstraint {
-                name: format!("future_cost_cut[stage={},cut={}]", cut.stage_id, cut.cut_id),
+                row: RowRef::FutureCostCut {
+                    cut: position as u32,
+                },
                 terms,
                 sense: ConstraintSense::GreaterOrEqual,
                 rhs: cut.intercept,
@@ -58,25 +69,22 @@ pub fn build_future_cost_constraints(
 pub fn build_operational_limit_constraints(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
 ) -> Vec<LinearConstraint> {
     let horizon = system.horizon.periods;
     let mut constraints = Vec::new();
 
-    for limit in &system.operational_limits {
+    for (limit_idx, limit) in system.operational_limits.iter().enumerate() {
         for period in (limit.start_period - 1)..limit.end_period {
-            let terms =
-                operational_limit_terms(system, indexing, variables, limit, period, horizon);
+            let terms = operational_limit_terms(system, indexing, limit, period, horizon);
 
             if let Some(lower_bound) = limit.lower_bound {
                 let rhs = operational_limit_rhs(system, limit, lower_bound);
                 constraints.push(LinearConstraint {
-                    name: format!(
-                        "operational_limit_lower[p={},var={},t={}]",
-                        limit.plant_name,
-                        operational_limit_variable_label(limit.variable),
-                        display_period(period)
-                    ),
+                    row: RowRef::OperationalLimit {
+                        limit: limit_idx as u32,
+                        period: period as u32,
+                        side: BoundSide::Lower,
+                    },
                     terms: terms.clone(),
                     sense: ConstraintSense::GreaterOrEqual,
                     rhs,
@@ -86,12 +94,11 @@ pub fn build_operational_limit_constraints(
             if let Some(upper_bound) = limit.upper_bound {
                 let rhs = operational_limit_rhs(system, limit, upper_bound);
                 constraints.push(LinearConstraint {
-                    name: format!(
-                        "operational_limit_upper[p={},var={},t={}]",
-                        limit.plant_name,
-                        operational_limit_variable_label(limit.variable),
-                        display_period(period)
-                    ),
+                    row: RowRef::OperationalLimit {
+                        limit: limit_idx as u32,
+                        period: period as u32,
+                        side: BoundSide::Upper,
+                    },
                     terms: terms.clone(),
                     sense: ConstraintSense::LessOrEqual,
                     rhs,
@@ -131,22 +138,9 @@ fn operational_limit_rhs(
     }
 }
 
-fn operational_limit_variable_label(variable: OperationalLimitVariable) -> &'static str {
-    match variable {
-        OperationalLimitVariable::Generation => "GER",
-        OperationalLimitVariable::Spillage => "VERT",
-        OperationalLimitVariable::Volume => "VOL",
-        OperationalLimitVariable::Defluence => "DEFLU",
-        OperationalLimitVariable::Turbining => "TURB",
-        OperationalLimitVariable::Diversion => "QDES",
-        OperationalLimitVariable::Pumping => "QBOM",
-    }
-}
-
 fn operational_limit_terms(
     system: &System,
     indexing: &Indexing,
-    variables: &Variables,
     limit: &labdessem_core::system::OperationalLimit,
     period: usize,
     horizon: usize,
@@ -160,7 +154,7 @@ fn operational_limit_terms(
                 .filter(|(_, entry)| system.thermal_plants[entry.plant_idx].id == plant_id)
                 .map(|(entry_idx, _)| {
                     term(
-                        &variables.thermal_generation[entry_idx * horizon + period],
+                        VarRef::new(VarFamily::ThermalGeneration, entry_idx * horizon + period),
                         1.0,
                     )
                 })
@@ -174,7 +168,7 @@ fn operational_limit_terms(
                 .filter(|(_, entry)| system.hydro_plants[entry.plant_idx].id == plant_id)
                 .map(|(entry_idx, _)| {
                     term(
-                        &variables.hydro_generation[entry_idx * horizon + period],
+                        VarRef::new(VarFamily::HydroGeneration, entry_idx * horizon + period),
                         1.0,
                     )
                 })
@@ -187,7 +181,7 @@ fn operational_limit_terms(
                 .position(|entry| system.hydro_plants[entry.plant_idx].id == plant_id)
                 .expect("validated hydro plant should exist");
             vec![term(
-                &variables.hydro_spillage[plant_entry_idx * horizon + period],
+                VarRef::new(VarFamily::HydroSpillage, plant_entry_idx * horizon + period),
                 1.0,
             )]
         }
@@ -198,7 +192,10 @@ fn operational_limit_terms(
                 .position(|entry| system.hydro_plants[entry.plant_idx].id == plant_id)
                 .expect("validated hydro plant should exist");
             vec![term(
-                &variables.hydro_volume[plant_entry_idx * (horizon + 1) + period + 1],
+                VarRef::new(
+                    VarFamily::HydroVolume,
+                    plant_entry_idx * (horizon + 1) + period + 1,
+                ),
                 1.0,
             )]
         }
@@ -210,7 +207,7 @@ fn operational_limit_terms(
                 .filter(|(_, entry)| system.hydro_plants[entry.plant_idx].id == plant_id)
                 .map(|(entry_idx, _)| {
                     term(
-                        &variables.hydro_turbining[entry_idx * horizon + period],
+                        VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period),
                         1.0,
                     )
                 })
@@ -224,7 +221,7 @@ fn operational_limit_terms(
                 .filter(|(_, entry)| system.hydro_plants[entry.plant_idx].id == plant_id)
                 .map(|(entry_idx, _)| {
                     term(
-                        &variables.hydro_turbining[entry_idx * horizon + period],
+                        VarRef::new(VarFamily::HydroTurbining, entry_idx * horizon + period),
                         1.0,
                     )
                 })
@@ -235,7 +232,7 @@ fn operational_limit_terms(
                 .position(|entry| system.hydro_plants[entry.plant_idx].id == plant_id)
                 .expect("validated hydro plant should exist");
             terms.push(term(
-                &variables.hydro_spillage[plant_entry_idx * horizon + period],
+                VarRef::new(VarFamily::HydroSpillage, plant_entry_idx * horizon + period),
                 1.0,
             ));
             terms
@@ -247,7 +244,10 @@ fn operational_limit_terms(
                 .position(|entry| system.hydro_plants[entry.plant_idx].id == plant_id)
                 .expect("validated hydro plant should exist");
             vec![term(
-                &variables.hydro_diversion[plant_entry_idx * horizon + period],
+                VarRef::new(
+                    VarFamily::HydroDiversion,
+                    plant_entry_idx * horizon + period,
+                ),
                 1.0,
             )]
         }
@@ -258,7 +258,7 @@ fn operational_limit_terms(
                 .position(|entry| system.pumping_plants[entry.plant_idx].id == plant_id)
                 .expect("validated pumping plant should exist");
             vec![term(
-                &variables.pumping[plant_entry_idx * horizon + period],
+                VarRef::new(VarFamily::Pumping, plant_entry_idx * horizon + period),
                 1.0,
             )]
         }

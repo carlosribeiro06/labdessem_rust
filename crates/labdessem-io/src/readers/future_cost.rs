@@ -6,11 +6,9 @@ use crate::error::IoError;
 
 pub fn read_future_cost_cuts(path: impl AsRef<Path>) -> Result<Vec<FutureCostCut>, IoError> {
     let path = path.as_ref();
-    let bytes = fs::read(path).map_err(|error| {
-        IoError::invalid_data(format!(
-            "failed to read future cost binary {}: {error}",
-            path.display()
-        ))
+    let bytes = fs::read(path).map_err(|source| IoError::ReadFailed {
+        path: path.to_path_buf(),
+        source,
     })?;
     if bytes.len() < 8 {
         return Err(IoError::invalid_data(format!(
@@ -167,58 +165,36 @@ fn fb_get_f64_from_vector(bytes: &[u8], vector_pos: usize, index: usize) -> Resu
     read_fb_f64(bytes, element_pos)
 }
 
+fn fb_array<const N: usize>(bytes: &[u8], pos: usize) -> Result<[u8; N], IoError> {
+    bytes
+        .get(pos..pos + N)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(|| {
+            IoError::invalid_data(format!(
+                "FlatBuffers read out of bounds at byte range [{pos}, {})",
+                pos + N
+            ))
+        })
+}
+
 fn read_fb_u16(bytes: &[u8], pos: usize) -> Result<u16, IoError> {
-    let slice = bytes.get(pos..pos + 2).ok_or_else(|| {
-        IoError::invalid_data(format!(
-            "FlatBuffers read out of bounds at byte range [{pos}, {})",
-            pos + 2
-        ))
-    })?;
-    Ok(u16::from_le_bytes([slice[0], slice[1]]))
+    fb_array(bytes, pos).map(u16::from_le_bytes)
 }
 
 fn read_fb_u32(bytes: &[u8], pos: usize) -> Result<u32, IoError> {
-    let slice = bytes.get(pos..pos + 4).ok_or_else(|| {
-        IoError::invalid_data(format!(
-            "FlatBuffers read out of bounds at byte range [{pos}, {})",
-            pos + 4
-        ))
-    })?;
-    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    fb_array(bytes, pos).map(u32::from_le_bytes)
 }
 
 fn read_fb_i32(bytes: &[u8], pos: usize) -> Result<i32, IoError> {
-    let slice = bytes.get(pos..pos + 4).ok_or_else(|| {
-        IoError::invalid_data(format!(
-            "FlatBuffers read out of bounds at byte range [{pos}, {})",
-            pos + 4
-        ))
-    })?;
-    Ok(i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    fb_array(bytes, pos).map(i32::from_le_bytes)
 }
 
 fn read_fb_u64(bytes: &[u8], pos: usize) -> Result<u64, IoError> {
-    let slice = bytes.get(pos..pos + 8).ok_or_else(|| {
-        IoError::invalid_data(format!(
-            "FlatBuffers read out of bounds at byte range [{pos}, {})",
-            pos + 8
-        ))
-    })?;
-    Ok(u64::from_le_bytes([
-        slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
-    ]))
+    fb_array(bytes, pos).map(u64::from_le_bytes)
 }
 
 fn read_fb_f64(bytes: &[u8], pos: usize) -> Result<f64, IoError> {
-    let slice = bytes.get(pos..pos + 8).ok_or_else(|| {
-        IoError::invalid_data(format!(
-            "FlatBuffers read out of bounds at byte range [{pos}, {})",
-            pos + 8
-        ))
-    })?;
-    Ok(f64::from_le_bytes([
-        slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
-    ]))
+    fb_array(bytes, pos).map(f64::from_le_bytes)
 }
 
 fn read_fb_bool(bytes: &[u8], pos: usize) -> Result<bool, IoError> {

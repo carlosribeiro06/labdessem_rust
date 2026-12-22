@@ -5,32 +5,29 @@
 //! It also rebuilds the fit context (`ProductionFunction`, `FittingBounds`) of each plant so tests
 //! can compare the LP envelope with the production function on the same grids.
 //!
-//! Derived cases are copies of `examples/24Barras` inside a temporary directory; the source case
-//! is only ever read.
+//! Derived cases are `labdessem_core::test_support` copies of `examples/24Barras` inside a
+//! temporary directory; the source case is only ever read.
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use labdessem_core::entities::HydroFphaSegment;
 use labdessem_core::ids::HydroPlantId;
 use labdessem_core::system::System;
+use labdessem_io::read_study_from_path;
 use labdessem_io::readers::read_fpha_config;
-use labdessem_io::{read_study_config, read_study_from_path};
 use labdessem_model::constraints::{ConstraintSense, LinearConstraint};
 use labdessem_model::production::{
     FitPlantParams, FittingBounds, ProductionFunction, build_fit_params, build_grid,
     build_long_term_mean_inflow_table, compute_alpha_fpha, fit_context,
 };
-use labdessem_model::{Model, SolveMode};
-use tempfile::TempDir;
+use labdessem_model::{Model, RowRef, SolveMode, VarFamily};
 
 use super::{FphaComputeError, FphaComputeResult, fit_failure_text};
 
-/// Official example every derived case is copied from. Read-only.
-const SOURCE_CASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/24Barras");
+pub(crate) use labdessem_core::test_support::derived_case::DerivedCase;
 
 fn fast_study_config(fpha_mode: &str) -> String {
     format!(
@@ -48,242 +45,13 @@ fn fast_study_config(fpha_mode: &str) -> String {
     )
 }
 
-fn invalid_input(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+pub(crate) fn fast_case(fpha_mode: &str) -> io::Result<DerivedCase> {
+    let case = DerivedCase::from_example("24Barras")?;
+    case.write_config(&fast_study_config(fpha_mode))?;
+    Ok(case)
 }
 
-fn invalid_data(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn copy_dir_recursive(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
-}
-
-/// Splits a line into its content and its trailing `\r\n` / `\n`, so edits preserve line endings.
-fn split_terminator(line: &str) -> (&str, &str) {
-    let content = line.trim_end_matches(['\r', '\n']);
-    (content, &line[content.len()..])
-}
-
-/// Temporary copy of `examples/24Barras` (`CAD`, `OPER`) with the fast `study_config.json`.
-///
-/// Dropping the value deletes the copy. Every edit helper resolves its `relative` path below the
-/// copy and rejects absolute paths and `..`, so nothing can reach the source case.
-#[derive(Debug)]
-pub(crate) struct DerivedCase {
-    dir: TempDir,
-}
-
-impl DerivedCase {
-    /// Copies `CAD` and `OPER` and writes the fast configuration with `"FPHA": <fpha_mode>`.
-    pub(crate) fn new(fpha_mode: &str) -> io::Result<Self> {
-        let dir = TempDir::new()?;
-        let source = Path::new(SOURCE_CASE);
-        for subdir in ["CAD", "OPER"] {
-            copy_dir_recursive(&source.join(subdir), &dir.path().join(subdir))?;
-        }
-        fs::write(
-            dir.path().join("study_config.json"),
-            fast_study_config(fpha_mode),
-        )?;
-        Ok(Self { dir })
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        self.dir.path()
-    }
-
-    fn resolve(&self, relative: &str) -> io::Result<PathBuf> {
-        let relative_path = Path::new(relative);
-        if relative_path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-        {
-            return Err(invalid_input(format!(
-                "{relative}: derived-case paths must be relative and free of `..`"
-            )));
-        }
-        Ok(self.dir.path().join(relative_path))
-    }
-
-    /// Drops the data lines whose first `;` field, trimmed, equals `plant_code`; keeps the header.
-    /// Returns the number of dropped lines.
-    pub(super) fn remove_plant_rows(&self, relative: &str, plant_code: u32) -> io::Result<usize> {
-        let path = self.resolve(relative)?;
-        let text = fs::read_to_string(&path)?;
-        let mut kept = String::with_capacity(text.len());
-        let mut removed = 0;
-        for (index, line) in text.split_inclusive('\n').enumerate() {
-            let (content, _) = split_terminator(line);
-            let first_field = content.split(';').next().unwrap_or_default();
-            let is_plant_row =
-                index > 0 && first_field.trim().parse::<u32>().ok() == Some(plant_code);
-            if is_plant_row {
-                removed += 1;
-            } else {
-                kept.push_str(line);
-            }
-        }
-        fs::write(path, kept)?;
-        Ok(removed)
-    }
-
-    /// Inserts a copy of the first data line whose first `;` field, trimmed, equals `plant_code`
-    /// right after it; keeps the line terminator. Returns the 1-based file line of the copy.
-    pub(super) fn duplicate_plant_row(&self, relative: &str, plant_code: u32) -> io::Result<usize> {
-        let path = self.resolve(relative)?;
-        let text = fs::read_to_string(&path)?;
-        let mut rewritten = String::with_capacity(text.len());
-        let mut copy_line = None;
-        for (index, line) in text.split_inclusive('\n').enumerate() {
-            rewritten.push_str(line);
-            let (content, terminator) = split_terminator(line);
-            let first_field = content.split(';').next().unwrap_or_default();
-            let is_plant_row =
-                index > 0 && first_field.trim().parse::<u32>().ok() == Some(plant_code);
-            if is_plant_row && copy_line.is_none() {
-                if terminator.is_empty() {
-                    rewritten.push('\n');
-                }
-                rewritten.push_str(content);
-                rewritten.push_str(terminator);
-                copy_line = Some(index + 2);
-            }
-        }
-        let copy_line = copy_line.ok_or_else(|| {
-            invalid_input(format!("{relative}: no data row for plant {plant_code}"))
-        })?;
-        fs::write(path, rewritten)?;
-        Ok(copy_line)
-    }
-
-    /// Removes the named columns (matched against the trimmed header fields) from every line.
-    pub(super) fn drop_columns(&self, relative: &str, columns: &[&str]) -> io::Result<()> {
-        let path = self.resolve(relative)?;
-        let text = fs::read_to_string(&path)?;
-        let header_line = text
-            .split_inclusive('\n')
-            .next()
-            .ok_or_else(|| invalid_data(format!("{relative}: file is empty")))?;
-        let header_fields: Vec<&str> = split_terminator(header_line)
-            .0
-            .split(';')
-            .map(str::trim)
-            .collect();
-        let mut dropped = Vec::with_capacity(columns.len());
-        for column in columns {
-            let index = header_fields
-                .iter()
-                .position(|field| field == column)
-                .ok_or_else(|| {
-                    invalid_input(format!(
-                        "{relative}: column {column} not found in the header"
-                    ))
-                })?;
-            dropped.push(index);
-        }
-
-        let mut rewritten = String::with_capacity(text.len());
-        for line in text.split_inclusive('\n') {
-            let (content, terminator) = split_terminator(line);
-            if content.trim().is_empty() {
-                rewritten.push_str(line);
-                continue;
-            }
-            let fields: Vec<&str> = content.split(';').collect();
-            if fields.len() != header_fields.len() {
-                return Err(invalid_data(format!(
-                    "{relative}: line has {} fields, the header has {}",
-                    fields.len(),
-                    header_fields.len()
-                )));
-            }
-            let remaining: Vec<&str> = fields
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| !dropped.contains(index))
-                .map(|(_, field)| *field)
-                .collect();
-            rewritten.push_str(&remaining.join(";"));
-            rewritten.push_str(terminator);
-        }
-        fs::write(path, rewritten)
-    }
-
-    /// Sets the `column` field (matched against the trimmed header fields) to `value` on every data
-    /// line whose first `;` field, trimmed, equals `plant_code`; keeps every other field and the
-    /// line terminator. Returns the number of changed lines.
-    pub(super) fn set_cell(
-        &self,
-        relative: &str,
-        plant_code: u32,
-        column: &str,
-        value: &str,
-    ) -> io::Result<usize> {
-        let path = self.resolve(relative)?;
-        let text = fs::read_to_string(&path)?;
-        let header_line = text
-            .split_inclusive('\n')
-            .next()
-            .ok_or_else(|| invalid_data(format!("{relative}: file is empty")))?;
-        let header_fields: Vec<&str> = split_terminator(header_line)
-            .0
-            .split(';')
-            .map(str::trim)
-            .collect();
-        let column_index = header_fields
-            .iter()
-            .position(|field| *field == column)
-            .ok_or_else(|| {
-                invalid_input(format!(
-                    "{relative}: column {column} not found in the header"
-                ))
-            })?;
-
-        let mut rewritten = String::with_capacity(text.len());
-        let mut changed = 0;
-        for (index, line) in text.split_inclusive('\n').enumerate() {
-            let (content, terminator) = split_terminator(line);
-            if index == 0 || content.trim().is_empty() {
-                rewritten.push_str(line);
-                continue;
-            }
-            let mut fields: Vec<&str> = content.split(';').collect();
-            if fields.len() != header_fields.len() {
-                return Err(invalid_data(format!(
-                    "{relative}: line has {} fields, the header has {}",
-                    fields.len(),
-                    header_fields.len()
-                )));
-            }
-            if fields[0].trim().parse::<u32>().ok() == Some(plant_code) {
-                fields[column_index] = value;
-                changed += 1;
-            }
-            rewritten.push_str(&fields.join(";"));
-            rewritten.push_str(terminator);
-        }
-        fs::write(path, rewritten)?;
-        Ok(changed)
-    }
-
-    pub(super) fn remove_file(&self, relative: &str) -> io::Result<()> {
-        fs::remove_file(self.resolve(relative)?)
-    }
-}
-
-/// Runs the computed-FPHA sequence of `run_and_print` in `main.rs` (`compute_fpha`,
+/// Runs the computed-FPHA sequence of `execute` in `run.rs` (`compute_fpha`,
 /// `finalize_fpha_injection`). `write_fpha_computed` is not called.
 pub(super) fn computed_system(case: &Path) -> Result<(System, FphaComputeResult), Box<dyn Error>> {
     let mut system = read_study_from_path(case)?;
@@ -303,20 +71,20 @@ pub(super) struct EnvelopeRow {
     pub(super) spillage_mw_per_m3s: f64,
 }
 
-fn coefficients_of(row: &LinearConstraint, variable_prefix: &str) -> Vec<f64> {
+fn coefficients_of(row: &LinearConstraint, family: VarFamily) -> Vec<f64> {
     row.terms
         .iter()
-        .filter(|term| term.variable.starts_with(variable_prefix))
+        .filter(|term| term.var.family == family)
         .map(|term| term.coefficient)
         .collect()
 }
 
-fn single_coefficient(row: &LinearConstraint, variable_prefix: &str) -> f64 {
-    let coefficients = coefficients_of(row, variable_prefix);
+fn single_coefficient(row: &LinearConstraint, family: VarFamily) -> f64 {
+    let coefficients = coefficients_of(row, family);
     assert!(
         coefficients.len() == 1,
-        "{}: expected exactly one {variable_prefix} term, found {}",
-        row.name,
+        "{:?}: expected exactly one {family:?} term, found {}",
+        row.row,
         coefficients.len()
     );
     coefficients[0]
@@ -325,16 +93,16 @@ fn single_coefficient(row: &LinearConstraint, variable_prefix: &str) -> f64 {
 fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
     assert!(
         row.sense == ConstraintSense::LessOrEqual,
-        "{}: an FPHA row must be an upper bound on generation",
-        row.name
+        "{:?}: an FPHA row must be an upper bound on generation",
+        row.row
     );
-    let generation = coefficients_of(row, "hydro_generation[");
+    let generation = coefficients_of(row, VarFamily::HydroGeneration);
     assert!(
         !generation.is_empty() && generation.iter().all(|coefficient| *coefficient == 1.0),
-        "{}: every generation term must have coefficient 1",
-        row.name
+        "{:?}: every generation term must have coefficient 1",
+        row.row
     );
-    let turbining = coefficients_of(row, "hydro_turbining[");
+    let turbining = coefficients_of(row, VarFamily::HydroTurbining);
     let unit_turbining = *turbining
         .first()
         .expect("an FPHA row must contain at least one turbining term");
@@ -342,15 +110,15 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
         turbining
             .iter()
             .all(|coefficient| *coefficient == unit_turbining),
-        "{}: unit turbining coefficients differ: {turbining:?}",
-        row.name
+        "{:?}: unit turbining coefficients differ: {turbining:?}",
+        row.row
     );
 
-    let volume = coefficients_of(row, "hydro_volume[");
+    let volume = coefficients_of(row, VarFamily::HydroVolume);
     assert!(
         volume.len() == 2 && volume[0] == volume[1],
-        "{}: expected two equal hydro_volume terms (the halves on the period-mean volume), found {volume:?}",
-        row.name
+        "{:?}: expected two equal hydro_volume terms (the halves on the period-mean volume), found {volume:?}",
+        row.row
     );
 
     // The row carries turbining and spillage in hm3 per period; `flow_conversion` converts back
@@ -361,11 +129,11 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
         rhs_mw: row.rhs,
         volume_mw_per_hm3: -(volume[0] + volume[1]),
         turbining_mw_per_m3s: -unit_turbining * flow_conversion,
-        spillage_mw_per_m3s: -single_coefficient(row, "hydro_spillage[") * flow_conversion,
+        spillage_mw_per_m3s: -single_coefficient(row, VarFamily::HydroSpillage) * flow_conversion,
     }
 }
 
-/// Period-2 `hydro_fpha` rows of the plant named `plant_name` (as stored in the `System`).
+/// Period-2 `hydro_fpha` rows of the plant named `plant_name` in `system`.
 ///
 /// Period 2 is the first period whose row has both volume slots free: the period-1 row has no
 /// slot-0 term and carries half the initial-volume term in its right-hand side.
@@ -374,19 +142,25 @@ fn envelope_row(row: &LinearConstraint, flow_conversion: f64) -> EnvelopeRow {
 /// m3/s and hm3 per period. A plant without rows yields an empty vector.
 pub(super) fn lp_fpha_rows(
     model: &Model,
+    system: &System,
     plant_name: &str,
     flow_conversion: f64,
 ) -> Vec<EnvelopeRow> {
-    let prefix = format!("hydro_fpha[p={plant_name},");
+    let entry = model
+        .indexing
+        .hydro_plant_entries
+        .iter()
+        .position(|entry| system.hydro_plants[entry.plant_idx].name == plant_name);
     model
         .constraints
         .hydro_fpha()
         .into_iter()
         .filter(|row| {
-            // Exact `,t=2]` suffix: `t=12` and above must never match.
-            row.name
-                .strip_prefix(&prefix)
-                .is_some_and(|rest| rest.starts_with("seg=") && rest.ends_with(",t=2]"))
+            // Base-0 period 1 is `t=2`; `RowRef::HydroFpha::plant` indexes the plant entries.
+            matches!(
+                row.row,
+                RowRef::HydroFpha { plant, period: 1, .. } if Some(plant as usize) == entry
+            )
         })
         .map(|row| envelope_row(row, flow_conversion))
         .collect()
@@ -500,290 +274,10 @@ pub(super) fn evaluation_grid_nodes(ctx: &FitContext, n: usize) -> Vec<(f64, f64
         .collect()
 }
 
-/// Paths of every file below `root`, relative to `root`, sorted.
-fn files_below(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                pending.push(entry.path());
-            } else {
-                let relative = entry
-                    .path()
-                    .strip_prefix(root)
-                    .map_err(io::Error::other)?
-                    .to_path_buf();
-                files.push(relative);
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
-#[test]
-fn probe_derived_case_copies_official_example() {
-    // Arrange
-    let source = Path::new(SOURCE_CASE);
-
-    // Act
-    let case = DerivedCase::new("computed").expect("derived case from examples/24Barras");
-
-    // Assert
-    for subdir in ["CAD", "OPER"] {
-        let source_dir = source.join(subdir);
-        let copy_dir = case.path().join(subdir);
-        let source_files = files_below(&source_dir).expect("list source files");
-        let copied_files = files_below(&copy_dir).expect("list copied files");
-        assert!(
-            !source_files.is_empty(),
-            "examples/24Barras/{subdir} has no files"
-        );
-        assert_eq!(
-            copied_files, source_files,
-            "{subdir}: copied file list differs"
-        );
-        for relative in &source_files {
-            let original = fs::read(source_dir.join(relative)).expect("read source file");
-            let copy = fs::read(copy_dir.join(relative)).expect("read copied file");
-            assert!(
-                original == copy,
-                "{subdir}/{}: copied bytes differ from the source",
-                relative.display()
-            );
-        }
-    }
-    let config = read_study_config(case.path().join("study_config.json"))
-        .expect("read the copy's study_config.json");
-    assert!(
-        config.fpha.is_computed(),
-        "FPHA must be computed, got {}",
-        config.fpha
-    );
-}
-
-#[test]
-fn probe_derived_case_edits_stay_local() {
-    // Arrange
-    let source = Path::new(SOURCE_CASE);
-    let geometry = "CAD/CAD_GEOMETRIA_UHE.csv";
-    let plants = "CAD/CAD_UHE.csv";
-    let fpha_table = "OPER/OPER_FPHA.csv";
-    let snapshots: Vec<(&str, Vec<u8>)> = [geometry, plants, fpha_table]
-        .into_iter()
-        .map(|relative| {
-            let bytes = fs::read(source.join(relative)).expect("snapshot source file");
-            (relative, bytes)
-        })
-        .collect();
-    let source_geometry = fs::read_to_string(source.join(geometry)).expect("read source geometry");
-    let source_plants = fs::read_to_string(source.join(plants)).expect("read source plants");
-    let case = DerivedCase::new("computed").expect("derived case from examples/24Barras");
-
-    // Act
-    let removed = case
-        .remove_plant_rows(geometry, 2)
-        .expect("remove plant 2 rows from CAD_GEOMETRIA_UHE.csv");
-    case.drop_columns(plants, &["Perda.m", "Eficiencia"])
-        .expect("drop Perda.m and Eficiencia from CAD_UHE.csv");
-    case.remove_file(fpha_table)
-        .expect("remove OPER_FPHA.csv from the copy");
-
-    // Assert
-    assert!(removed > 0, "plant 2 has rows in CAD_GEOMETRIA_UHE.csv");
-    let edited_geometry =
-        fs::read_to_string(case.path().join(geometry)).expect("read edited geometry");
-    assert_eq!(
-        edited_geometry.lines().next(),
-        source_geometry.lines().next(),
-        "the header must be kept"
-    );
-    assert_eq!(
-        edited_geometry.lines().count(),
-        source_geometry.lines().count() - removed,
-        "only the plant 2 rows may be dropped"
-    );
-    for line in edited_geometry.lines().skip(1) {
-        let first_field = line.split(';').next().unwrap_or_default().trim();
-        assert_ne!(first_field, "2", "a plant 2 row survived: {line}");
-    }
-
-    let edited_plants = fs::read_to_string(case.path().join(plants)).expect("read edited plants");
-    let header: Vec<&str> = edited_plants
-        .lines()
-        .next()
-        .expect("edited CAD_UHE.csv keeps its header")
-        .split(';')
-        .collect();
-    let source_header_width = source_plants
-        .lines()
-        .next()
-        .expect("source CAD_UHE.csv has a header")
-        .split(';')
-        .count();
-    assert!(
-        !header.contains(&"Perda.m") && !header.contains(&"Eficiencia"),
-        "dropped columns still in the header: {header:?}"
-    );
-    assert_eq!(header.len(), source_header_width - 2);
-    for line in edited_plants.lines() {
-        assert_eq!(line.split(';').count(), header.len(), "ragged line: {line}");
-    }
-
-    assert!(
-        !case.path().join(fpha_table).exists(),
-        "OPER_FPHA.csv must be gone from the copy"
-    );
-    for (relative, bytes) in &snapshots {
-        let current =
-            fs::read(source.join(relative)).expect("examples/24Barras file must still exist");
-        assert!(
-            current == *bytes,
-            "examples/24Barras/{relative} changed while editing the derived case"
-        );
-    }
-}
-
-#[test]
-fn probe_derived_case_sets_a_cell() -> Result<(), Box<dyn Error>> {
-    // Arrange
-    let plants = "CAD/CAD_UHE.csv";
-    let source_path = Path::new(SOURCE_CASE).join(plants);
-    let source_bytes = fs::read(&source_path)?;
-    let source_text = String::from_utf8(source_bytes.clone())?;
-    let source_lines: Vec<&str> = source_text.split_inclusive('\n').collect();
-    let header: Vec<&str> = source_lines
-        .first()
-        .ok_or("source CAD_UHE.csv is empty")?
-        .split(';')
-        .map(str::trim)
-        .collect();
-    let column = header
-        .iter()
-        .position(|field| *field == "Perda.m")
-        .ok_or("Perda.m is not in the header of CAD_UHE.csv")?;
-    let plant_line = source_lines
-        .iter()
-        .skip(1)
-        .position(|line| line.split(';').next().map(str::trim) == Some("0"))
-        .ok_or("CAD_UHE.csv has no row for plant 0")?
-        + 1;
-    let case = DerivedCase::new("computed")?;
-    fs::write(case.path().join("CAD/ragged.csv"), "Codigo;Valor\n0;1;2\n")?;
-
-    // Act
-    let changed = case.set_cell(plants, 0, "Perda.m", "0")?;
-    let unknown_column = case.set_cell(plants, 0, "NoSuchColumn", "0");
-    let ragged_line = case.set_cell("CAD/ragged.csv", 0, "Valor", "9");
-
-    // Assert
-    assert_eq!(changed, 1, "plant 0 has exactly one row in CAD_UHE.csv");
-    assert!(
-        matches!(&unknown_column, Err(error) if error.kind() == io::ErrorKind::InvalidInput),
-        "an unknown column must be InvalidInput, got {unknown_column:?}"
-    );
-    assert!(
-        matches!(&ragged_line, Err(error) if error.kind() == io::ErrorKind::InvalidData),
-        "a line with the wrong field count must be InvalidData, got {ragged_line:?}"
-    );
-    let edited_text = fs::read_to_string(case.path().join(plants))?;
-    let edited_lines: Vec<&str> = edited_text.split_inclusive('\n').collect();
-    assert_eq!(edited_lines.len(), source_lines.len());
-    let mut differing_cells = Vec::new();
-    for (index, (source_line, edited_line)) in source_lines.iter().zip(&edited_lines).enumerate() {
-        let (source_content, source_terminator) = split_terminator(source_line);
-        let (edited_content, edited_terminator) = split_terminator(edited_line);
-        assert_eq!(
-            edited_terminator, source_terminator,
-            "line {index}: terminator changed"
-        );
-        let source_fields: Vec<&str> = source_content.split(';').collect();
-        let edited_fields: Vec<&str> = edited_content.split(';').collect();
-        assert_eq!(
-            edited_fields.len(),
-            source_fields.len(),
-            "line {index}: field count changed"
-        );
-        for (cell, (source_field, edited_field)) in
-            source_fields.iter().zip(&edited_fields).enumerate()
-        {
-            if source_field != edited_field {
-                differing_cells.push((index, cell, *edited_field));
-            }
-        }
-    }
-    assert_eq!(differing_cells, [(plant_line, column, "0")]);
-    assert!(
-        fs::read(&source_path)? == source_bytes,
-        "examples/24Barras/{plants} changed while editing the derived case"
-    );
-    Ok(())
-}
-
-#[test]
-fn probe_derived_case_duplicates_a_row() -> Result<(), Box<dyn Error>> {
-    // Arrange
-    let tailrace = "CAD/CAD_TAILRACE.csv";
-    let source_path = Path::new(SOURCE_CASE).join(tailrace);
-    let source_bytes = fs::read(&source_path)?;
-    let source_text = String::from_utf8(source_bytes.clone())?;
-    let source_lines: Vec<&str> = source_text.split_inclusive('\n').collect();
-    let plant_index = source_lines
-        .iter()
-        .skip(1)
-        .position(|line| line.split(';').next().map(str::trim) == Some("1"))
-        .ok_or("CAD_TAILRACE.csv has no row for plant 1")?
-        + 1;
-    let case = DerivedCase::new("computed")?;
-    fs::write(
-        case.path().join("CAD/no_final_newline.csv"),
-        "Codigo;Valor\n0;1\n5;2",
-    )?;
-    fs::write(case.path().join("CAD/crlf.csv"), "Codigo;Valor\r\n0;1\r\n")?;
-
-    // Act
-    let copy_line = case.duplicate_plant_row(tailrace, 1)?;
-    let missing_plant = case.duplicate_plant_row(tailrace, 99);
-    let unterminated = case.duplicate_plant_row("CAD/no_final_newline.csv", 5)?;
-    let crlf = case.duplicate_plant_row("CAD/crlf.csv", 0)?;
-
-    // Assert
-    assert_eq!(copy_line, plant_index + 2, "the copy follows the plant row");
-    assert!(
-        matches!(&missing_plant, Err(error) if error.kind() == io::ErrorKind::InvalidInput),
-        "a plant without a row must be InvalidInput, got {missing_plant:?}"
-    );
-    let edited_text = fs::read_to_string(case.path().join(tailrace))?;
-    let edited_lines: Vec<&str> = edited_text.split_inclusive('\n').collect();
-    assert_eq!(edited_lines.len(), source_lines.len() + 1);
-    assert_eq!(edited_lines[plant_index], source_lines[plant_index]);
-    assert_eq!(edited_lines[plant_index + 1], source_lines[plant_index]);
-    let mut without_copy = edited_lines.clone();
-    without_copy.remove(plant_index + 1);
-    assert_eq!(without_copy, source_lines, "only one line may be added");
-    assert_eq!(unterminated, 4);
-    assert_eq!(
-        fs::read_to_string(case.path().join("CAD/no_final_newline.csv"))?,
-        "Codigo;Valor\n0;1\n5;2\n5;2"
-    );
-    assert_eq!(crlf, 3);
-    assert_eq!(
-        fs::read_to_string(case.path().join("CAD/crlf.csv"))?,
-        "Codigo;Valor\r\n0;1\r\n0;1\r\n"
-    );
-    assert!(
-        fs::read(&source_path)? == source_bytes,
-        "examples/24Barras/{tailrace} changed while editing the derived case"
-    );
-    Ok(())
-}
-
 #[test]
 fn probe_lp_rows_match_injected_segments() {
     // Arrange
-    let case = DerivedCase::new("computed").expect("derived case from examples/24Barras");
+    let case = fast_case("computed").expect("derived case from examples/24Barras");
     let (system, _result) = computed_system(case.path()).expect("computed system");
     let contexts = fit_contexts(case.path(), &system).expect("fit contexts");
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
@@ -803,7 +297,7 @@ fn probe_lp_rows_match_injected_segments() {
         let q_max = ctx.pf.max_turbined_m3s();
 
         // Act
-        let rows = lp_fpha_rows(&model, &plant.name, flow_conversion);
+        let rows = lp_fpha_rows(&model, &system, &plant.name, flow_conversion);
 
         // Assert
         assert!(
@@ -840,7 +334,7 @@ fn probe_lp_rows_match_injected_segments() {
 #[test]
 fn probe_fit_context_reproduces_pipeline_alpha() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
+    let case = fast_case("computed")?;
     let (system, result) = computed_system(case.path())?;
     let evaluation_nodes_per_axis = 7;
 
@@ -896,7 +390,7 @@ fn pipeline_alpha_matches_adr033_values() -> Result<(), Box<dyn Error>> {
         ("FUNIL-GRANDE", 1.011_552, 3),
         ("FURNAS", 0.989_872, 5),
     ];
-    let case = DerivedCase::new("computed")?;
+    let case = fast_case("computed")?;
     let (_, result) = computed_system(case.path())?;
 
     assert_eq!(result.plant_results.len(), EXPECTED.len());

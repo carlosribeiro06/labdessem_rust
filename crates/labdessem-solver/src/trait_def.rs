@@ -9,6 +9,9 @@ use crate::{Basis, LpTemplate, RowBatch, SolutionView, SolverError, SolverStatis
 ///
 /// Requires `Send` but not `Sync`: C solver handles maintain mutable
 /// internal state that is not thread-safe.
+///
+/// A backend that does not keep the model resident documents that on its type and does not
+/// claim warm start or patch semantics.
 pub trait SolverInterface: Send {
     /// Backend-specific profile type for solver configuration.
     type Profile: Copy + PartialEq + Default + Send;
@@ -20,33 +23,74 @@ pub trait SolverInterface: Send {
 
     /// Load a pre-assembled LP, replacing any previous model.
     ///
-    /// The template must pass `validate()` before calling this method.
-    /// After load, the solver is ready for `solve()`.
-    fn load_model(&mut self, template: &LpTemplate);
+    /// The template is consumed. After load, the solver is ready for `solve()`.
+    ///
+    /// The next `solve` after `load_model` starts cold: the backend carries no basis,
+    /// factorization, solution or hot-start data of the previous model into it, and only a basis
+    /// passed to `solve` warms it. Stages derived from duals (LP-CALC-CMO, ADR-015) rely on this.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolverError::InvalidTemplate` if the template fails `LpTemplate::validate`, and
+    /// `SolverError::UnsupportedRow` if a row is a range or has no usable bound; the model loaded
+    /// before the call stays loaded.
+    fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError>;
 
     /// Add a batch of constraint rows to the current model.
     ///
     /// Used for iterative cut addition without rebuilding the entire model.
-    /// The batch must pass `validate(num_cols)` before calling.
-    fn add_rows(&mut self, rows: &RowBatch);
+    /// The terms of each appended row are ordered by column ascending and, inside one column, in
+    /// the order of the batch: the order `load_model` gives the same content.
+    ///
+    /// A backend that keeps the model resident applies the change to the loaded model; the next
+    /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
+    /// made after `load_model` and before its first `solve` leave that solve cold.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolverError::InvalidRowBatch` if the batch fails `RowBatch::validate` for the
+    /// current column count, `SolverError::UnsupportedRow` if a row is a range or has no usable
+    /// bound, and `SolverError::InternalError` if no model is loaded. In all three cases the model
+    /// is unchanged.
+    fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError>;
 
     /// Update row bounds at specified indices.
     ///
-    /// # Panics
+    /// A backend that keeps the model resident applies the change to the loaded model; the next
+    /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
+    /// made after `load_model` and before its first `solve` leave that solve cold.
     ///
-    /// - `indices.len() != lower.len()`
-    /// - `indices.len() != upper.len()`
-    /// - Any index >= current row count
-    fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]);
+    /// # Errors
+    ///
+    /// Returns `SolverError::InvalidBoundsPatch` if `lower` or `upper` is not as long as `indices`
+    /// or an index is >= the current row count, and `SolverError::InternalError` if no model is
+    /// loaded. In both cases the model is unchanged. A backend that keeps the model resident also
+    /// returns `SolverError::InternalError` when it fails to apply the patch.
+    fn set_row_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError>;
 
     /// Update column bounds at specified indices.
     ///
-    /// # Panics
+    /// A backend that keeps the model resident applies the change to the loaded model; the next
+    /// `solve` may start from the state of the previous `solve` of the same loaded model. Changes
+    /// made after `load_model` and before its first `solve` leave that solve cold.
     ///
-    /// - `indices.len() != lower.len()`
-    /// - `indices.len() != upper.len()`
-    /// - Any index >= current column count
-    fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]);
+    /// # Errors
+    ///
+    /// Returns `SolverError::InvalidBoundsPatch` if `lower` or `upper` is not as long as `indices`
+    /// or an index is >= the current column count, and `SolverError::InternalError` if no model is
+    /// loaded. In both cases the model is unchanged. A backend that keeps the model resident also
+    /// returns `SolverError::InternalError` when it fails to apply the patch.
+    fn set_col_bounds(
+        &mut self,
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+    ) -> Result<(), SolverError>;
 
     /// Solve the LP, optionally warm-starting from a basis.
     ///
@@ -56,15 +100,16 @@ pub trait SolverInterface: Send {
     /// # Arguments
     ///
     /// * `basis` - Optional warm-start basis. If provided and compatible,
-    ///   the solver uses it as a starting point. Incompatible bases are
-    ///   silently ignored (statistics track rejection count).
+    ///   the solver uses it as a starting point. A backend may ignore the
+    ///   basis; one that does says so in its type documentation (for example
+    ///   [`HighsSolver`](crate::HighsSolver)).
     ///
     /// # Errors
     ///
     /// Returns `SolverError` on terminal failure conditions:
     /// - `Infeasible`: No feasible solution exists
     /// - `Unbounded`: Objective is unbounded
-    /// - `NumericalDifficulty`: Solver encountered numerical issues
+    /// - `NumericalDifficulty`: The solver ended without being able to prove the result
     /// - `TimeLimitExceeded`: Wall-clock time limit exceeded
     /// - `IterationLimit`: Simplex iteration limit exceeded
     /// - `InternalError`: Unexpected solver error
@@ -74,7 +119,17 @@ pub trait SolverInterface: Send {
     ///
     /// Resizes `out` if necessary to match current model dimensions.
     /// Call after a successful `solve()` to capture the basis for warm-start.
-    fn get_basis(&mut self, out: &mut Basis);
+    ///
+    /// The status of a row is the one of the model handed to the solver. A backend that hands a
+    /// row over in another form than it was declared says so in its type documentation: with
+    /// [`HighsSolver`](crate::HighsSolver), a `>=` row is handed over negated, so `Lower` and
+    /// `Upper` appear swapped on it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SolverError` when there is no basis of a solved LP to read, or when the model
+    /// changed after the solve, and leaves `out` as it was.
+    fn get_basis(&mut self, out: &mut Basis) -> Result<(), SolverError>;
 
     /// Return accumulated solve statistics.
     ///
@@ -89,6 +144,7 @@ pub trait SolverInterface: Send {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::BasisStatus;
@@ -120,44 +176,67 @@ mod tests {
         }
     }
 
+    fn check_patch(
+        indices: &[usize],
+        lower: &[f64],
+        upper: &[f64],
+        count: usize,
+    ) -> Result<(), SolverError> {
+        if indices.len() != lower.len()
+            || indices.len() != upper.len()
+            || indices.iter().any(|&idx| idx >= count)
+        {
+            return Err(SolverError::InvalidBoundsPatch(
+                "lengths differ or an index is out of range".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     impl SolverInterface for NoopSolver {
         type Profile = MockProfile;
 
         fn apply_profile(&mut self, _profile: &Self::Profile) {}
 
-        fn load_model(&mut self, template: &LpTemplate) {
+        fn load_model(&mut self, template: LpTemplate) -> Result<(), SolverError> {
+            template.validate().map_err(SolverError::InvalidTemplate)?;
             self.num_cols = template.num_cols;
             self.num_rows = template.num_rows;
             self.primal = vec![0.0; template.num_cols];
             self.dual = vec![0.0; template.num_rows];
             self.reduced_costs = vec![0.0; template.num_cols];
+            Ok(())
         }
 
-        fn add_rows(&mut self, rows: &RowBatch) {
+        fn add_rows(&mut self, rows: &RowBatch) -> Result<(), SolverError> {
+            rows.validate(self.num_cols)
+                .map_err(SolverError::InvalidRowBatch)?;
             self.num_rows += rows.num_rows;
             self.dual.resize(self.num_rows, 0.0);
+            Ok(())
         }
 
-        fn set_row_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
-            assert_eq!(indices.len(), lower.len());
-            assert_eq!(indices.len(), upper.len());
-            for &idx in indices {
-                assert!(idx < self.num_rows, "row index out of range");
-            }
+        fn set_row_bounds(
+            &mut self,
+            indices: &[usize],
+            lower: &[f64],
+            upper: &[f64],
+        ) -> Result<(), SolverError> {
+            check_patch(indices, lower, upper, self.num_rows)
         }
 
-        fn set_col_bounds(&mut self, indices: &[usize], lower: &[f64], upper: &[f64]) {
-            assert_eq!(indices.len(), lower.len());
-            assert_eq!(indices.len(), upper.len());
-            for &idx in indices {
-                assert!(idx < self.num_cols, "column index out of range");
-            }
+        fn set_col_bounds(
+            &mut self,
+            indices: &[usize],
+            lower: &[f64],
+            upper: &[f64],
+        ) -> Result<(), SolverError> {
+            check_patch(indices, lower, upper, self.num_cols)
         }
 
         fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
             self.stats.solve_count += 1;
             self.stats.success_count += 1;
-            self.stats.first_try_successes += 1;
 
             Ok(SolutionView {
                 objective: 0.0,
@@ -169,14 +248,11 @@ mod tests {
             })
         }
 
-        fn get_basis(&mut self, out: &mut Basis) {
+        fn get_basis(&mut self, out: &mut Basis) -> Result<(), SolverError> {
             out.resize(self.num_cols, self.num_rows);
-            for status in &mut out.col_status {
-                *status = BasisStatus::Lower;
-            }
-            for status in &mut out.row_status {
-                *status = BasisStatus::Basic;
-            }
+            out.col_status.fill(BasisStatus::Lower);
+            out.row_status.fill(BasisStatus::Basic);
+            Ok(())
         }
 
         fn statistics(&self) -> SolverStatistics {
@@ -195,9 +271,9 @@ mod tests {
     #[test]
     fn noop_solver_implements_trait() {
         fn assert_send<T: Send>() {}
-        assert_send::<NoopSolver>();
-
         fn accepts<S: SolverInterface>(_: &S) {}
+
+        assert_send::<NoopSolver>();
         let solver = NoopSolver::new();
         accepts(&solver);
     }
@@ -230,7 +306,7 @@ mod tests {
             col_domains: vec![VariableDomain::Continuous; 2],
         };
 
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
 
         let result = solver.solve(None);
         assert!(result.is_ok());
@@ -261,11 +337,11 @@ mod tests {
             col_domains: vec![VariableDomain::Continuous; 3],
         };
 
-        solver.load_model(&template);
+        solver.load_model(template).expect("valid template");
         let _ = solver.solve(None);
 
         let mut basis = Basis::new(0, 0);
-        solver.get_basis(&mut basis);
+        solver.get_basis(&mut basis).expect("the noop basis");
 
         assert_eq!(basis.col_status.len(), 3);
         assert_eq!(basis.row_status.len(), 2);
