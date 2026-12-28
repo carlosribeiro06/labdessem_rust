@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-28
+
 ### Added
 - `labdessem run --threads N` sets how many threads HiGHS uses, like DESSEM's `UCTPAR` / `-c`; it can come before or after `CASE_DIR`, and `--threads=N` works too
   - Without the flag HiGHS keeps its automatic default, half the logical CPUs rounded up, and the run and its output do not change; with it the run header adds a `Threads:` line
@@ -42,8 +44,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The files come from `OutputPlan::from_config` on the `study_config.json` of the run, not from listing the directory, so a foreign file cannot enter the marker. A planned file that is missing stops the run with `Error: cannot read the size of <path>: <cause>`, no marker is written, and `execucao.partial` becomes `falhou`
   - The run writes it after the last result file and before it deletes `execucao.partial`, so a crash in between leaves both and the success marker rules. On Unix the directory is synced before the marker, so the renames of the CSV files are on disk first; on Windows it is not, and after a power loss the marker can be present while a CSV rename is not
   - The standard error text and the exit code of a successful run do not change
+- A bit-for-bit golden comparison of what `labdessem run` computes, in `testdata/golden/`: 11 variants of `examples/24Barras` (network on and off, both execution modes, UCT, UCH, EngMax, computed FPHA, the flow-cut loop, pumping, renewable and operational limits, and a run that stops on an infeasible max swallowing), each with a `bits.golden` (objectives, row and column counts, a digest of the CMO solution, CMB and CMO) and a `csv.golden` (every result file byte for byte, apart from the `TempoResolucaoSeg` column)
+  - One variant runs in a plain `cargo test`; all of them run with `cargo test -p labdessem-cli --features slow-tests golden`. `testdata/golden/README.md` says how to recapture (`LABDESSEM_BLESS_GOLDEN=1`) and lists every recapture since the first one
+- A `profiling` Cargo profile (release code generation with line tables) and a `heap_profile` test binary in `labdessem-simulation` that runs one case under dhat (behind `slow-tests`); `docs/perf/profiling.md` describes how to profile time and memory
+- Performance and memory reports in `docs/perf/`: the baseline (`e0-baseline.md`), the results of each change (`e1-results.md`, `e3-backend.md`, `e4-results.md`) and the memory and build time of the dense network by size (`dense-network.md`)
+- `DEBT.md`, the register of known technical debt, and the contributor rules in `.claude/rules/` (`io-disk.md`, `memory.md`, `performance.md`, `solver-contract.md`, `testing.md`)
 
 ### Changed
+- The workspace pins Rust 1.100.0, with rustfmt and clippy, in `rust-toolchain.toml`; rustup installs that toolchain on the first build in the checkout
+  - The golden comparison is bit for bit, so it holds only while the compiler under it does not change. The result contract and the premises the pin does not cover (the C library math, the system C/C++ compiler, the CPU class and the `CFLAGS`/`CXXFLAGS`/`RUSTFLAGS` of the build) are in `ARCHITECTURE.md`
+- `labdessem-io` no longer depends on `labdessem-solver`, and `labdessem-uc` no longer depends on `labdessem-core`; no version in `Cargo.lock` changes
 - **BREAKING**: `SolverInterface::set_row_bounds` and `set_col_bounds` return `Result<(), SolverError>`, and the new `SolverError::InvalidBoundsPatch(String)` reports a patch the solver cannot apply
   - Before: both returned `()`; `HighsSolver` panicked when `lower` or `upper` had another length than `indices` and when an index was past the last row or column, returned without a word when no model was loaded, and kept the first `HiGHS` error of a patch until the next `solve`, which returned it
   - Now: both return `Result<(), SolverError>`. A length or index error returns `SolverError::InvalidBoundsPatch` (`invalid bounds patch: 2 indices for 1 lower bounds`, `invalid bounds patch: row index 3 is out of range for 3 rows`), and a call with no model loaded returns `SolverError::InternalError` (`no model loaded`), like `add_rows`. The checks run in that order before `HiGHS` is called, and the model stays as it was. An error of `HiGHS` is returned by the patch itself, with the name of the C function (a repeated column index fails in `set_col_bounds` now), and the next `solve` no longer carries it
@@ -167,7 +177,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - To migrate, build terms with `LinearTerm { var: VarRef::new(family, idx), coefficient }` and `ObjectiveTerm { var, coefficient }`, read `term.var` (family and `idx()`) instead of `term.variable` and look a name up with `Variables::get(term.var)` where one is needed, delete the `SolverError::DuplicateVariable` arm and read `row` and `var` in the two unknown-variable variants, put a `VarRef` (or any `Clone` key) in the `key` of the network entries, and drop the `&Variables` argument from the eleven calls
 - **BREAKING**: `LinearConstraint` has a new field `row` that names the row by a typed reference, and the `ConstraintSet` filters select rows by it instead of by name prefix
   - Before: `LinearConstraint { name, terms, sense, rhs }`; the 14 filters of `ConstraintSet` (`demand_balance`, `hydro_balance`, `thermal_min_up_down`, `thermal_ramps`, `max_swallowing` and the others) kept the rows whose `name` started with a fixed prefix
-  - Now: `LinearConstraint { row: RowRef, name, terms, sense, rhs }`; every builder sets `row`, the flow-cut rows of `labdessem-simulation` included, and the UC rows carry `RowRef::Uc(UcRowRef)`; the 14 filters keep the rows whose `row.family()` is in a `RowFamily` list, which are the same rows in the same order; the names stay for now. `BoundSide`, `RowFamily`, `RowRef` and `RowLayout` are new and exported from the crate root; `RowLayout::from_constraints(&ConstraintSet, horizon)` returns the row range of each family and `ModelError::RowFamilyNotContiguous { family }` or `ModelError::RowLayoutMismatch { family, row }` when the rows are not grouped by family, or a balance row is off its (major, period) place, or the flow-cut rows are not ordered (upper, lower) pairs
+  - Now: `LinearConstraint { row: RowRef, name, terms, sense, rhs }`; every builder sets `row`, the flow-cut rows of `labdessem-simulation` included, and the UC rows carry `RowRef::Uc(UcRowRef)`; the 14 filters keep the rows whose `row.family()` is in a `RowFamily` list, which are the same rows in the same order; the names stay until an entry below removes them. `BoundSide`, `RowFamily`, `RowRef` and `RowLayout` are new and exported from the crate root; `RowLayout::from_constraints(&ConstraintSet, horizon)` returns the row range of each family and `ModelError::RowFamilyNotContiguous { family }` or `ModelError::RowLayoutMismatch { family, row }` when the rows are not grouped by family, or a balance row is off its (major, period) place, or the flow-cut rows are not ordered (upper, lower) pairs
   - No run changes: the rows, names, terms and their order are identical (golden comparison without recapture), and the allocation ceiling is unchanged at 103177 blocks
   - To migrate, add `row: RowRef::..` to every `LinearConstraint { .. }` literal, with the `u32` indices that the name of the row spells (see the doc of `RowRef`), and add the two new variants to exhaustive matches on `ModelError`
 - **BREAKING**: `SolutionAccessor` reads the primal values from the column layout and the duals from the row layout of the model that produced the solution, the CMB reads its flow-cut duals the same way, and `IterativeSimulationResult` carries both layouts
@@ -199,7 +209,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `labdessem-solver` uses the `highs` crate 2.0.0 directly instead of `good_lp` 1.15.0, and HiGHS stays 1.11.0 (`highs-sys` 1.12.1)
   - `HighsSolver` keeps its name, its export and the `SolverInterface`, and the next entry describes how it holds the problem; `fnv` 1.0.7 becomes a direct dependency of the crate and `good_lp` leaves `Cargo.lock`
   - No run changes: every result file and objective is bit-identical (golden comparison without recapture), because the problem reaches HiGHS in the same form (column and row order, signed zeros, `>=` rows stored as `-expr <= -rhs`, status mapping and objective summation order)
-  - A `threads` count above `i32::MAX` in a `HighsProfile` makes `HighsSolver::solve` return `SolverError::InternalError` instead of panicking inside the `highs` crate
   - On the allocation-ceiling run, the heap blocks drop from 86956 to 29023
 - `HighsSolver` keeps one resident HiGHS instance for its whole life, instead of rebuilding the HiGHS problem on every `solve`
   - `load_model` passes the whole LP to the instance once, which drops the basis of the previous model, so the next `solve` starts cold. `set_row_bounds`, `set_col_bounds` and `add_rows` are applied to that instance, and a `solve` after one of them continues from the basis HiGHS kept. A basis passed to `solve` is ignored; the `# Resident model` section of the `HighsSolver` docs has the whole contract
@@ -449,6 +458,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New `EngMaxBounds` storage in `labdessem-core`
 - New `engmax.rs` module in `labdessem-simulation` for bounds initialization and recalculation
 - Design document: `docs/design/engmax-formulation.md`
+
+### Changed
+- `HydroPlant` struct now includes `volume_level_table` and `tailrace_coefficients` fields
+- Hydro reader loads geometry data from optional CSV files
+- Simulation orchestrator recalculates EngMax bounds after each major solve stage
+- Model constraints include EngMax when enabled via `extend_with_engmax()`
+
+## [0.10.0] - 2026-10-23
+
+### Added
 - **New crate `labdessem-fpha`**: FPHA (Função de Produção Hidrelétrica Aproximada) fitting pipeline
   - Computes hyperplanes from VHA geometry using Qhull convex hull
   - Pipeline stages: hull fitting → α correction → γₛ secant → plane reduction → deviation metrics
@@ -471,10 +490,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **I/O orchestrator**: centralized output writing in `labdessem-io`
 
 ### Changed
-- `HydroPlant` struct now includes `volume_level_table` and `tailrace_coefficients` fields
-- Hydro reader loads geometry data from optional CSV files
-- Simulation orchestrator recalculates EngMax bounds after each major solve stage
-- Model constraints include EngMax when enabled via `extend_with_engmax()`
 - **I/O centralization**: migrated all CSV writers from `labdessem-simulation` to `labdessem-io`
   - Hydro, thermal, renewable, pumping, network, and infeasibility writers
   - Unified FPHA I/O with column aliases and deviation columns
@@ -690,7 +705,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `labdessem-common`: shared utilities
 - Example cases: 3Barras, 24Barras
 
-[Unreleased]: https://github.com/carlosribeiro06/labdessem_rust/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/carlosribeiro06/labdessem_rust/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/carlosribeiro06/labdessem_rust/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/carlosribeiro06/labdessem_rust/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/carlosribeiro06/labdessem_rust/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/carlosribeiro06/labdessem_rust/compare/v0.10.0...v0.11.0

@@ -278,12 +278,16 @@ Current outputs include:
 
 With `EngMax = 1`, `resultado_hidreletricas.csv` also holds the `EngMaxHM3` and `EngMaxM3s` columns. They are filled only on the `99;99` row of each plant and hold the plant bound that built the final `LP-CALC-CMO` model. The value is raw and may exceed `TurbinamentoMaxHM3`/`TurbinamentoMaxM3s`. The file's own preamble states this meaning.
 
+When the solved model has no hydro commitment column (`UCH = 0`, for example), `StatusOn` and `StatusOff` of `resultado_hidreletricas.csv` count a unit as on in the internal periods where it generates more than 1e-8 MW.
+
 When network treatment is enabled, the run also writes:
 
 - `resultado_rede.csv`
 - `resultado_linhas_adicionadas.csv`
 - `resultado_inviabilidade_rede.csv`
 - `resultado_cmobar.csv` (nodal marginal costs per bus)
+
+`resultado_cmobar.csv` has one row per original period, numbered from 1, and per bus, the angle reference bus included, with the CMB in R$/MWh: the LP value divided by the internal period duration and averaged over the internal periods of the original period, weighted by duration. Where no flow-cut row binds, the CMB equals the `PiDemanda` of the bus's submarket.
 
 ### Run markers
 
@@ -313,6 +317,8 @@ cd labdessem_rust
 ```
 
 For an existing clone, run `git submodule update --init --recursive`.
+
+The checkout pins Rust 1.100.0 (with rustfmt and clippy) in `rust-toolchain.toml`; rustup installs it on the first build. The bit-for-bit golden results in `testdata/golden/` assume that toolchain.
 
 `labdessem-model` compiles the vendored qhull C sources with the `cc` crate, so the C/C++ compiler listed under Solver Requirements is also needed for that crate.
 
@@ -372,6 +378,8 @@ The banner, the run header and the final summary are printed on stderr. The file
   Swallowing:  0 plant-periods above the recomputed max swallowing bound (0 above a zero bound)
 ```
 
+Before the first solve, stderr also gets one line with the estimated resident memory the run adds to the loaded case: `Estimated resident memory besides the loaded system: <total> MiB (<15 terms>)`, each term with its name and size in MiB. It is an estimate, not the resident set of the process: on `examples/24Barras` it is 37.5 MiB against a process of 41.7 MiB. `docs/perf/e4-results.md` has the measurements and the limits.
+
 Warnings and other log events go to stderr as well, at `WARN` level by default. Set `RUST_LOG` to change the level:
 
 ```bash
@@ -399,7 +407,7 @@ cargo check
 
 ## Solver Requirements
 
-The workspace solves through the `HiGHS` solver, used via the `highs` crate.
+The workspace solves through the `HiGHS` solver, used via the `highs` crate. Building it needs CMake, a C/C++ compiler and `libclang`, which generates the HiGHS bindings; on Linux, install your distribution's CMake, GCC or Clang, and libclang packages.
 
 On Windows, the current toolchain typically requires:
 

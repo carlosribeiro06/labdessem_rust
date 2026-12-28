@@ -67,9 +67,10 @@ cargo install --path crates/labdessem-cli</code></pre>
 
         <h3>Requirements</h3>
         <ul>
-          <li>Rust 1.70 or later</li>
+          <li>Rust 1.100.0, pinned in <code>rust-toolchain.toml</code>: rustup installs it on the first build in the checkout</li>
           <li>CMake (for HiGHS solver compilation)</li>
           <li>C and C++ compiler (Visual Studio Build Tools on Windows, GCC/Clang on Linux), for HiGHS and the vendored qhull</li>
+          <li>LLVM/Clang with <code>libclang</code>, which generates the HiGHS bindings; on Windows, set <code>LIBCLANG_PATH</code> if it is not found</li>
         </ul>
 
         <h2 id="quick-start">Quick Start</h2>
@@ -140,7 +141,7 @@ labdessem run --help</code></pre>
             </tr>
             <tr>
               <td><code>labdessem-solver</code></td>
-              <td>Optimization backend integration through <code>good_lp</code> with HiGHS.</td>
+              <td>Optimization backend: one resident HiGHS model per solver, through the <code>highs</code> crate.</td>
             </tr>
             <tr>
               <td><code>labdessem-simulation</code></td>
@@ -189,7 +190,7 @@ labdessem run --help</code></pre>
         <p>After a successful run, CSV files are written to <code>RESULTADOS/</code>:</p>
         <ul>
           <li><code>resultado_termicas.csv</code> — Thermal generation and commitment</li>
-          <li><code>resultado_hidreletricas.csv</code> — Hydro generation, turbining, spillage. When <code>EngMax=1</code>, the columns <code>EngMaxHM3</code> and <code>EngMaxM3s</code> hold the plant maximum swallowing (MM eq. 9.34):
+          <li><code>resultado_hidreletricas.csv</code> — Hydro generation, turbining, spillage. When the solved model has no hydro commitment column (<code>UCH=0</code>, for example), <code>StatusOn</code> and <code>StatusOff</code> count a unit as on in the internal periods where it generates more than 1e-8 MW. When <code>EngMax=1</code>, the columns <code>EngMaxHM3</code> and <code>EngMaxM3s</code> hold the plant maximum swallowing (MM eq. 9.34):
             <ul>
               <li>They are filled only on the plant aggregate rows <code>99;99</code>, and are empty on unit rows and when max swallowing is off.</li>
               <li>The value is the bound that built the final <code>LP-CALC-CMO</code> model.</li>
@@ -200,6 +201,9 @@ labdessem run --help</code></pre>
           <li><code>resultado_renovaveis.csv</code> — Renewable generation</li>
           <li><code>resultado_elevatorias.csv</code> — Pumping plant operation</li>
           <li><code>resultado_cmosist.csv</code> — Marginal operating costs (PiDemanda and CMO)</li>
+          <li><code>resultado_processo_iter.csv</code> — One row per solve: stage, iteration, row and column counts, objective, status and solve time</li>
+          <li><code>resultado_rest_lim.csv</code> — Operational limits as configured</li>
+          <li><code>resultado_inviabilidade_lim.csv</code> — Operational limit infeasibilities</li>
           <li><code>resultado_fcf_eco.csv</code> — Future cost cut values (when <code>FCF=1</code>)</li>
           <li><code>resultado_fpha_computed.csv</code> — Computed FPHA planes, one row per plane (when <code>FPHA="computed"</code>):
             <ul>
@@ -209,7 +213,9 @@ labdessem run --help</code></pre>
             </ul>
           </li>
           <li><code>resultado_rede.csv</code> — Network flows (when <code>rede=1</code>)</li>
-          <li><code>resultado_cmobar.csv</code> — Nodal marginal costs per bus (when <code>rede=1</code>)</li>
+          <li><code>resultado_linhas_adicionadas.csv</code> — Lines that received flow cuts, with flow and capacity (when <code>rede=1</code>)</li>
+          <li><code>resultado_inviabilidade_rede.csv</code> — Network infeasibilities (when <code>rede=1</code>)</li>
+          <li><code>resultado_cmobar.csv</code> — Nodal marginal cost (CMB) per bus (when <code>rede=1</code>): one row per original period, numbered from 1, and per bus, the angle reference bus included, with the CMB in R$/MWh</li>
         </ul>
 
         <h3>Run markers</h3>
