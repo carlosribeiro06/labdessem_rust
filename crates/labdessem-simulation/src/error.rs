@@ -2,8 +2,8 @@
 
 use std::{error::Error, fmt};
 
-use labdessem_model::ModelError;
 use labdessem_model::hydro_geometry::GeometryError;
+use labdessem_model::{ModelError, RowFamily};
 use labdessem_network::NetworkError;
 use labdessem_solver::SolverError;
 
@@ -12,8 +12,15 @@ use crate::workflow::IterationStage;
 /// Errors that can occur during simulation.
 #[derive(Debug)]
 pub enum SimulationError {
-    /// Error from the optimization solver.
-    Solver(SolverError),
+    /// Error from the optimization solver, with the solve it came from.
+    Solver {
+        /// Stage whose solve failed.
+        stage: IterationStage,
+        /// Iteration of that stage.
+        iteration: usize,
+        /// Error the solver returned.
+        source: SolverError,
+    },
     /// Error from network model construction or computation.
     Network(NetworkError),
     /// Error while building the optimization model.
@@ -40,12 +47,35 @@ pub enum SimulationError {
         /// `engmax[p=..,t=..]` names, ordered by plant, then period.
         rows: Vec<String>,
     },
+    /// The solution has no dual for a row the published prices need: the row is not in the model
+    /// or its position is past the end of the dual vector. `index` is the submarket, plant or
+    /// branch of the row and `period` its 0-based period.
+    MissingDualRow {
+        /// Family of the missing row.
+        family: RowFamily,
+        /// Submarket, plant or branch index of the row.
+        index: usize,
+        /// 0-based period of the row.
+        period: usize,
+    },
+    /// The flow-cut rows of the model are not one pair per cut of the set the prices are
+    /// computed for.
+    FlowCutCountMismatch {
+        /// Number of cuts in the set.
+        expected: usize,
+        /// Number of (upper, lower) row pairs in the model.
+        got: usize,
+    },
 }
 
 impl fmt::Display for SimulationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Solver(error) => write!(f, "{error}"),
+            Self::Solver {
+                stage,
+                iteration,
+                source,
+            } => write!(f, "{} #{iteration:02}: {source}", stage.label()),
             Self::Network(error) => write!(f, "{error}"),
             Self::Model(error) => write!(f, "{error}"),
             Self::IterativeProcess(message) => write!(f, "{message}"),
@@ -65,6 +95,14 @@ impl fmt::Display for SimulationError {
                 stage.label(),
                 rows.join(", ")
             ),
+            Self::MissingDualRow {
+                family,
+                index,
+                period,
+            } => write!(f, "no dual for {family:?} row {index} period {period}"),
+            Self::FlowCutCountMismatch { expected, got } => {
+                write!(f, "{got} flow-cut row pairs for {expected} cuts")
+            }
         }
     }
 }
@@ -72,20 +110,16 @@ impl fmt::Display for SimulationError {
 impl Error for SimulationError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Solver(error) => Some(error),
+            Self::Solver { source, .. } => Some(source),
             Self::Network(error) => Some(error),
             Self::Model(error) => Some(error),
             Self::Geometry(error) => Some(error),
             Self::IterativeProcess(_)
             | Self::PartialEffectiveHead { .. }
-            | Self::MaxSwallowingInfeasible { .. } => None,
+            | Self::MaxSwallowingInfeasible { .. }
+            | Self::MissingDualRow { .. }
+            | Self::FlowCutCountMismatch { .. } => None,
         }
-    }
-}
-
-impl From<SolverError> for SimulationError {
-    fn from(value: SolverError) -> Self {
-        Self::Solver(value)
     }
 }
 
@@ -111,7 +145,7 @@ impl From<GeometryError> for SimulationError {
 mod tests {
     use std::error::Error;
 
-    use labdessem_model::ModelError;
+    use labdessem_model::{ModelError, RowFamily};
 
     use super::SimulationError;
     use crate::workflow::IterationStage;
@@ -132,6 +166,27 @@ mod tests {
             "max swallowing: LP #01 is infeasible with the max swallowing rows and feasible without them; the solution without them exceeds engmax[p=UHE-ENG,t=1], engmax[p=UHE-ENG,t=2]"
         );
         assert!(error.source().is_none());
+    }
+
+    #[test]
+    fn missing_dual_row_and_flow_cut_count_mismatch_display() {
+        let missing = SimulationError::MissingDualRow {
+            family: RowFamily::DemandBalance,
+            index: 2,
+            period: 5,
+        };
+        let mismatch = SimulationError::FlowCutCountMismatch {
+            expected: 7,
+            got: 6,
+        };
+
+        assert_eq!(
+            missing.to_string(),
+            "no dual for DemandBalance row 2 period 5"
+        );
+        assert_eq!(mismatch.to_string(), "6 flow-cut row pairs for 7 cuts");
+        assert!(missing.source().is_none());
+        assert!(mismatch.source().is_none());
     }
 
     #[test]

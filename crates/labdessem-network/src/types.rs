@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 
 use labdessem_core::ids::{BranchId, BusId};
+use labdessem_core::system::System;
+
+use crate::topology::model::DcNetworkModel;
 
 /// Maps flow cut keys to their constraint row indices in the LP model.
 ///
@@ -13,9 +16,48 @@ pub struct FlowCutMapping {
     pub indices: HashMap<(usize, usize), (usize, usize)>,
 }
 
+/// Caller-owned buffers for the flow computation, built once per run and reused on every call.
+///
+/// Both vectors are period-major: `injections[p * B + bus_pos]` holds the net injection at the
+/// non-slack bus `bus_pos` in period `p`, and `flows[p * L + branch_idx]` the flow of the branch at
+/// `system.branches[branch_idx]`, with `T` periods, `B` non-slack buses and `L` branches. The
+/// capacity reserved by [`FlowBuffers::new`] is `8 * T * (B + L)` bytes.
+#[derive(Debug, Clone)]
+pub struct FlowBuffers {
+    pub(crate) injections: Vec<f64>,
+    pub(crate) flows: Vec<f64>,
+}
+
+impl FlowBuffers {
+    /// Reserve room for the injections (`T * B`) and the flows (`T * L`) of `system`.
+    pub fn new(system: &System, dc_network: &DcNetworkModel) -> Self {
+        let periods = system.horizon.periods;
+        Self {
+            injections: Vec::with_capacity(periods * dc_network.bus_count()),
+            flows: Vec::with_capacity(periods * system.branches.len()),
+        }
+    }
+}
+
+/// First column of each injection family in the solution the flows are computed from.
+///
+/// Each field is the first column of its family in the model that produced the solution. A family
+/// is contiguous, by entity and then by period: entity `e` in period `p` of a horizon of `T`
+/// periods is at `start + e * T + p`. All four are required; there is no default, so a start left
+/// at zero cannot read another family without notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InjectionColumns {
+    pub thermal_generation: usize,
+    pub hydro_generation: usize,
+    pub renewable_generation: usize,
+    pub pumping: usize,
+}
+
 /// Represents a flow constraint violation on a branch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowViolation {
+    /// Position of the branch in `system.branches`.
+    pub branch_idx: usize,
     pub branch_id: BranchId,
     pub branch_name: String,
     pub period: usize,
@@ -54,37 +96,34 @@ pub enum ConstraintSense {
     Equal,
 }
 
-/// A term in a network flow constraint.
+/// A term in a network flow constraint. `key` identifies the LP column to the caller.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NetworkTerm {
-    pub variable_name: String,
+pub struct NetworkTerm<K> {
+    pub key: K,
     pub coefficient: f64,
 }
 
-impl NetworkTerm {
+impl<K> NetworkTerm<K> {
     #[must_use]
-    pub fn new(variable_name: impl Into<String>, coefficient: f64) -> Self {
-        Self {
-            variable_name: variable_name.into(),
-            coefficient,
-        }
+    pub fn new(key: K, coefficient: f64) -> Self {
+        Self { key, coefficient }
     }
 }
 
 /// A network constraint ready for LP/MILP integration.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NetworkConstraint {
+pub struct NetworkConstraint<K> {
     pub name: String,
-    pub terms: Vec<NetworkTerm>,
+    pub terms: Vec<NetworkTerm<K>>,
     pub sense: ConstraintSense,
     pub rhs: f64,
 }
 
-impl NetworkConstraint {
+impl<K> NetworkConstraint<K> {
     #[must_use]
     pub fn new(
         name: impl Into<String>,
-        terms: Vec<NetworkTerm>,
+        terms: Vec<NetworkTerm<K>>,
         sense: ConstraintSense,
         rhs: f64,
     ) -> Self {
@@ -97,17 +136,17 @@ impl NetworkConstraint {
     }
 
     #[must_use]
-    pub fn leq(name: impl Into<String>, terms: Vec<NetworkTerm>, rhs: f64) -> Self {
+    pub fn leq(name: impl Into<String>, terms: Vec<NetworkTerm<K>>, rhs: f64) -> Self {
         Self::new(name, terms, ConstraintSense::LessOrEqual, rhs)
     }
 
     #[must_use]
-    pub fn geq(name: impl Into<String>, terms: Vec<NetworkTerm>, rhs: f64) -> Self {
+    pub fn geq(name: impl Into<String>, terms: Vec<NetworkTerm<K>>, rhs: f64) -> Self {
         Self::new(name, terms, ConstraintSense::GreaterOrEqual, rhs)
     }
 
     #[must_use]
-    pub fn eq(name: impl Into<String>, terms: Vec<NetworkTerm>, rhs: f64) -> Self {
+    pub fn eq(name: impl Into<String>, terms: Vec<NetworkTerm<K>>, rhs: f64) -> Self {
         Self::new(name, terms, ConstraintSense::Equal, rhs)
     }
 }
@@ -119,7 +158,7 @@ mod tests {
     #[test]
     fn test_network_term_construction() {
         let term = NetworkTerm::new("x", 2.5);
-        assert_eq!(term.variable_name, "x");
+        assert_eq!(term.key, "x");
         assert!((term.coefficient - 2.5).abs() < 1e-9);
     }
 

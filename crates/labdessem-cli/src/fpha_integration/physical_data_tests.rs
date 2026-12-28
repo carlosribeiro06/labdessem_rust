@@ -20,7 +20,7 @@ use labdessem_model::production::{
     FitFailureReason, FphaFittingError, FphaInput, build_fit_params,
 };
 
-use super::probe::{DerivedCase, FitContext, computed_system, fit_contexts};
+use super::probe::{DerivedCase, FitContext, computed_system, fast_case, fit_contexts};
 use super::{FphaComputeError, PlantFitFailure, compute_fpha, fit_failure_text};
 
 /// Tailrace table the computed FPHA reads, relative to the case directory.
@@ -137,8 +137,8 @@ fn missing_inputs(failure: &PlantFitFailure) -> Result<&[FphaInput], Box<dyn Err
 #[test]
 fn missing_tailrace_row_fails_fitting() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
-    let removed = case.remove_plant_rows(TAILRACE_FILE, TAILRACE_PLANT_CODE)?;
+    let case = fast_case("computed")?;
+    let removed = case.remove_rows(TAILRACE_FILE, |row| row.code() == Some(TAILRACE_PLANT_CODE))?;
     assert_eq!(
         removed, 1,
         "CAD_TAILRACE.csv has exactly one row for plant 3: the case would not be derived"
@@ -166,7 +166,7 @@ fn missing_tailrace_row_fails_fitting() -> Result<(), Box<dyn Error>> {
 #[test]
 fn missing_efficiency_and_loss_fail_fitting() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
+    let case = fast_case("computed")?;
     case.drop_columns(PLANTS_FILE, &["Perda.m", "Eficiencia"])?;
 
     // Act
@@ -197,7 +197,7 @@ fn missing_efficiency_and_loss_fail_fitting() -> Result<(), Box<dyn Error>> {
 #[test]
 fn missing_inputs_are_reported_before_a_malformed_table() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
+    let case = fast_case("computed")?;
     let mut plant = read_study_from_path(case.path())?
         .hydro_plants
         .into_iter()
@@ -237,8 +237,10 @@ fn read_error_message(case: &DerivedCase) -> Result<String, Box<dyn Error>> {
 #[test]
 fn non_finite_tailrace_level_is_rejected() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
-    let changed = case.set_cell(TAILRACE_FILE, NON_FINITE_TAILRACE_PLANT_CODE, "a0.m", "NaN")?;
+    let case = fast_case("computed")?;
+    let changed = case.set_cells(TAILRACE_FILE, "a0.m", "NaN", |row| {
+        row.code() == Some(NON_FINITE_TAILRACE_PLANT_CODE)
+    })?;
     assert_eq!(
         changed, 1,
         "CAD_TAILRACE.csv has exactly one row for plant 1"
@@ -261,8 +263,9 @@ fn non_finite_tailrace_level_is_rejected() -> Result<(), Box<dyn Error>> {
 #[test]
 fn duplicate_tailrace_row_is_rejected() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
-    let copy_line = case.duplicate_plant_row(TAILRACE_FILE, TAILRACE_PLANT_CODE)?;
+    let case = fast_case("computed")?;
+    let copy_line =
+        case.duplicate_row(TAILRACE_FILE, |row| row.code() == Some(TAILRACE_PLANT_CODE))?;
 
     // Act
     let message = read_error_message(&case)?;
@@ -282,13 +285,10 @@ fn duplicate_tailrace_row_is_rejected() -> Result<(), Box<dyn Error>> {
 #[test]
 fn non_finite_geometry_level_is_rejected() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
-    let changed = case.set_cell(
-        GEOMETRY_FILE,
-        NON_FINITE_GEOMETRY_PLANT_CODE,
-        "cota.m",
-        "NaN",
-    )?;
+    let case = fast_case("computed")?;
+    let changed = case.set_cells(GEOMETRY_FILE, "cota.m", "NaN", |row| {
+        row.code() == Some(NON_FINITE_GEOMETRY_PLANT_CODE)
+    })?;
     assert!(changed > 0, "CAD_GEOMETRIA_UHE.csv has rows for plant 0");
 
     // Act
@@ -308,8 +308,10 @@ fn non_finite_geometry_level_is_rejected() -> Result<(), Box<dyn Error>> {
 #[test]
 fn explicit_zero_loss_is_accepted() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let case = DerivedCase::new("computed")?;
-    let changed = case.set_cell(PLANTS_FILE, ZERO_LOSS_PLANT_CODE, "Perda.m", "0")?;
+    let case = fast_case("computed")?;
+    let changed = case.set_cells(PLANTS_FILE, "Perda.m", "0", |row| {
+        row.code() == Some(ZERO_LOSS_PLANT_CODE)
+    })?;
     assert_eq!(changed, 1, "CAD_UHE.csv has exactly one row for plant 0");
     let system = read_study_from_path(case.path())?;
 
@@ -327,7 +329,7 @@ fn explicit_zero_loss_is_accepted() -> Result<(), Box<dyn Error>> {
 #[test]
 fn control_a3_official_inputs_carry_physical_data() {
     // Arrange
-    let case = DerivedCase::new("computed").expect("control case from examples/24Barras");
+    let case = fast_case("computed").expect("control case from examples/24Barras");
 
     // Act
     let run = CaseRun::new(&case).expect("the unmodified case must compute");

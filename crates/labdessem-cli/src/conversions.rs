@@ -1,5 +1,9 @@
 //! Conversion functions from simulation result types to I/O DTOs.
 
+use std::collections::HashMap;
+
+use labdessem_core::entities::bus::Bus;
+use labdessem_core::ids::{BusId, SubmarketId};
 use labdessem_core::system::System;
 use labdessem_io::output::{
     AddedFlowCutLineDto, CmbRecordDto, IterationReportDto, IterationStageLabel, LineFlowResultDto,
@@ -13,6 +17,12 @@ use labdessem_simulation::{
 
 /// Convert simulation results to output DTOs.
 pub fn convert_to_output_data(system: &System, result: &IterativeSimulationResult) -> OutputData {
+    let buses: HashMap<BusId, &Bus> = system.buses.iter().map(|bus| (bus.id, bus)).collect();
+    let submarket_names: HashMap<SubmarketId, &str> = system
+        .submarkets
+        .iter()
+        .map(|submarket| (submarket.id, submarket.name.as_str()))
+        .collect();
     let cmo_values = if result.cmo_values.is_empty() {
         None
     } else {
@@ -45,7 +55,7 @@ pub fn convert_to_output_data(system: &System, result: &IterativeSimulationResul
         cmb_records: result
             .cmb_records
             .iter()
-            .map(|record| convert_cmb_record(system, record))
+            .map(|record| convert_cmb_record(&buses, &submarket_names, record))
             .collect(),
     }
 }
@@ -121,27 +131,20 @@ fn convert_operational_limit_infeasibility(
     }
 }
 
-fn convert_cmb_record(system: &System, record: &CmbRecord) -> CmbRecordDto {
-    // Find bus and submarket names from system
-    let bus_name = system
-        .buses
-        .iter()
-        .find(|b| b.id == record.bus_id)
-        .map(|b| b.name.clone())
-        .unwrap_or_default();
-
-    let submarket_name = system
-        .submarkets
-        .iter()
-        .find(|s| s.id == record.submarket_id)
-        .map(|s| s.name.clone())
-        .unwrap_or_default();
-
+fn convert_cmb_record(
+    buses: &HashMap<BusId, &Bus>,
+    submarket_names: &HashMap<SubmarketId, &str>,
+    record: &CmbRecord,
+) -> CmbRecordDto {
     CmbRecordDto {
-        original_period: record.period,
+        period: record.period,
         bus_id: record.bus_id.0,
-        bus_name,
-        submarket_name,
+        bus_name: buses
+            .get(&record.bus_id)
+            .map_or_default(|bus| bus.name.clone()),
+        submarket_name: submarket_names
+            .get(&record.submarket_id)
+            .map_or_default(|name| (*name).to_string()),
         cmb: record.cmb,
     }
 }

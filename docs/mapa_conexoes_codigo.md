@@ -35,7 +35,7 @@ main.rs
   -> read_study_from_config(...)
       -> leitura dos CSVs
       -> construcao do System
-  -> run_simulation(...)
+  -> run_simulation_with_max_swallowing(..., threads)
       -> cria Model
       -> resolve com Solver
       -> faz iteracoes, LP/MILP/LP-FIXED/LP-CALC-CMO quando aplicavel
@@ -65,7 +65,7 @@ Fluxo logico:
 main
   -> StudyConfig::from_json / leitura de configuracao
   -> read_study_from_config(...)
-  -> run_simulation(system, network_enabled, execution_option)
+  -> run_simulation_with_max_swallowing(system, network_enabled, execution_option, max_swallowing_enabled, threads)
   -> write_results_csvs(...)
 ```
 
@@ -326,7 +326,7 @@ Arquivo:
 Papel:
 
 - pegar o `Model` abstrato;
-- criar o modelo concreto do `good_lp`;
+- apresentar o LP ao HiGHS, pelo crate `highs`, no `HighsSolver`;
 - chamar o solver;
 - coletar valores primais e duais.
 

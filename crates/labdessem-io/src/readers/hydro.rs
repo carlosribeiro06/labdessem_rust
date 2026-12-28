@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use csv::{ReaderBuilder, StringRecord};
 use labdessem_core::entities::{
     HydroFphaSegment, HydroGroup, HydroInitialCondition, HydroPlant, HydroUnit, Reservoir,
     Submarket, TurbineType,
@@ -14,8 +13,8 @@ use serde::Deserialize;
 
 use crate::error::IoError;
 use crate::readers::common::{
-    bus_id_or_dummy, flow_m3s_to_hm3, hours_to_periods, log_read_file, normalize_max_bound,
-    read_csv, submarket_id_by_name,
+    bus_id_or_dummy, csv_error, flow_m3s_to_hm3, hours_to_periods, normalize_max_bound, open_csv,
+    parse_record_field, read_csv, submarket_id_by_name,
 };
 use crate::readers::fpha_geometry::{
     TailraceData, VhaGeometryData, read_tailrace, read_vha_geometry,
@@ -60,15 +59,8 @@ pub fn read_hydro_plants(
 
 fn read_fpha_table(path: impl AsRef<Path>) -> Result<Vec<HydroFphaRow>, IoError> {
     let path = path.as_ref();
-    log_read_file(path);
-    let mut reader = ReaderBuilder::new()
-        .delimiter(b';')
-        .has_headers(true)
-        .from_path(path)?;
-
-    let headers = reader
-        .headers()
-        .map_err(IoError::from)?
+    let (mut reader, header_record) = open_csv(path, false)?;
+    let headers = header_record
         .iter()
         .map(|header| header.trim().to_ascii_uppercase())
         .collect::<Vec<_>>();
@@ -92,29 +84,29 @@ fn read_fpha_table(path: impl AsRef<Path>) -> Result<Vec<HydroFphaRow>, IoError>
 
     let mut rows = Vec::new();
     for record in reader.records() {
-        let record = record?;
+        let record = record.map_err(|error| csv_error(path, Some(&header_record), error))?;
         let first_field = record.get(codigo_idx).unwrap_or_default().trim();
         if first_field.is_empty() || first_field.starts_with('-') {
             continue;
         }
 
         rows.push(HydroFphaRow {
-            codigo: parse_record_usize(&record, codigo_idx, "USIH", "OPER_FPHA.csv")?,
-            segmento: parse_record_usize(&record, segmento_idx, "SegFPHA", "OPER_FPHA.csv")?,
-            fator_correcao: parse_record_f64(&record, fator_idx, "Fcorrec", "OPER_FPHA.csv")?,
-            rhs: parse_record_f64(&record, rhs_idx, "Rhs", "OPER_FPHA.csv")?,
-            volume_coefficient: parse_record_f64(&record, volume_idx, "Varm", "OPER_FPHA.csv")?,
-            turbining_coefficient: parse_record_f64(
+            codigo: parse_record_field(&record, &header_record, codigo_idx, path)?,
+            segmento: parse_record_field(&record, &header_record, segmento_idx, path)?,
+            fator_correcao: parse_record_field(&record, &header_record, fator_idx, path)?,
+            rhs: parse_record_field(&record, &header_record, rhs_idx, path)?,
+            volume_coefficient: parse_record_field(&record, &header_record, volume_idx, path)?,
+            turbining_coefficient: parse_record_field(
                 &record,
+                &header_record,
                 turbining_idx,
-                "Qtur",
-                "OPER_FPHA.csv",
+                path,
             )?,
-            lateral_flow_coefficient: parse_record_f64(
+            lateral_flow_coefficient: parse_record_field(
                 &record,
+                &header_record,
                 lateral_idx,
-                "Qlat",
-                "OPER_FPHA.csv",
+                path,
             )?,
         });
     }
@@ -409,34 +401,6 @@ fn internal_periods_for_input_period(
     }
 
     Ok(horizon.internal_periods_for_original(period))
-}
-
-fn parse_record_usize(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<usize, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
-}
-
-fn parse_record_f64(
-    record: &StringRecord,
-    index: usize,
-    field_name: &str,
-    file_name: &str,
-) -> Result<f64, IoError> {
-    record
-        .get(index)
-        .unwrap_or_default()
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| IoError::invalid_data(format!("invalid {field_name} in {file_name}")))
 }
 
 #[derive(Debug, Deserialize)]

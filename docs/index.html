@@ -37,7 +37,7 @@
 
   <main>
     <section class="hero container">
-      <span class="version-badge">v0.13.0</span>
+      <span class="version-badge">v0.14.0</span>
       <h1>Open infrastructure for<br>hydrothermal <span>scheduling</span></h1>
       <p class="hero-subtitle">
         A modular Rust workspace for thermal unit commitment, hydro scheduling,
@@ -128,6 +128,9 @@
 <span class="comment"># Run from the case directory</span>
 <span class="command">$</span> cd examples/24Barras
 <span class="command">$</span> labdessem run
+
+<span class="comment"># Cap the HiGHS solver threads (default: half the logical CPUs)</span>
+<span class="command">$</span> labdessem run examples/24Barras --threads 4
 
 <span class="comment"># Results are written to RESULTADOS/</span></pre>
       </div>

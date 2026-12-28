@@ -333,6 +333,6 @@ mod tests {
     #[test]
     fn empty_axis() {
         let axis = build_uniform_axis(0.0, 100.0, 0);
-        assert!(axis.is_empty());
+        assert_eq!(axis, [] as [f64; 0]);
     }
 }

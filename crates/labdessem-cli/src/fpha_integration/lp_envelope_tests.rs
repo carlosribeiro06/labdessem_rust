@@ -20,7 +20,7 @@ use labdessem_model::production::RawPlane;
 use labdessem_model::{Model, SolveMode};
 
 use super::probe::{
-    DerivedCase, EnvelopeRow, FitContext, computed_system, envelope_mw, evaluation_grid_nodes,
+    EnvelopeRow, FitContext, computed_system, envelope_mw, evaluation_grid_nodes, fast_case,
     fit_contexts, fit_grid_nodes, lp_fpha_rows, segment_envelope_mw,
 };
 
@@ -94,16 +94,14 @@ fn deviation_over(
     let mut sum_abs = 0.0_f64;
     let mut sum_sq = 0.0_f64;
     let mut max_abs = 0.0_f64;
-    let mut count = 0.0_f64;
     for &(v, q) in nodes {
         let signed = fitted(v, q) - ctx.pf.evaluate_capped(v, q, 0.0);
         let abs = signed.abs();
         sum_abs += abs;
         sum_sq += signed * signed;
         max_abs = max_abs.max(abs);
-        count += 1.0;
     }
-    let n = count.max(1.0);
+    let n = (nodes.len() as f64).max(1.0);
     (sum_abs / n, max_abs, (sum_sq / n).sqrt())
 }
 
@@ -114,7 +112,7 @@ fn lp_deviation(rows: &[EnvelopeRow], ctx: &FitContext, nodes: &[(f64, f64)]) ->
 
 /// Runs the computed pipeline on a derived case and measures every fitted plant.
 fn measure_plants() -> Vec<PlantMeasurement> {
-    let case = DerivedCase::new("computed").expect("derived case from examples/24Barras");
+    let case = fast_case("computed").expect("derived case from examples/24Barras");
     let (system, result) = computed_system(case.path()).expect("computed system");
     let contexts = fit_contexts(case.path(), &system).expect("fit contexts");
     let model = Model::from_system(&system, SolveMode::LinearProgramming);
@@ -131,7 +129,7 @@ fn measure_plants() -> Vec<PlantMeasurement> {
                 plant_result.name
             );
             let ctx = &contexts[&plant_result.id];
-            let rows = lp_fpha_rows(&model, &plant_result.name, flow_conversion);
+            let rows = lp_fpha_rows(&model, &system, &plant_result.name, flow_conversion);
             assert!(
                 !rows.is_empty(),
                 "no period-2 LP rows for plant {code} ({})",
@@ -332,11 +330,13 @@ fn csv_envelope_rounding_bound_mw(segments: &[HydroFphaSegment], v: f64, q: f64,
 #[test]
 fn computed_csv_round_trip_reproduces_segments() -> Result<(), Box<dyn Error>> {
     // Arrange
-    let computed_case = DerivedCase::new("computed")?;
+    let computed_case = fast_case("computed")?;
     let (system, result) = computed_system(computed_case.path())?;
-    write_fpha_computed(computed_case.path(), &system, &result.plant_results)?;
+    let results_dir = computed_case.path().join("RESULTADOS");
+    fs::create_dir_all(&results_dir)?;
+    write_fpha_computed(&results_dir, &system, &result.plant_results)?;
     let contexts = fit_contexts(computed_case.path(), &system)?;
-    let precomputed_case = DerivedCase::new("precomputed")?;
+    let precomputed_case = fast_case("precomputed")?;
     write_oper_fpha_from_csv(computed_case.path(), precomputed_case.path())?;
 
     // Act

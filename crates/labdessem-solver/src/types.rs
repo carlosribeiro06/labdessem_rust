@@ -74,7 +74,6 @@ impl LpTemplate {
     ///
     /// Returns an error message if any dimensional invariant is violated.
     pub fn validate(&self) -> Result<(), String> {
-        // col_starts length
         if self.col_starts.len() != self.num_cols + 1 {
             return Err(format!(
                 "col_starts length {} != num_cols + 1 ({})",
@@ -83,18 +82,14 @@ impl LpTemplate {
             ));
         }
 
-        // col_starts terminal value
-        if !self.col_starts.is_empty() {
-            let terminal = self.col_starts[self.num_cols] as usize;
-            if terminal != self.num_nz {
-                return Err(format!(
-                    "col_starts[num_cols] ({terminal}) != num_nz ({})",
-                    self.num_nz
-                ));
-            }
+        let terminal = self.col_starts[self.num_cols] as usize;
+        if terminal != self.num_nz {
+            return Err(format!(
+                "col_starts[num_cols] ({terminal}) != num_nz ({})",
+                self.num_nz
+            ));
         }
 
-        // row_indices length
         if self.row_indices.len() != self.num_nz {
             return Err(format!(
                 "row_indices length {} != num_nz ({})",
@@ -103,7 +98,6 @@ impl LpTemplate {
             ));
         }
 
-        // values length
         if self.values.len() != self.num_nz {
             return Err(format!(
                 "values length {} != num_nz ({})",
@@ -112,7 +106,6 @@ impl LpTemplate {
             ));
         }
 
-        // col_lower length
         if self.col_lower.len() != self.num_cols {
             return Err(format!(
                 "col_lower length {} != num_cols ({})",
@@ -121,7 +114,6 @@ impl LpTemplate {
             ));
         }
 
-        // col_upper length
         if self.col_upper.len() != self.num_cols {
             return Err(format!(
                 "col_upper length {} != num_cols ({})",
@@ -130,7 +122,6 @@ impl LpTemplate {
             ));
         }
 
-        // objective length
         if self.objective.len() != self.num_cols {
             return Err(format!(
                 "objective length {} != num_cols ({})",
@@ -139,7 +130,6 @@ impl LpTemplate {
             ));
         }
 
-        // row_lower length
         if self.row_lower.len() != self.num_rows {
             return Err(format!(
                 "row_lower length {} != num_rows ({})",
@@ -148,7 +138,6 @@ impl LpTemplate {
             ));
         }
 
-        // row_upper length
         if self.row_upper.len() != self.num_rows {
             return Err(format!(
                 "row_upper length {} != num_rows ({})",
@@ -157,7 +146,6 @@ impl LpTemplate {
             ));
         }
 
-        // col_domains length
         if self.col_domains.len() != self.num_cols {
             return Err(format!(
                 "col_domains length {} != num_cols ({})",
@@ -166,7 +154,6 @@ impl LpTemplate {
             ));
         }
 
-        // Validate col_starts is monotonically non-decreasing
         for i in 0..self.num_cols {
             if self.col_starts[i] > self.col_starts[i + 1] {
                 return Err(format!(
@@ -179,7 +166,6 @@ impl LpTemplate {
             }
         }
 
-        // Validate row_indices are in range
         for (k, &row_idx) in self.row_indices.iter().enumerate() {
             if row_idx < 0 || row_idx as usize >= self.num_rows {
                 return Err(format!(
@@ -235,7 +221,6 @@ impl RowBatch {
     ///
     /// Returns an error message if any invariant is violated.
     pub fn validate(&self, num_cols: usize) -> Result<(), String> {
-        // row_starts length
         if self.row_starts.len() != self.num_rows + 1 {
             return Err(format!(
                 "row_starts length {} != num_rows + 1 ({})",
@@ -244,18 +229,14 @@ impl RowBatch {
             ));
         }
 
-        // row_starts terminal value
         let num_nz = self.num_nz();
-        if !self.row_starts.is_empty() {
-            let terminal = self.row_starts[self.num_rows] as usize;
-            if terminal != num_nz {
-                return Err(format!(
-                    "row_starts[num_rows] ({terminal}) != num_nz ({num_nz})"
-                ));
-            }
+        let terminal = self.row_starts[self.num_rows] as usize;
+        if terminal != num_nz {
+            return Err(format!(
+                "row_starts[num_rows] ({terminal}) != num_nz ({num_nz})"
+            ));
         }
 
-        // col_indices length
         if self.col_indices.len() != num_nz {
             return Err(format!(
                 "col_indices length {} != num_nz ({num_nz})",
@@ -263,7 +244,6 @@ impl RowBatch {
             ));
         }
 
-        // row_lower length
         if self.row_lower.len() != self.num_rows {
             return Err(format!(
                 "row_lower length {} != num_rows ({})",
@@ -272,7 +252,6 @@ impl RowBatch {
             ));
         }
 
-        // row_upper length
         if self.row_upper.len() != self.num_rows {
             return Err(format!(
                 "row_upper length {} != num_rows ({})",
@@ -281,7 +260,6 @@ impl RowBatch {
             ));
         }
 
-        // Validate row_starts is monotonically non-decreasing
         for i in 0..self.num_rows {
             if self.row_starts[i] > self.row_starts[i + 1] {
                 return Err(format!(
@@ -294,7 +272,6 @@ impl RowBatch {
             }
         }
 
-        // Validate col_indices are in range
         for (k, &col_idx) in self.col_indices.iter().enumerate() {
             if col_idx < 0 || col_idx as usize >= num_cols {
                 return Err(format!(
@@ -310,9 +287,11 @@ impl RowBatch {
 /// Zero-copy view of an LP solution, borrowing solver-internal buffers.
 ///
 /// Valid until the next `&mut self` call on the solver. Use [`to_owned`]
-/// when the solution must outlive the borrow.
+/// when the solution must outlive the borrow, or [`copy_into`] to reuse the
+/// buffers of an existing [`LpSolution`].
 ///
 /// [`to_owned`]: SolutionView::to_owned
+/// [`copy_into`]: SolutionView::copy_into
 #[derive(Debug, Clone, Copy)]
 pub struct SolutionView<'a> {
     /// Optimal objective value (minimization sense).
@@ -322,12 +301,18 @@ pub struct SolutionView<'a> {
     pub primal: &'a [f64],
 
     /// Dual multipliers (shadow prices) for constraints (length: `num_rows`).
+    ///
+    /// ∂objective/∂rhs in the declared sense of the row: ≤ 0 for a binding `<=` row and ≥ 0
+    /// for a binding `>=` row of a minimization; every backend publishes this convention.
     pub dual: &'a [f64],
 
     /// Reduced costs for variables (length: `num_cols`).
+    ///
+    /// The change of the objective per unit of the active bound of the column. A MILP has no
+    /// reduced costs, and the backend publishes zeros for it, as for the duals.
     pub reduced_costs: &'a [f64],
 
-    /// Number of simplex iterations performed.
+    /// Simplex iterations of this solve. For a MILP, the total of the branch and bound.
     pub iterations: u64,
 
     /// Wall-clock solve time in seconds.
@@ -335,22 +320,31 @@ pub struct SolutionView<'a> {
 }
 
 impl SolutionView<'_> {
-    /// Converts to an owned [`LpSolution`] by cloning the borrowed slices.
+    /// Converts to an owned [`LpSolution`] by copying the borrowed slices.
     #[must_use]
     pub fn to_owned(&self) -> LpSolution {
-        LpSolution {
-            objective: self.objective,
-            primal: self.primal.to_vec(),
-            dual: self.dual.to_vec(),
-            reduced_costs: self.reduced_costs.to_vec(),
-            iterations: self.iterations,
-            solve_time_seconds: self.solve_time_seconds,
-        }
+        let mut owned = LpSolution::default();
+        self.copy_into(&mut owned);
+        owned
+    }
+
+    /// Overwrites `out` with this solution: each vector is cleared and refilled, and the scalars are
+    /// copied. Allocates only when a vector of `out` has less capacity than the slice it receives.
+    pub fn copy_into(&self, out: &mut LpSolution) {
+        out.objective = self.objective;
+        out.primal.clear();
+        out.primal.extend_from_slice(self.primal);
+        out.dual.clear();
+        out.dual.extend_from_slice(self.dual);
+        out.reduced_costs.clear();
+        out.reduced_costs.extend_from_slice(self.reduced_costs);
+        out.iterations = self.iterations;
+        out.solve_time_seconds = self.solve_time_seconds;
     }
 }
 
 /// Owned LP solution for when data must outlive the solver borrow.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LpSolution {
     /// Optimal objective value (minimization sense).
     pub objective: f64,
@@ -359,12 +353,18 @@ pub struct LpSolution {
     pub primal: Vec<f64>,
 
     /// Dual multipliers (shadow prices) for constraints (length: `num_rows`).
+    ///
+    /// ∂objective/∂rhs in the declared sense of the row: ≤ 0 for a binding `<=` row and ≥ 0
+    /// for a binding `>=` row of a minimization; every backend publishes this convention.
     pub dual: Vec<f64>,
 
     /// Reduced costs for variables (length: `num_cols`).
+    ///
+    /// The change of the objective per unit of the active bound of the column. A MILP has no
+    /// reduced costs, and the backend publishes zeros for it, as for the duals.
     pub reduced_costs: Vec<f64>,
 
-    /// Number of simplex iterations performed.
+    /// Simplex iterations of this solve. For a MILP, the total of the branch and bound.
     pub iterations: u64,
 
     /// Wall-clock solve time in seconds.
@@ -403,6 +403,7 @@ impl Basis {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -600,6 +601,86 @@ mod tests {
         assert_eq!(owned.reduced_costs, reduced_costs);
         assert_eq!(owned.iterations, 100);
         assert!((owned.solve_time_seconds - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn copy_into_matches_to_owned_bits() {
+        let primal = [1.0, -0.0, f64::MIN_POSITIVE, 1.0 / 3.0];
+        let dual = [0.1 + 0.2, -7.5];
+        let reduced_costs = [f64::NEG_INFINITY, 0.0, 2.5e-300, -1.0];
+        let view = SolutionView {
+            objective: 42.0 / 7.0,
+            primal: &primal,
+            dual: &dual,
+            reduced_costs: &reduced_costs,
+            iterations: 100,
+            solve_time_seconds: 0.5,
+        };
+
+        let owned = view.to_owned();
+        let mut copied = LpSolution::default();
+        view.copy_into(&mut copied);
+
+        let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(copied.objective.to_bits(), owned.objective.to_bits());
+        assert_eq!(bits(&copied.primal), bits(&owned.primal));
+        assert_eq!(bits(&copied.dual), bits(&owned.dual));
+        assert_eq!(bits(&copied.reduced_costs), bits(&owned.reduced_costs));
+        assert_eq!(bits(&copied.primal), bits(&primal));
+        assert_eq!(copied.iterations, owned.iterations);
+        assert_eq!(
+            copied.solve_time_seconds.to_bits(),
+            owned.solve_time_seconds.to_bits()
+        );
+    }
+
+    #[test]
+    fn copy_into_reuses_the_buffer() {
+        let primal = [1.0, 2.0, 3.0];
+        let dual = [0.5, 0.25];
+        let reduced_costs = [0.0, 0.0, 0.0];
+        let view = SolutionView {
+            objective: 1.0,
+            primal: &primal,
+            dual: &dual,
+            reduced_costs: &reduced_costs,
+            iterations: 1,
+            solve_time_seconds: 0.0,
+        };
+        let mut out = LpSolution {
+            primal: Vec::with_capacity(8),
+            dual: Vec::with_capacity(8),
+            reduced_costs: Vec::with_capacity(8),
+            ..LpSolution::default()
+        };
+        out.primal.extend([9.0; 5]);
+        let pointers = (
+            out.primal.as_ptr(),
+            out.dual.as_ptr(),
+            out.reduced_costs.as_ptr(),
+        );
+
+        view.copy_into(&mut out);
+
+        assert_eq!(
+            (
+                out.primal.as_ptr(),
+                out.dual.as_ptr(),
+                out.reduced_costs.as_ptr()
+            ),
+            pointers
+        );
+        assert_eq!(
+            (
+                out.primal.capacity(),
+                out.dual.capacity(),
+                out.reduced_costs.capacity()
+            ),
+            (8, 8, 8)
+        );
+        assert_eq!(out.primal, primal);
+        assert_eq!(out.dual, dual);
+        assert_eq!(out.reduced_costs, reduced_costs);
     }
 
     #[test]

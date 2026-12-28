@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 use labdessem_core::{ids::BusId, system::System};
 
+use crate::linalg::Matrix;
+
 /// Build the reduced incidence matrix excluding the slack bus.
 ///
 /// Returns a matrix of dimension `n_branches × n_non_slack_buses`.
@@ -19,17 +21,17 @@ use labdessem_core::{ids::BusId, system::System};
 pub fn build_reduced_incidence(
     system: &System,
     non_slack_bus_positions: &HashMap<BusId, usize>,
-) -> Vec<Vec<f64>> {
+) -> Matrix {
     let row_count = system.branches.len();
     let column_count = non_slack_bus_positions.len();
-    let mut matrix = vec![vec![0.0; column_count]; row_count];
+    let mut matrix = Matrix::zeros(row_count, column_count);
 
     for (branch_idx, branch) in system.branches.iter().enumerate() {
         if let Some(from_pos) = non_slack_bus_positions.get(&branch.from_bus_id) {
-            matrix[branch_idx][*from_pos] = 1.0;
+            matrix[(branch_idx, *from_pos)] = 1.0;
         }
         if let Some(to_pos) = non_slack_bus_positions.get(&branch.to_bus_id) {
-            matrix[branch_idx][*to_pos] = -1.0;
+            matrix[(branch_idx, *to_pos)] = -1.0;
         }
     }
 
@@ -91,7 +93,7 @@ mod tests {
         let positions: HashMap<BusId, usize> = HashMap::new();
         let system = minimal_system(vec![]);
         let result = build_reduced_incidence(&system, &positions);
-        assert!(result.is_empty());
+        assert_eq!(result, Matrix::zeros(0, 0));
     }
 
     #[test]
@@ -103,8 +105,8 @@ mod tests {
         let system = minimal_system(vec![make_branch(1, 1, 2)]);
 
         let result = build_reduced_incidence(&system, &positions);
-        assert_eq!(result.len(), 1); // 1 branch
-        assert_eq!(result[0].len(), 2); // 2 non-slack buses
+        assert_eq!(result.rows(), 1); // 1 branch
+        assert_eq!(result.cols(), 2); // 2 non-slack buses
     }
 
     #[test]
@@ -116,8 +118,8 @@ mod tests {
         let system = minimal_system(vec![make_branch(1, 1, 2)]);
 
         let result = build_reduced_incidence(&system, &positions);
-        assert_eq!(result[0][0], 1.0); // +1 for from_bus
-        assert_eq!(result[0][1], -1.0); // -1 for to_bus
+        assert_eq!(result[(0, 0)], 1.0); // +1 for from_bus
+        assert_eq!(result[(0, 1)], -1.0); // -1 for to_bus
     }
 
     #[test]
@@ -132,7 +134,7 @@ mod tests {
         let result = build_reduced_incidence(&system, &positions);
         // from_bus (0) is slack, so no +1 entry
         // to_bus (1) has position 0, so A[0][0] = -1
-        assert_eq!(result[0][0], -1.0);
-        assert_eq!(result[0][1], 0.0);
+        assert_eq!(result[(0, 0)], -1.0);
+        assert_eq!(result[(0, 1)], 0.0);
     }
 }

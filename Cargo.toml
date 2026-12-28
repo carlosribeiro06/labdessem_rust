@@ -12,7 +12,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 authors = ["Carlos Ribeiro <carlosribeiro121201@gmail.com>"]
 license = "MIT"
@@ -64,3 +64,8 @@ type_complexity = "allow"
 format_push_string = "allow"
 # Rationale: clone_on_ref_ptr is acceptable for Arc/Rc cloning
 clone_on_ref_ptr = "allow"
+
+# Release build with line tables, for profilers (dhat, perf). Same code generation as release.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"

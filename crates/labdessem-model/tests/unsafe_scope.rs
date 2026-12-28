@@ -1,10 +1,11 @@
-//! Fitness test for the unsafe-code boundary of labdessem-model.
+//! Fitness test for the unsafe-code boundary of the workspace.
 //!
 //! The workspace forbids `unsafe_code`. Cargo cannot combine `[lints] workspace = true` with an
-//! override, so this crate carries its own lint tables at `deny`, forbids unsafe code on every
-//! module declared in `src/lib.rs` and allows it on the qhull FFI module `hull` only. The compiler
-//! cannot see two escapes: the copied clippy table drifting from the workspace one, and a second
-//! attribute that lowers `unsafe_code`. These text-only checks catch both.
+//! override, so each crate that needs FFI carries its own lint tables at `deny`, forbids unsafe code
+//! on every module declared in `src/lib.rs` and allows it on its one FFI module only: `hull` (qhull)
+//! in labdessem-model and `highs_ffi` (highs-sys) in labdessem-solver. Every other member inherits
+//! the workspace lints. The compiler cannot see two escapes: a copied clippy table drifting from the
+//! workspace one, and a second attribute that lowers `unsafe_code`. These text-only checks catch both.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,17 +13,29 @@ use std::path::{Path, PathBuf};
 
 const LINT: &str = "unsafe_code";
 const LOWERING_LEVELS: [&str; 3] = ["allow", "expect", "warn"];
-const HULL: &str = "hull";
-const HULL_VISIBILITY: &str = "pub(crate)";
+const FFI_VISIBILITY: &str = "pub(crate)";
+
+/// The only crates that may contain unsafe code, each with its one FFI module. This list is the
+/// single place of workspace `unsafe` exceptions.
+const EXCEPTIONS: [(&str, &str); 2] = [
+    ("labdessem-model", "hull"),
+    ("labdessem-solver", "highs_ffi"),
+];
 
 type CheckResult = Result<(), String>;
 
-fn crate_dir() -> PathBuf {
+fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
 }
 
-fn workspace_root() -> PathBuf {
-    crate_dir().join("..").join("..")
+fn member_path(name: &str) -> String {
+    format!("crates/{name}")
+}
+
+fn crate_dir(name: &str) -> PathBuf {
+    workspace_root().join(member_path(name))
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -51,30 +64,28 @@ fn table(text: &str, header: &str) -> BTreeMap<String, String> {
     entries
 }
 
-/// Check (i): model's lint tables against the workspace tables.
-fn lint_parity(workspace: &str, model: &str) -> CheckResult {
+/// Check (i): an exception crate's lint tables against the workspace tables.
+fn lint_parity(workspace: &str, manifest: &str) -> CheckResult {
     let ws_clippy = table(workspace, "workspace.lints.clippy");
-    let model_clippy = table(model, "lints.clippy");
+    let own_clippy = table(manifest, "lints.clippy");
     if !ws_clippy.contains_key("pedantic") {
         return Err("workspace clippy table not found".to_string());
     }
-    if ws_clippy != model_clippy {
+    if ws_clippy != own_clippy {
         return Err(format!(
-            "model [lints.clippy] differs from [workspace.lints.clippy]: {model_clippy:?} vs {ws_clippy:?}"
+            "[lints.clippy] differs from [workspace.lints.clippy]: {own_clippy:?} vs {ws_clippy:?}"
         ));
     }
     let mut ws_rust = table(workspace, "workspace.lints.rust");
-    let mut model_rust = table(model, "lints.rust");
+    let mut own_rust = table(manifest, "lints.rust");
     if ws_rust.remove(LINT).as_deref() != Some("\"forbid\"") {
         return Err(format!("the workspace must keep {LINT} = \"forbid\""));
     }
-    if model_rust.remove(LINT).as_deref() != Some("\"deny\"") {
-        return Err(format!("model must set {LINT} = \"deny\""));
+    if own_rust.remove(LINT).as_deref() != Some("\"deny\"") {
+        return Err(format!("the crate must set {LINT} = \"deny\""));
     }
-    if ws_rust != model_rust {
-        return Err(format!(
-            "model [lints.rust] differs: {model_rust:?} vs {ws_rust:?}"
-        ));
+    if ws_rust != own_rust {
+        return Err(format!("[lints.rust] differs: {own_rust:?} vs {ws_rust:?}"));
     }
     Ok(())
 }
@@ -153,8 +164,8 @@ fn mod_decls(lib_rs: &str) -> Vec<ModDecl> {
     decls
 }
 
-/// Check (iii): forbid on every module, a single allow on the `pub(crate)` module `hull`.
-fn module_boundary(lib_rs: &str) -> CheckResult {
+/// Check (iii): forbid on every module, a single allow on the `pub(crate)` module `ffi_module`.
+fn module_boundary(lib_rs: &str, ffi_module: &str) -> CheckResult {
     let forbid = format!("#[forbid({LINT})]");
     let allow = format!("#[allow({LINT})]");
     let decls = mod_decls(lib_rs);
@@ -173,9 +184,9 @@ fn module_boundary(lib_rs: &str) -> CheckResult {
             }
         }
     }
-    if allowed != [(HULL_VISIBILITY, HULL)] {
+    if allowed != [(FFI_VISIBILITY, ffi_module)] {
         return Err(format!(
-            "{allow} must sit on {HULL_VISIBILITY} mod {HULL} only, found {allowed:?}"
+            "{allow} must sit on {FFI_VISIBILITY} mod {ffi_module} only, found {allowed:?}"
         ));
     }
     Ok(())
@@ -274,18 +285,29 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 #[test]
 fn lint_tables_match_workspace() -> CheckResult {
     let workspace = read(&workspace_root().join("Cargo.toml"))?;
-    let model = read(&crate_dir().join("Cargo.toml"))?;
-    lint_parity(&workspace, &model)
+    for (name, _) in EXCEPTIONS {
+        let manifest = read(&crate_dir(name).join("Cargo.toml"))?;
+        lint_parity(&workspace, &manifest).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
 }
 
 #[test]
 fn other_members_inherit_workspace_lints() -> CheckResult {
     let workspace = read(&workspace_root().join("Cargo.toml"))?;
     let list = members(&workspace);
-    if !list.iter().any(|m| m == "crates/labdessem-model") || list.len() < 2 {
+    for (name, _) in EXCEPTIONS {
+        if !list.contains(&member_path(name)) {
+            return Err(format!("{name} is not in the members list {list:?}"));
+        }
+    }
+    if list.len() <= EXCEPTIONS.len() {
         return Err(format!("unexpected members list {list:?}"));
     }
-    for member in list.iter().filter(|m| *m != "crates/labdessem-model") {
+    for member in list
+        .iter()
+        .filter(|m| !EXCEPTIONS.iter().any(|(name, _)| **m == member_path(name)))
+    {
         if member.contains(['*', '?', '[']) {
             return Err(format!(
                 "glob member {member} is not supported by this check"
@@ -298,34 +320,40 @@ fn other_members_inherit_workspace_lints() -> CheckResult {
 }
 
 #[test]
-fn lib_mods_forbid_unsafe_except_hull() -> CheckResult {
-    module_boundary(&read(&crate_dir().join("src/lib.rs"))?)
+fn lib_mods_forbid_unsafe_except_ffi_module() -> CheckResult {
+    for (name, ffi_module) in EXCEPTIONS {
+        let lib_rs = read(&crate_dir(name).join("src/lib.rs"))?;
+        module_boundary(&lib_rs, ffi_module).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
 }
 
 #[test]
-fn no_other_unsafe_code_exception_in_model() -> CheckResult {
-    let root = crate_dir();
-    let mut files = vec![root.join("build.rs")];
-    for dir in ["src", "tests", "examples", "benches"] {
-        rust_files(&root.join(dir), &mut files)?;
-    }
-    let mut found = Vec::new();
-    for file in &files {
-        if !file.exists() {
-            continue;
+fn no_other_unsafe_code_exception_in_exception_crates() -> CheckResult {
+    for (name, ffi_module) in EXCEPTIONS {
+        let root = crate_dir(name);
+        let mut files = vec![root.join("build.rs")];
+        for dir in ["src", "tests", "examples", "benches"] {
+            rust_files(&root.join(dir), &mut files)?;
         }
-        let count = lowering_sites(&read(file)?).len();
-        if count > 0 {
-            found.push((
-                file.strip_prefix(&root).unwrap_or(file).to_path_buf(),
-                count,
+        let mut found = Vec::new();
+        for file in &files {
+            if !file.exists() {
+                continue;
+            }
+            let count = lowering_sites(&read(file)?).len();
+            if count > 0 {
+                found.push((
+                    file.strip_prefix(&root).unwrap_or(file).to_path_buf(),
+                    count,
+                ));
+            }
+        }
+        if found != [(PathBuf::from("src/lib.rs"), 1)] {
+            return Err(format!(
+                "{name}: the only {LINT} exception must be the {ffi_module} one in src/lib.rs: {found:?}"
             ));
         }
-    }
-    if found != [(PathBuf::from("src/lib.rs"), 1)] {
-        return Err(format!(
-            "the only {LINT} exception must be the hull one in src/lib.rs: {found:?}"
-        ));
     }
     Ok(())
 }
@@ -364,22 +392,47 @@ fn member_check_detects_local_lint_table() {
 fn mod_check_detects_missing_forbid() {
     let forbid = format!("#[forbid({LINT})]");
     let allow = format!("#[allow({LINT})]");
-    let good = format!(
-        "{forbid}\npub mod a;\n{allow}\n{HULL_VISIBILITY} mod {HULL};\n#[cfg(test)]\n{forbid}\nmod tests;\n"
-    );
-    assert!(module_boundary(&good).is_ok());
-    assert!(
-        module_boundary(&good.replacen(&format!("{forbid}\npub mod a;"), "pub mod a;", 1)).is_err()
-    );
-    assert!(
-        module_boundary(&good.replace(
-            &format!("{forbid}\npub mod a;"),
-            &format!("{allow}\npub mod a;")
-        ))
-        .is_err()
-    );
-    assert!(module_boundary(&good.replace(&format!("{allow}\n"), "")).is_err());
-    assert!(module_boundary(&good.replace(&format!("{HULL_VISIBILITY} mod"), "pub mod")).is_err());
+    for (_, ffi_module) in EXCEPTIONS {
+        let good = format!(
+            "{forbid}\npub mod a;\n{allow}\n{FFI_VISIBILITY} mod {ffi_module};\n#[cfg(test)]\n{forbid}\nmod tests;\n"
+        );
+        assert!(module_boundary(&good, ffi_module).is_ok(), "{ffi_module}");
+        assert!(
+            module_boundary(
+                &good.replacen(&format!("{forbid}\npub mod a;"), "pub mod a;", 1),
+                ffi_module
+            )
+            .is_err(),
+            "{ffi_module}"
+        );
+        assert!(
+            module_boundary(
+                &good.replace(
+                    &format!("{forbid}\npub mod a;"),
+                    &format!("{allow}\npub mod a;")
+                ),
+                ffi_module
+            )
+            .is_err(),
+            "{ffi_module}"
+        );
+        assert!(
+            module_boundary(&good.replace(&format!("{allow}\n"), ""), ffi_module).is_err(),
+            "{ffi_module}"
+        );
+        assert!(
+            module_boundary(
+                &good.replace(&format!("{FFI_VISIBILITY} mod"), "pub mod"),
+                ffi_module
+            )
+            .is_err(),
+            "{ffi_module}"
+        );
+        assert!(
+            module_boundary(&good, "not_the_ffi_module").is_err(),
+            "{ffi_module}"
+        );
+    }
 }
 
 #[test]

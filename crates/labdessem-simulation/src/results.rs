@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use labdessem_core::entities::MaxSwallowingBounds;
 use labdessem_core::{ids::SubmarketId, system::OperationalLimitVariable};
+use labdessem_model::{ColumnLayout, RowLayout};
 use labdessem_solver::LpSolution;
 
 use crate::IterationStage;
@@ -13,6 +14,27 @@ use crate::IterationStage;
 pub use labdessem_network::{
     AddedFlowCutLineResult, CmbRecord, FlowCutMapping, FlowViolation, LineFlowResult,
 };
+
+/// Wall time of the phases of one stage solve, summed over the solves of the stage, the relaxed
+/// re-solve included.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PhaseTimes {
+    /// Assembling the stage model with its flow cuts, or the relaxed model with its slacks. On the
+    /// resident model: patching the max-swallowing rows, in the model and in the solver, and
+    /// adding the new flow cuts.
+    pub model_build: Duration,
+    /// `model_to_lp_template` of a model loaded whole, or `rows_to_row_batch` of the appended rows.
+    pub template: Duration,
+    /// `load_model`, the commitment fixings and `solve` for a model loaded whole, or `add_rows` and
+    /// `solve` for appended rows.
+    pub solver: Duration,
+    /// `SolutionView::copy_into` into the caller's buffer.
+    pub extraction: Duration,
+    /// The `solve_stage` body, from entry to the `IterationReport` push.
+    pub stage_total: Duration,
+    /// Re-solves on the relaxed (slack) model.
+    pub relaxed_resolves: u32,
+}
 
 /// Report for a single iteration step in the simulation.
 #[derive(Debug, Clone)]
@@ -25,6 +47,7 @@ pub struct IterationReport {
     pub solution_status: String,
     pub solve_time: Duration,
     pub violation_count: usize,
+    pub phase_times: PhaseTimes,
 }
 
 /// Complete result from an iterative simulation run.
@@ -32,6 +55,12 @@ pub struct IterationReport {
 pub struct IterativeSimulationResult {
     pub steps: Vec<IterationReport>,
     pub cmo_solution: LpSolution,
+    /// Row layout of the model `cmo_solution` solves (LP-CALC-CMO): where each family sits in
+    /// `cmo_solution.dual`.
+    pub cmo_rows: RowLayout,
+    /// Column layout of the model `cmo_solution` solves (LP-CALC-CMO): where each family sits in
+    /// `cmo_solution.primal`.
+    pub cmo_columns: ColumnLayout,
     pub final_violations: Vec<FlowViolation>,
     pub accumulated_flow_cuts: usize,
     pub final_line_flows: Vec<LineFlowResult>,

@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use tempfile::TempDir;
+use labdessem_core::test_support::derived_case::DerivedCase;
 
 const SOURCE_CASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/24Barras");
 
@@ -94,36 +94,13 @@ fn fast_study_config(fpha_mode: &str) -> String {
     )
 }
 
-fn copy_dir(source: &Path, destination: &Path) {
-    fs::create_dir_all(destination).expect("create a directory of the derived case");
-    for entry in fs::read_dir(source).expect("list a directory of examples/24Barras") {
-        let entry = entry.expect("read a directory entry of examples/24Barras");
-        let target = destination.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .expect("stat an entry of examples/24Barras");
-        if file_type.is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).expect("copy a file of examples/24Barras");
-        }
-    }
-}
-
 /// Copies `examples/24Barras/CAD` and `OPER` into a fresh temp dir and writes the fast
 /// configuration with `"FPHA": <fpha_mode>`. The CLI only ever runs on such a copy.
-fn derived_case(fpha_mode: &str) -> TempDir {
-    let dir = TempDir::new().expect("create the derived-case temp dir");
-    let source = Path::new(SOURCE_CASE);
-    for subdir in ["CAD", "OPER"] {
-        copy_dir(&source.join(subdir), &dir.path().join(subdir));
-    }
-    fs::write(
-        dir.path().join("study_config.json"),
-        fast_study_config(fpha_mode),
-    )
-    .expect("write study_config.json of the derived case");
-    dir
+fn derived_case(fpha_mode: &str) -> DerivedCase {
+    let case = DerivedCase::from_example("24Barras").expect("copy examples/24Barras");
+    case.write_config(&fast_study_config(fpha_mode))
+        .expect("write study_config.json of the derived case");
+    case
 }
 
 fn collect_tree(root: &Path, dir: &Path, snapshot: &mut TreeSnapshot) {
@@ -282,36 +259,6 @@ fn run_precomputed(planes: &[ComputedPlane], fcorrec: Fcorrec) -> RunOutcome {
     run_cli(case.path())
 }
 
-/// Drops the data lines of `relative` (below the derived case `case`) whose first `;` field,
-/// trimmed, equals `plant_code`; keeps the header. Returns the number of dropped lines.
-fn remove_plant_rows(case: &Path, relative: &str, plant_code: u32) -> usize {
-    assert!(
-        Path::new(relative)
-            .components()
-            .all(|component| matches!(component, Component::Normal(_))),
-        "{relative}: derived-case paths must be relative and free of `..`"
-    );
-    let path = case.join(relative);
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("{relative}: {error}"))
-        .expect("read the CSV of the derived case");
-    let mut kept = String::with_capacity(text.len());
-    let mut removed = 0;
-    for (index, line) in text.split_inclusive('\n').enumerate() {
-        let first_field = line.split(';').next().unwrap_or_default();
-        let is_plant_row = index > 0 && first_field.trim().parse::<u32>().ok() == Some(plant_code);
-        if is_plant_row {
-            removed += 1;
-        } else {
-            kept.push_str(line);
-        }
-    }
-    fs::write(&path, kept)
-        .map_err(|error| format!("{relative}: {error}"))
-        .expect("write the edited CSV of the derived case");
-    removed
-}
-
 /// Position of `column` in the trimmed header fields of `file`.
 fn column_index(header: &[&str], column: &str, file: &str) -> usize {
     header
@@ -460,7 +407,9 @@ fn plant_without_geometry_fails_run() {
     // Arrange
     let case = derived_case("computed");
     let plant_name = plant_name_in_cad(case.path(), SKIPPED_PLANT_CODE);
-    let removed = remove_plant_rows(case.path(), GEOMETRY_FILE, SKIPPED_PLANT_CODE);
+    let removed = case
+        .remove_rows(GEOMETRY_FILE, |row| row.code() == Some(SKIPPED_PLANT_CODE))
+        .expect("remove the plant rows from the derived case");
     eprintln!(
         "A2 removed {removed} row(s) of plant {SKIPPED_PLANT_CODE} ({plant_name}) from \
          {GEOMETRY_FILE}"
@@ -504,7 +453,11 @@ fn missing_physical_data_fails_run() {
     // Arrange
     let case = derived_case("computed");
     let plant_name = plant_name_in_cad(case.path(), NO_TAILRACE_PLANT_CODE);
-    let removed = remove_plant_rows(case.path(), TAILRACE_FILE, NO_TAILRACE_PLANT_CODE);
+    let removed = case
+        .remove_rows(TAILRACE_FILE, |row| {
+            row.code() == Some(NO_TAILRACE_PLANT_CODE)
+        })
+        .expect("remove the plant rows from the derived case");
     eprintln!(
         "A3 removed {removed} row(s) of plant {NO_TAILRACE_PLANT_CODE} ({plant_name}) from \
          {TAILRACE_FILE}"
@@ -549,7 +502,9 @@ fn fpha_rows_for_plant_without_units_fail_run() {
     // Arrange
     let case = derived_case("precomputed");
     let plant_name = plant_name_in_cad(case.path(), SKIPPED_PLANT_CODE);
-    let removed = remove_plant_rows(case.path(), UNITS_FILE, SKIPPED_PLANT_CODE);
+    let removed = case
+        .remove_rows(UNITS_FILE, |row| row.code() == Some(SKIPPED_PLANT_CODE))
+        .expect("remove the plant rows from the derived case");
     eprintln!(
         "FP-07 removed {removed} row(s) of plant {SKIPPED_PLANT_CODE} ({plant_name}) from \
          {UNITS_FILE}"

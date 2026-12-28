@@ -83,7 +83,7 @@ labdessem_rust/
   End-to-end orchestration: solve workflow, network-cut iterations, and dual extraction.
 
 - `labdessem-solver`
-  Optimization backend integration through `good_lp`.
+  Optimization backend integration with HiGHS through the `highs` crate.
 
 - `labdessem-uc`
   Solver-agnostic unit commitment formulation: thermal and hydro UC variables and constraints.
@@ -153,6 +153,8 @@ Current keys:
   Enables or disables future cost function:
   - `1`: read `OPER_FCF.bin` and add Benders cuts to the model
   - `0`: ignore future cost (default)
+
+  The cuts are applied to the total final volume of each plant (hm³, dead storage included), not to the useful volume `V − Vmin`, and the intercept is used as read. Convention and conversion of useful-volume cuts: [docs/design/future-cost-function.md](docs/design/future-cost-function.md#volume-convention).
 
 - `EngMax`
   Enables or disables dynamic maximum swallowing constraint:
@@ -276,12 +278,34 @@ Current outputs include:
 
 With `EngMax = 1`, `resultado_hidreletricas.csv` also holds the `EngMaxHM3` and `EngMaxM3s` columns. They are filled only on the `99;99` row of each plant and hold the plant bound that built the final `LP-CALC-CMO` model. The value is raw and may exceed `TurbinamentoMaxHM3`/`TurbinamentoMaxM3s`. The file's own preamble states this meaning.
 
+When the solved model has no hydro commitment column (`UCH = 0`, for example), `StatusOn` and `StatusOff` of `resultado_hidreletricas.csv` count a unit as on in the internal periods where it generates more than 1e-8 MW.
+
 When network treatment is enabled, the run also writes:
 
 - `resultado_rede.csv`
 - `resultado_linhas_adicionadas.csv`
 - `resultado_inviabilidade_rede.csv`
 - `resultado_cmobar.csv` (nodal marginal costs per bus)
+
+`resultado_cmobar.csv` has one row per original period, numbered from 1, and per bus, the angle reference bus included, with the CMB in R$/MWh: the LP value divided by the internal period duration and averaged over the internal periods of the original period, weighted by duration. Where no flow-cut row binds, the CMB equals the `PiDemanda` of the bus's submarket.
+
+### Run markers
+
+Two JSON files in `RESULTADOS/` say whether the run finished:
+
+- `execucao_completa.json` is the last file a run writes, after every result file. It holds `versao_formato` (`1`), `status` (`completa`) and `arquivos`: the `nome` and the size in `bytes` of each result file of the run.
+- `execucao.partial` is written before the case is read and deleted when the run finishes. It holds `versao_formato` (`1`), `status` (`em_andamento` or `falhou`) and `cadeia_erro`, the chain of errors of a failed run, from the outer error to the root cause.
+
+To tell whether a run finished:
+
+- With `execucao_completa.json` present a run finished and wrote every file listed in `arquivos`, even if `execucao.partial` is there too. Both are there when that run did not get to delete `execucao.partial` at the end (it was killed, or the deletion failed), or when a later run stopped before it deleted anything: the files are then still those of the run that finished.
+- With only `execucao.partial` present the run did not finish. `em_andamento` also covers a killed process or a power loss, so it does not mean the run is still going.
+- A file in `RESULTADOS/` that is not in `arquivos` is not from this run.
+- Read `versao_formato` first. With a value other than `1`, do not read the other fields; the two rules above still hold. Ignore fields you do not know.
+
+Before it reads the case, `labdessem run` deletes the 14 result files above, `execucao_completa.json` and the `.tmp` scratch file of each of those names, so a failed run does not leave the files of the previous run next to its marker. Every other file in `RESULTADOS/` (notes, backups, subdirectories) stays.
+
+On Windows the directory is not synced before `execucao_completa.json` is written, so after a power loss the marker can be present while the rename of a CSV file is not. On other systems the directory is synced first.
 
 ## Build and Run
 
@@ -293,6 +317,8 @@ cd labdessem_rust
 ```
 
 For an existing clone, run `git submodule update --init --recursive`.
+
+The checkout pins Rust 1.100.0 (with rustfmt and clippy) in `rust-toolchain.toml`; rustup installs it on the first build. The bit-for-bit golden results in `testdata/golden/` assume that toolchain.
 
 `labdessem-model` compiles the vendored qhull C sources with the `cc` crate, so the C/C++ compiler listed under Solver Requirements is also needed for that crate.
 
@@ -317,6 +343,33 @@ cd examples/24Barras
 labdessem run
 ```
 
+### Choose the solver threads
+
+`--threads N` sets how many threads HiGHS uses, like DESSEM's `UCTPAR` / `-c`. It can come before or after `CASE_DIR`, and `--threads=N` works too:
+
+```bash
+labdessem run examples/24Barras --threads 4
+labdessem run --threads=1          # current directory, one solver thread
+```
+
+- Without the flag, HiGHS uses its automatic default: half the logical CPUs, rounded up (7 threads on a 14-CPU machine). The run and its output are the same as before the option existed.
+- Only the solver uses threads. Reading the case, fitting FPHA, building each LP/MILP and writing the results stay serial.
+- The value holds for the whole process: every solve of the run uses the same thread pool. The run header shows it on a `Threads:` line, printed only when the flag is given.
+- `N` is a whole number from 1 to 2147483647, the largest value of the `i32` that HiGHS receives. A missing, zero, negative, non-numeric or too large value, a repeated `--threads`, an unknown option or a second `CASE_DIR` stops the run before it reads the case, with exit code 1, an `Error: ...` line and a hint to run `labdessem run --help`.
+- HiGHS starts `N - 1` worker threads on the first solve. A value the system cannot start that many threads for (2147483647, for example) makes the process abort there, instead of stopping with exit code 1.
+
+Measured on `examples/24Barras` (release build, 14 logical CPUs, 5 interleaved runs per setting):
+
+| Setting | Median wall time | CPU time / wall time | Process threads (peak) | Objective |
+|---|---|---|---|---|
+| no flag (automatic) | 1.37 s | 1.08 | 7 | 4497678.4970 |
+| `--threads 1` | 1.41 s | 0.99 | 1 | 4497678.4970 |
+| `--threads 2` | 1.39 s | 1.05 | 2 | 4497678.4970 |
+| `--threads 4` | 1.37 s | 1.06 | 4 | 4497678.4970 |
+| `--threads 8` | 1.39 s | 1.08 | 8 | 4497678.4970 |
+
+HiGHS sizes its pool as requested and every result file is identical for every setting in the table, apart from the `TempoResolucaoSeg` column of `resultado_processo_iter.csv`, but the run time does not change: the CPU time stays at the wall time. With its default `parallel` option, which `labdessem` does not change, HiGHS solves LPs with a serial dual simplex, and this case's MILP gives the pool no measurable work. Use `--threads` to cap the CPUs a run takes, for example `--threads 1` when several cases run side by side, not to speed up a single run.
+
 ### Run summary and logging
 
 The banner, the run header and the final summary are printed on stderr. The file-reading and solve progress lines go to stdout. With `EngMax = 1` the summary includes a line such as:
@@ -324,6 +377,8 @@ The banner, the run header and the final summary are printed on stderr. The file
 ```text
   Swallowing:  0 plant-periods above the recomputed max swallowing bound (0 above a zero bound)
 ```
+
+Before the first solve, stderr also gets one line with the estimated resident memory the run adds to the loaded case: `Estimated resident memory besides the loaded system: <total> MiB (<15 terms>)`, each term with its name and size in MiB. It is an estimate, not the resident set of the process: on `examples/24Barras` it is 37.5 MiB against a process of 41.7 MiB. `docs/perf/e4-results.md` has the measurements and the limits.
 
 Warnings and other log events go to stderr as well, at `WARN` level by default. Set `RUST_LOG` to change the level:
 
@@ -352,7 +407,7 @@ cargo check
 
 ## Solver Requirements
 
-The workspace is configured around `good_lp` with the `HiGHS` backend.
+The workspace solves through the `HiGHS` solver, used via the `highs` crate. Building it needs CMake, a C/C++ compiler and `libclang`, which generates the HiGHS bindings; on Linux, install your distribution's CMake, GCC or Clang, and libclang packages.
 
 On Windows, the current toolchain typically requires:
 

@@ -7,6 +7,10 @@ mod builder;
 mod helpers;
 mod horizon;
 mod operational_limit;
+#[allow(
+    clippy::module_inception,
+    reason = "`System` lives in `system/system.rs` and is re-exported by `pub use system::System`"
+)]
 mod system;
 #[cfg(test)]
 mod tests;

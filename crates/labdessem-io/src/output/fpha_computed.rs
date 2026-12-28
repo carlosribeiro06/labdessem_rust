@@ -1,33 +1,60 @@
 //! Writer for computed FPHA results.
 
+use std::io::{self, Write};
 use std::path::Path;
 
+use labdessem_core::entities::HydroPlant;
 use labdessem_core::system::System;
 use labdessem_model::production::FphaPlantResult;
 
 use crate::error::IoError;
-use crate::output::{csv_with_header, write_csv_file};
+use crate::output::OutputFile;
+use crate::output::common::{write_atomic, write_csv_header};
 
-/// Write computed FPHA planes to `RESULTADOS/resultado_fpha_computed.csv`: one row per plane, in
-/// `fits` order then plane order, named after the plant of `system` that has the fit's id.
+/// Write computed FPHA planes to `resultado_fpha_computed.csv` in `output_dir`: one row per plane,
+/// in `fits` order then plane order, named after the plant of `system` that has the fit's id.
 ///
-/// Creates the `RESULTADOS` directory if it does not exist.
+/// `output_dir` must exist: [`prepare_output_dir`](crate::output::prepare_output_dir) creates it.
 /// Overwrites the file if it already exists.
 /// A fit whose plant is not in `system` is an error, and the file is not written.
+///
+/// # Errors
+/// Returns [`IoError::WriteFailed`] with the path of the file when it cannot be written, which
+/// includes a missing `output_dir`.
 pub fn write_fpha_computed(
-    case_path: &Path,
+    output_dir: &Path,
     system: &System,
     fits: &[FphaPlantResult],
 ) -> Result<(), IoError> {
-    let results_dir = case_path.join("RESULTADOS");
-    std::fs::create_dir_all(&results_dir).map_err(|e| {
-        IoError::invalid_data(format!(
-            "failed to create RESULTADOS directory at {}: {e}",
-            results_dir.display()
-        ))
-    })?;
+    let fits_with_plants = fits
+        .iter()
+        .map(|fit| {
+            system
+                .hydro_plants
+                .iter()
+                .find(|plant| plant.id == fit.id)
+                .map(|plant| (fit, plant))
+                .ok_or_else(|| {
+                    IoError::invalid_data(format!(
+                        "computed FPHA for hydro plant {} that is not in the system",
+                        fit.id.0
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let mut csv = csv_with_header(
+    let path = output_dir.join(OutputFile::FphaComputed.file_name());
+    write_atomic(&path, |writer| {
+        write_fpha_computed_rows(writer, &fits_with_plants)
+    })
+}
+
+fn write_fpha_computed_rows<W: Write>(
+    writer: &mut W,
+    fits_with_plants: &[(&FphaPlantResult, &HydroPlant)],
+) -> io::Result<()> {
+    write_csv_header(
+        writer,
         "codigo_usina;nome_usina;plane_index;gamma_0;gamma_v;gamma_q;gamma_s;alpha;max_deviation_mw;mean_deviation_mw;rms_deviation_mw",
         &[
             (
@@ -69,23 +96,14 @@ pub fn write_fpha_computed(
                 "raiz do erro quadratico medio da aproximacao (MW) de alpha x plano em relacao a FPH",
             ),
         ],
-    );
+    )?;
 
-    for fit in fits {
-        let plant = system
-            .hydro_plants
-            .iter()
-            .find(|plant| plant.id == fit.id)
-            .ok_or_else(|| {
-                IoError::invalid_data(format!(
-                    "computed FPHA for hydro plant {} that is not in the system",
-                    fit.id.0
-                ))
-            })?;
+    for (fit, plant) in fits_with_plants {
         let deviation = &fit.deviation;
         for (plane_index, plane) in fit.planes.iter().enumerate() {
-            csv.push_str(&format!(
-                "{};{};{};{:.6};{:.9};{:.6};{:.9};{:.6};{:.3};{:.3};{:.3}\n",
+            writeln!(
+                writer,
+                "{};{};{};{:.6};{:.9};{:.6};{:.9};{:.6};{:.3};{:.3};{:.3}",
                 fit.id.0,
                 plant.name,
                 plane_index,
@@ -97,14 +115,9 @@ pub fn write_fpha_computed(
                 deviation.max_abs_mw,
                 deviation.mean_abs_mw,
                 deviation.rms_mw,
-            ));
+            )?;
         }
     }
-
-    let file_path = results_dir.join("resultado_fpha_computed.csv");
-    write_csv_file(&file_path, csv).map_err(|e| {
-        IoError::invalid_data(format!("failed to write {}: {e}", file_path.display()))
-    })?;
 
     Ok(())
 }
@@ -119,7 +132,7 @@ mod tests {
     use labdessem_model::production::{FphaFitDeviation, RawPlane};
     use tempfile::TempDir;
 
-    use super::{FphaPlantResult, System, write_fpha_computed};
+    use super::{FphaPlantResult, IoError, System, write_fpha_computed};
 
     const HEADER: &str = "\
 ONS - Operador Nacional do Sistema Eletrico
@@ -180,7 +193,7 @@ codigo_usina;nome_usina;plane_index;gamma_0;gamma_v;gamma_q;gamma_s;alpha;max_de
     }
 
     fn written(dir: &TempDir) -> String {
-        fs::read_to_string(dir.path().join("RESULTADOS/resultado_fpha_computed.csv")).unwrap()
+        fs::read_to_string(dir.path().join("resultado_fpha_computed.csv")).unwrap()
     }
 
     #[test]
@@ -205,13 +218,18 @@ codigo_usina;nome_usina;plane_index;gamma_0;gamma_v;gamma_q;gamma_s;alpha;max_de
     }
 
     #[test]
-    fn write_fpha_computed_creates_directory() {
+    fn write_fpha_computed_fails_when_the_directory_is_missing() {
         let dir = TempDir::new().unwrap();
-        assert!(!dir.path().join("RESULTADOS").exists());
+        let output_dir = dir.path().join("RESULTADOS");
 
-        write_fpha_computed(dir.path(), &system_with(&[]), &[]).unwrap();
+        let error = write_fpha_computed(&output_dir, &system_with(&[]), &[]).unwrap_err();
 
-        assert!(dir.path().join("RESULTADOS").exists());
+        let expected = output_dir.join("resultado_fpha_computed.csv");
+        assert!(
+            matches!(&error, IoError::WriteFailed { path, .. } if *path == expected),
+            "{error:?}"
+        );
+        assert!(!output_dir.exists());
     }
 
     #[test]
@@ -340,10 +358,7 @@ codigo_usina;nome_usina;plane_index;gamma_0;gamma_v;gamma_q;gamma_s;alpha;max_de
             error.contains("computed FPHA for hydro plant 2 that is not in the system"),
             "{error}"
         );
-        assert!(
-            !dir.path()
-                .join("RESULTADOS/resultado_fpha_computed.csv")
-                .exists()
-        );
+        assert!(!dir.path().join("resultado_fpha_computed.csv").exists());
+        assert!(!dir.path().join("resultado_fpha_computed.csv.tmp").exists());
     }
 }

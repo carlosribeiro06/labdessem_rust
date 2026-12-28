@@ -148,7 +148,7 @@ mod tests {
         let bounds = test_bounds();
         let planes = fit_hull_planes(&pf, &bounds).expect("valid hull");
 
-        assert!(!planes.is_empty());
+        assert_ne!(planes, [] as [RawPlane; 0]);
 
         let cloud = build_cloud(&pf, &bounds);
         for point in &cloud {

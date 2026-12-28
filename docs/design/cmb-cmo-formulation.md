@@ -22,6 +22,8 @@ Where:
 - `λ_L(l,t)` is the flow constraint dual for branch _l_ at period _t_
 - `NL` is the number of branches with flow constraints
 
+The sum covers every bus of the system, in `System` order. The angle reference (swing) bus has no column in the reduced PTDF, because its column is zero by definition of the reference, so its CMB is `CMB(swing,t) = λ_DS(Sb_swing, t)`.
+
 The PTDF matrix is computed as:
 
 ```
@@ -60,7 +62,7 @@ CMO(s,t) = Σ [CMB(k,t) × d(k,t)] / Σ [d(k,t)]  for k ∈ Sb_s
 
 Where:
 - `d(k,t)` is the demand at bus _k_ in period _t_ (MW)
-- `Sb_s` is the set of buses in submarket _s_
+- `Sb_s` is the set of buses in submarket _s_, the swing bus included (MM 22.3.0 eq. 29.2)
 
 When total demand in a submarket is zero, the simple average of CMBs is used:
 
@@ -79,6 +81,8 @@ CMO(s,t) = Σ CMB(k,t) / |Sb_s|  when Σ d(k,t) = 0
 ## Output Files
 
 ### resultado_cmobar.csv (only when rede=1)
+
+One row per bus, swing included, for each original period.
 
 | Column | Description |
 |--------|-------------|
@@ -103,17 +107,18 @@ When `rede=0`, CMO equals PiDemanda. When `rede=1`, CMO is the demand-weighted a
 
 ### Code Locations
 
-- **PTDF computation**: `crates/labdessem-simulation/src/network/ptdf.rs`
-- **Flow dual extraction**: `crates/labdessem-simulation/src/network/dual_extraction.rs`
-- **CMB computation**: `crates/labdessem-simulation/src/network/cmb.rs` → `compute_cmb_per_bus()`
-- **CMO computation**: `crates/labdessem-simulation/src/network/cmb.rs` → `compute_cmo_from_cmb()`
-- **Workflow integration**: `crates/labdessem-simulation/src/stages.rs` → `compute_cmb_cmo_data()`
-- **CSV output**: `crates/labdessem-simulation/src/output.rs` → `write_cmb_csv()`
+- **PTDF computation**: `crates/labdessem-network/src/topology/ptdf.rs`
+- **Flow dual extraction**: `crates/labdessem-network/src/duals/extraction.rs`
+- **CMB computation**: `crates/labdessem-network/src/duals/cmb.rs` → `compute_cmb_per_bus()`
+- **CMO computation**: `crates/labdessem-network/src/duals/cmo.rs` → `compute_cmo_from_cmb()`
+- **Workflow integration**: `crates/labdessem-simulation/src/stages/helpers.rs` → `compute_cmb_cmo_data()`
+- **CSV output**: `crates/labdessem-io/src/output/network.rs` → `write_cmb_csv()`
 
 ### Sign Conventions
 
-- Duals from HiGHS are returned with the standard LP convention
-- Positive λ_L indicates binding flow constraint with associated congestion cost
+- Every `SolverInterface` backend publishes duals as ∂objective/∂rhs in the sense the row was declared (`<=`, `>=` or `==`): ≤ 0 for a binding `<=` row and ≥ 0 for a binding `>=` row of a minimization.
+- `HighsSolver` presents `expr >= rhs` to `HiGHS` as `-expr <= -rhs` (the presentation good_lp used, kept for bit identity, ADR-020), so the raw `HiGHS` dual of a `>=` row is ∂objective/∂(−rhs); `HighsSolver` negates it on extraction. Rows emitted as `==` or `<=` need no change.
+- `λ_L = dual[upper] + dual[lower]` holds in both flow directions: the upper cut `flow <= limit` is a `<=` row with dual ≤ 0 and the lower cut `flow >= -limit` is a `>=` row with dual ≥ 0, so at most one is nonzero and the sum is the signed price of the flow limit. The CMB then equals the change of the objective per MW of load at the bus, and it does not depend on which end of the line is declared first.
 - PTDF values are signed according to the direction from slack to the bus
 
 ### Period Aggregation
